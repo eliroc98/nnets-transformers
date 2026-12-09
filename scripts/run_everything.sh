@@ -76,12 +76,19 @@ estimate_gb() {  # layers checkpoints mode
     echo $(( ($2 * CELLS * (310000 + 2250 * sources + quad * sources * sources) + 999999999) / 1000000000 ))
 }
 free_gb() { df -BG --output=avail "$OUTPUT_ROOT" | tail -1 | tr -dc 0-9; }
-checkpoints() {  # model id -> "[step0,step1,...]" sorted numerically; every available step branch
+checkpoints() {  # model id -> "[step0,step1,...]" sorted numerically; every available step branch,
+                 # minus known upstream-corrupt revisions and any in EXCLUDE_CHECKPOINTS (comma-separated)
     python - "$1" <<'EOF'
-import sys
+import os, sys
 from huggingface_hub import HfApi
+# Upstream .bin corruption: pythia-12b step50000 ships shards missing layer-30 mlp dense_h_to_4h
+# (210 MB short; index lists 544 tensors, shards hold 542) -> TransformerLens meta-tensor load error.
+# Baked in here so the full run skips it regardless of how the environment reaches the job. See README.
+KNOWN_CORRUPT = {"EleutherAI/pythia-12b": {"step50000"}}
+exclude = {c.strip() for c in os.environ.get("EXCLUDE_CHECKPOINTS", "").split(",") if c.strip()}
+exclude |= KNOWN_CORRUPT.get(sys.argv[1], set())
 steps = sorted(int(r.name[4:]) for r in HfApi().list_repo_refs(sys.argv[1]).branches
-               if r.name.startswith("step") and r.name[4:].isdigit())
+               if r.name.startswith("step") and r.name[4:].isdigit() and r.name not in exclude)
 print("[" + ",".join(f"step{s}" for s in steps) + "]")
 EOF
 }
