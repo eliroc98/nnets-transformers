@@ -143,6 +143,34 @@ Every command below runs from the repository root after `source scripts/cluster_
 
 Single runs (one checkpoint, task and replacement) use `command=run`, e.g. `+experiment=paper task=sva replacement=mean model=pythia_160m model.checkpoint=step8000 model.revision=resolve model.tokenizer_revision=resolve output_directory=runs/sva-160m-step8000`. `+experiment=paper_smoke` and `+experiment=induction[_smoke]` are bounded development presets. The branch is resolved to an immutable commit before anything is saved.
 
+To take completed full sweeps to a local Mac, create a separate portable snapshot on the cluster (after sourcing `scripts/cluster_env.sh`):
+
+```bash
+poetry run -- python scripts/package_results.py --output artifacts/local-results-YYYYMMDD
+```
+
+The packager selects only fully completed model sweeps, checks that their five task exports contain every checkpoint/cell, verifies export checksums, and generates nine-page paper-style PDFs plus topology PNG previews for every task/replacement trajectory. It bundles normalized Parquet exports, source/configuration, provenance, a small CPU dependency list and macOS instructions in `artifacts/local-results-YYYYMMDD.tar.gz`, plus a smaller `-plots.tar.gz` archive; both have SHA256 sidecars. If an export is stale, refresh that model using `poetry run -- python scripts/export_results.py --model pythia-MODEL` and rerun packaging with a new output directory. `--reuse-plots PATH` reuses a complete set of reports after verifying their file checksums and exact trajectory/source identities. Packaging never starts or modifies an experiment.
+
+Transfer the archive to your Mac with `scp`, extract it, and open `plots/index.html` immediately for the PDFs/previews; the exported `report.html` files are also standalone. For the linked dashboard, run these commands from the extracted folder:
+
+For the 20 October snapshot, standard ZIP alternatives are available as `artifacts/local-results-20261020-ready.zip` and `artifacts/local-results-20261020-ready-plots.zip`, with `.sha256` sidecars. Both preserve the original tarball contents and pass CRC/member checksum validation. If extraction in Finder fails, try `unzip local-results-20261020-ready.zip` in Terminal, or `tar -xzf local-results-20261020-ready.tar.gz` for the original format. Keep the downloaded file's extension unchanged. Then run the dashboard setup commands inside the extracted folder:
+
+```bash
+python3.11 -m venv .local-dashboard
+.local-dashboard/bin/python -m pip install -r requirements-dashboard.txt
+./start_dashboard.sh
+```
+
+Open <http://127.0.0.1:8050/>. Local browsing needs no cluster modules, GPU, model weights or raw run shards. CPU dependencies, including their transitive dependencies for macOS, are pinned to installed versions in the validated cluster environment; macOS installation itself must be checked on the Mac. Source manifests keep original cluster paths as provenance, and local attempts write new logs. The full experiment Poetry lockfile is included for traceability; the smaller requirements file serves local browsing/plotting. The local environment here is only for the extracted dashboard bundle; cluster experiments continue to use the required project environment.
+
+To regenerate plots alone from any normalized export collection on the cluster:
+
+```bash
+poetry run -- python scripts/paper_plots.py --input exports/full --output figures/fresh-YYYYMMDD
+```
+
+The PDFs cover topology, degree/weight and centrality distributions, role turnover/last-observed-set overlap, checkpoint similarity, component membership lanes, layer occupancy, component traces and overall role profiles. Topology includes all saved thresholds; other views use similarity <0.7 and strict >95th-percentile roles. Plots include initialization and preserve undefined overlaps. Heatmap columns and role-profile averages weight checkpoints equally. Distinct tokenizer identities remain separate trajectories, including the final checkpoint where its recorded tokenizer digest differs; each report labels its step range. Fresh figures use corrected graph definitions and do not inherit historical phase boundaries.
+
 **What the runner measures**
 
 Tasks own examples, prediction positions and answer groups. Induction prompts are `BOS A A[:-1]` with a seeded distinct-token pattern, scored by target log probability in nats; it is a development probe. The paper tasks are prepared from the checksummed official supplement (downloaded once to ignored `artifacts/tigges-2024-source/`) and retokenized per model:

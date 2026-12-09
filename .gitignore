@@ -166,6 +166,8 @@ Thumbs.db
 
 # Existing paper workspace is separate from experiment source
 /paper/
+# JAIR2026 paper repo cloned here; kept as its own separate git repo
+/paper-JAIR2026/
 
 # Reproduction-critical configuration is intentionally versioned
 !/poetry.lock
