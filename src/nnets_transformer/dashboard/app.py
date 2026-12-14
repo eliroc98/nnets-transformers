@@ -6,6 +6,7 @@ components) drives every view. Display limits apply to the browser view only.
 import base64
 import functools
 import json
+import re
 import time
 import traceback
 
@@ -32,8 +33,53 @@ def _trajectory_label(row):
     return " · ".join(str(p) for p in parts if p is not None and p == p) + f" [{row['checkpoints']} ckpts]"
 
 
-LEVELS = (("traj-model", "model", "Model"), ("traj-task", "task", "Task"),
-          ("traj-replacement", "replacement", "Replacement"), ("traj-graph", "graph", "Graph"))
+# Top-level selectors (choose which export to open); each export is one model x one task.
+TASK_ORDER = ("induction", "ioi", "greater_than", "sva", "gendered_pronoun")
+
+
+def _short_model(model):
+    return str(model).split("/")[-1]
+
+
+def _model_sort_key(model):
+    """Order Pythia-style ids by parameter count (14m < 1.4b < 12b), not lexically."""
+    short = _short_model(model).lower()
+    match = re.search(r"([\d.]+)\s*([mb])", short)
+    if not match:
+        return (1, 0.0, short)
+    value = float(match.group(1)) * (1000 if match.group(2) == "b" else 1)
+    return (0, value, short)
+
+
+def _task_sort_key(task):
+    task = str(task)
+    return (TASK_ORDER.index(task) if task in TASK_ORDER else len(TASK_ORDER), task)
+
+
+def cascade_select(frame, keys, id_col, chosen, preferred=None, sort_keys=None):
+    """Valid options per selector level given earlier choices; resolve to one id_col value.
+
+    Keeps each choice if still valid under the earlier ones, else falls back to the first
+    option. If `preferred` names an existing id, its own key values take precedence.
+    """
+    sort_keys = sort_keys or {}
+    if preferred is not None and preferred in set(frame[id_col]):
+        row = frame[frame[id_col] == preferred].iloc[0]
+        chosen = [row[k] for k in keys]
+    chosen = list(chosen) + [None] * (len(keys) - len(chosen))
+    subset, options, values = frame, [], []
+    for key, value in zip(keys, chosen):
+        available = sorted(subset[key].unique(), key=sort_keys.get(key))
+        value = value if value in available else (available[0] if available else None)
+        options.append(available)
+        values.append(value)
+        subset = subset[subset[key] == value]
+    resolved = subset[id_col].iloc[0] if len(subset) else None
+    return options, values, resolved
+
+
+# Within-export trajectory selectors: an export fixes model+task, so only these vary.
+LEVELS = (("traj-replacement", "replacement", "Replacement"), ("traj-graph", "graph", "Graph"))
 
 
 def trajectory_levels(frame):
@@ -106,9 +152,12 @@ def create_app(repository, config, job=None):
         dcc.Download(id="download"),
         html.H3("Component-influence graphs over training"),
         html.Div([
-            html.Div([html.Label("Export"), dcc.Dropdown(id="export", clearable=False, style={"width": "330px"})], style=control),
+            html.Div([html.Label("Collection"), dcc.Dropdown(id="collection", clearable=False, style={"width": "170px"})], style=control),
+            html.Div([html.Label("Model"), dcc.Dropdown(id="model", clearable=False, style={"width": "150px"})], style=control),
+            html.Div([html.Label("Task"), dcc.Dropdown(id="task", clearable=False, style={"width": "170px"})], style=control),
+            dcc.Dropdown(id="export", clearable=False, style={"display": "none"}),  # resolved export id (collection+model+task)
             *[html.Div([html.Label(label), dcc.Dropdown(id=component, clearable=False, style={"width": width})], style=control)
-              for (component, _, label), width in zip(LEVELS, ("230px", "170px", "330px", "190px"))],
+              for (component, _, label), width in zip(LEVELS, ("340px", "190px"))],
             dcc.Store(id="trajectory"),
             html.Div([html.Label("Threshold"), dcc.Dropdown(id="threshold", clearable=False, style={"width": "110px"})], style=control),
             html.Div([html.Label("Component metric"), dcc.Dropdown(id="metric", clearable=False, style={"width": "170px"})], style=control),
@@ -196,22 +245,42 @@ def create_app(repository, config, job=None):
             return ViewState()
         return ViewState.from_dict({"state": data["state"]})
 
-    @app.callback(Output("export", "options"), Output("export", "value"), Output("catalog-notes", "children"),
-                  Input("requested-view", "data"), Input("refresh", "n_clicks"), State("export", "value"))
+    @app.callback(Output("collection", "options"), Output("collection", "value"),
+                  Output("model", "options"), Output("model", "value"),
+                  Output("task", "options"), Output("task", "value"),
+                  Output("export", "options"), Output("export", "value"), Output("catalog-notes", "children"),
+                  Input("requested-view", "data"), Input("refresh", "n_clicks"),
+                  Input("collection", "value"), Input("model", "value"), Input("task", "value"), State("export", "value"))
     @logged("catalog")
-    def catalog(data, _refresh, export_value):
+    def select_export(data, _refresh, collection, model, task, export_value):
         if ctx.triggered_id == "refresh":
             repository.refresh()
             if job is not None:
                 job.event("artifacts_refreshed", exports=len(repository.catalog))
         notes = [] if not data or "error" not in data else [data["error"]]
-        state = requested_state(data)
-        if ctx.triggered_id == "refresh" and export_value:
-            state.export_id = export_value
-        state, reconciled = reconcile(state, repository)
-        notes += reconciled + [f"Skipped {p['path']}: {p['problem']}" for p in repository.problems]
-        options = [{"label": f"{e['name']}{' (legacy)' if e['legacy'] else ''}", "value": key} for key, e in repository.catalog.items()]
-        return options, state.export_id, "\n".join(notes)
+        frame = repository.exports_frame()
+        if frame.empty:
+            notes += ["No completed normalized exports were found."]
+            notes += [f"Skipped {p['path']}: {p['problem']}" for p in repository.problems]
+            return [], None, [], None, [], None, [], None, "\n".join(n for n in notes if n)
+        # On a view/URL load (or refresh), honour the requested export; otherwise follow the dropdowns.
+        preferred = None
+        if ctx.triggered_id in (None, "refresh", "requested-view"):
+            state = requested_state(data)
+            if ctx.triggered_id == "refresh" and export_value:
+                state.export_id = export_value
+            state, reconciled = reconcile(state, repository)
+            preferred = state.export_id
+            notes += reconciled
+        sort_keys = {"model": _model_sort_key, "task": _task_sort_key}
+        options, values, export_id = cascade_select(frame, ["collection", "model", "task"], "export_id",
+                                                     [collection, model, task], preferred, sort_keys)
+        notes += [f"Skipped {p['path']}: {p['problem']}" for p in repository.problems]
+        labels = (str, _short_model, str)
+        rendered = [_options(available, label) for available, label in zip(options, labels)]
+        export_options = [{"label": e, "value": e} for e in frame.export_id]
+        return (rendered[0], values[0], rendered[1], values[1], rendered[2], values[2],
+                export_options, export_id, "\n".join(n for n in notes if n))
 
     @app.callback(*[Output(component, prop) for component, _, _ in LEVELS for prop in ("options", "value")],
                   Output("trajectory", "data"), Input("export", "value"),

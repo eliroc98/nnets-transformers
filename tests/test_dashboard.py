@@ -128,17 +128,32 @@ class DashboardContracts(unittest.TestCase):
             self.assertAlmostEqual(one.patched_score, source.patched_score.mean(), places=6)
             self.assertEqual(one.sample_count, len(source))
 
-    def test_four_level_trajectory_selection(self):
+    def test_replacement_graph_trajectory_selection(self):
+        # An export fixes model+task; within it only replacement and graph select a trajectory.
         from nnets_transformer.dashboard.app import trajectory_levels, cascade
         levels = trajectory_levels(self.repository.trajectories(self.export_id))
-        options, values, chosen, matches = cascade(levels, [None, None, "mean/noising/position-aligned-example-mean-v1", None])
+        options, values, chosen, matches = cascade(levels, ["mean/noising/position-aligned-example-mean-v1", None])
         self.assertEqual(chosen, self.mean)
         self.assertEqual(matches, 1)
-        self.assertEqual(options[2], ["mean/noising/position-aligned-example-mean-v1", "zero/noising"])
-        _, values, chosen, _ = cascade(levels, values[:2] + ["not-a-condition", "nor-a-graph"])
+        self.assertEqual(options[0], ["mean/noising/position-aligned-example-mean-v1", "zero/noising"])
+        _, values, chosen, _ = cascade(levels, ["not-a-condition", "nor-a-graph"])
         self.assertEqual(chosen, levels.sort_values("replacement").trajectory_id.iloc[0])
-        _, values, chosen, _ = cascade(levels, [None]*4, preferred=self.zero)
-        self.assertEqual((chosen, values[2]), (self.zero, "zero/noising"))
+        _, values, chosen, _ = cascade(levels, [None, None], preferred=self.zero)
+        self.assertEqual((chosen, values[0]), (self.zero, "zero/noising"))
+
+    def test_collection_model_task_resolves_export(self):
+        # The top-level Collection/Model/Task selectors resolve to a single export id.
+        from nnets_transformer.dashboard.app import cascade_select
+        frame = self.repository.exports_frame()
+        self.assertEqual(set(frame.export_id), set(self.repository.catalog))
+        self.assertEqual(list(frame.columns), ["export_id", "collection", "model", "task", "legacy"])
+        collection, model, task = self.repository.identify(self.export_id)
+        self.assertEqual(collection, self.repository.catalog[self.export_id]["name"].split("/")[0])
+        sort_keys = {"model": None, "task": None}
+        _, values, resolved = cascade_select(frame, ["collection", "model", "task"], "export_id",
+                                             [None, None, None], preferred=self.export_id, sort_keys=sort_keys)
+        self.assertEqual(resolved, self.export_id)
+        self.assertEqual(values, [collection, model, task])
 
     def test_step_zero_on_log_axis_and_tokens(self):
         from nnets_transformer.dashboard import figures

@@ -131,6 +131,31 @@ class Repository:
         frame["checkpoints"] = frame.trajectory_id.map(counts)
         return frame
 
+    def identify(self, export_id):
+        """(collection, model, task) for an export. Collection is the top path segment
+        (e.g. 'full' in exports/full/<model>/<task>); model/task come from the data,
+        falling back to the export path. Cached on the catalog entry."""
+        entry = self.entry(export_id)
+        if "_identity" in entry:
+            return entry["_identity"]
+        parts = Path(entry["name"]).parts
+        collection = parts[0] if parts else entry["name"]
+        checkpoints = self.table(export_id, "checkpoints")
+        model = str(checkpoints["model_id"].iloc[0]) if not checkpoints.empty and "model_id" in checkpoints else None
+        task = str(checkpoints["task"].iloc[0]) if not checkpoints.empty and "task" in checkpoints else None
+        if model is None:
+            model = parts[1] if len(parts) >= 3 else entry["name"]
+        if task is None:
+            task = parts[-1] if len(parts) >= 3 else "all"
+        entry["_identity"] = (collection, model, task)
+        return entry["_identity"]
+
+    def exports_frame(self):
+        """One row per export with its (collection, model, task) selectors, for the top-level dropdowns."""
+        rows = [{"export_id": eid, "collection": c, "model": m, "task": t, "legacy": e["legacy"]}
+                for eid, e in self.catalog.items() for (c, m, t) in [self.identify(eid)]]
+        return pd.DataFrame(rows, columns=["export_id", "collection", "model", "task", "legacy"])
+
     def select(self, export_id, name, trajectory_id, **equal):
         """Rows of one trajectory, with optional exact-match filters (threshold, metric, step, ...)."""
         frame = self.table(export_id, name)
