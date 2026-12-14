@@ -53,7 +53,7 @@ set -euo pipefail
 
 # --- source defaults (the machine this script was generated on) ---------------
 SRC_USER="elisabetta.rocchetti"
-SRC_HOST="login1ng.indaco.unimi.it"
+SRC_HOST="login.indaco.unimi.it"
 SRC_PATH="/exa/projects/TasCN/nnets-transformer"
 
 # --- destination / flags ------------------------------------------------------
@@ -133,7 +133,9 @@ fi
 #   - it stays alive (ControlPersist) and every later rsync/resume reuses it
 #     through the shared socket with NO further prompts.
 CM_PERSIST="${CM_PERSIST:-2h}"                 # keep the shared conn this long while idle
-CM_SOCK="${TMPDIR:-/tmp}/pull_results-cm-%r@%h:%p"
+# %C = hash of (local host, remote host, port, user): keeps the socket path
+# under the 104-byte Unix-socket limit (macOS $TMPDIR alone is ~50 bytes).
+CM_SOCK="/tmp/pull_results-cm-%C"
 SSH_CMD="ssh -o Compression=no -o ControlMaster=auto -o ControlPath=${CM_SOCK} -o ControlPersist=${CM_PERSIST}"
 
 # Pre-open the shared master connection up front: you authenticate once here,
@@ -147,14 +149,43 @@ echo
 # -a archive, -h human sizes, --info=progress2 overall progress bar,
 # --partial resume interrupted files, -z compress but skip already-compressed
 # payloads (zip/gz/parquet/images) so we only spend CPU on text (json/csv/yaml).
-RSYNC_OPTS=(
-  -a -h
-  --info=progress2
-  --partial
-  --stats
-  -z --skip-compress=zip/gz/tgz/tar/parquet/png/jpg/jpeg/pdf/webp
-  -e "${SSH_CMD}"
-)
+# macOS ships openrsync (2.6.9-compatible) at /usr/bin/rsync, which lacks
+# --info and --skip-compress. Prefer a modern rsync 3.x (e.g. `brew install
+# rsync`) if one is on PATH or given via RSYNC=..., else fall back.
+RSYNC_BIN="${RSYNC:-}"
+if [[ -z "${RSYNC_BIN}" ]]; then
+  for c in /opt/homebrew/bin/rsync /usr/local/bin/rsync rsync; do
+    command -v "$c" >/dev/null 2>&1 || continue
+    # Capture first, then match: piping into `head` SIGPIPEs rsync (exit 141),
+    # which `set -o pipefail` would treat as a failed check.
+    ver="$("$c" --version 2>/dev/null || true)"
+    if [[ "${ver%%$'\n'*}" == *"version 3"* ]]; then
+      RSYNC_BIN="$c"; break
+    fi
+  done
+fi
+if [[ -n "${RSYNC_BIN}" ]]; then
+  RSYNC_OPTS=(
+    -a -h
+    --info=progress2
+    --partial
+    --stats
+    -z --skip-compress=zip/gz/tgz/tar/parquet/png/jpg/jpeg/pdf/webp
+    -e "${SSH_CMD}"
+  )
+else
+  RSYNC_BIN=rsync
+  echo "NOTE: no rsync 3.x found (macOS openrsync in use): no overall progress bar."
+  echo "      For progress + resumable transfers: brew install rsync"
+  echo
+  RSYNC_OPTS=(
+    -a -h
+    --partial
+    --stats
+    -z
+    -e "${SSH_CMD}"
+  )
+fi
 (( DRY_RUN )) && RSYNC_OPTS+=( -n )
 
 echo "Source : ${SRC}"
@@ -162,7 +193,7 @@ echo "Dest   : ${DEST}"
 echo "Mode   : $( ((DRY_RUN)) && echo 'DRY-RUN ' )$( ((LITE)) && echo 'lite ' )$( ((WITH_LOGS)) && echo '+logs ' )$( ((WITH_MODELS)) && echo '+models ' )"
 echo
 
-rsync "${RSYNC_OPTS[@]}" "${EXCLUDES[@]}" "${EXTRA_RSYNC[@]}" "${SRC}" "${DEST}/"
+"${RSYNC_BIN}" "${RSYNC_OPTS[@]}" "${EXCLUDES[@]}" ${EXTRA_RSYNC[@]+"${EXTRA_RSYNC[@]}"} "${SRC}" "${DEST}/"
 
 echo
 echo "Done. Data landed in: ${DEST}"
