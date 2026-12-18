@@ -173,3 +173,4 @@ Thumbs.db
 !/poetry.lock
 !/poetry.toml
 !/.python-version
+/tests/artifacts/
