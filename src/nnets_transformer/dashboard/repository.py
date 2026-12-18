@@ -12,6 +12,8 @@ from pathlib import Path
 import threading
 
 import pandas as pd
+import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 
 SCHEMA = "normalized-experiment-v1"
 TABLES = ("checkpoints", "components", "edges", "behavior", "inventory", "roles")
@@ -39,11 +41,11 @@ class Repository:
         self._lock = threading.Lock()
         self.catalog = {}
         self.problems = []
-        self.refresh()
+        self.refresh(verify_files=False)
 
     # -- catalog -----------------------------------------------------------
-    def refresh(self):
-        """Rescan roots; only completed, checksum-valid exports are browsable."""
+    def refresh(self, verify_files=True):
+        """Index completed exports. An explicit refresh also checks all declared file hashes."""
         catalog, problems = {}, []
         for root in self.roots:
             if not root.exists():
@@ -53,7 +55,7 @@ class Repository:
                 p.parent for p in root.rglob("manifest.json") if not any(part.startswith(".") for part in p.relative_to(root).parts))
             for path in candidates:
                 try:
-                    entry = self._entry(path, root)
+                    entry = self._entry(path, root, verify_files)
                 except (ValueError, KeyError, json.JSONDecodeError, OSError) as exc:
                     problems.append({"path": str(path), "problem": str(exc)})
                     continue
@@ -69,7 +71,7 @@ class Repository:
                 del self._cache[key]
         return catalog
 
-    def _entry(self, path, root=None):
+    def _entry(self, path, root, verify_files):
         manifest_path = path / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
         if manifest.get("schema_version") != SCHEMA:
@@ -82,12 +84,13 @@ class Repository:
                 raise ValueError(f"invalid file name {name!r}")
             file = path / name
             stat = file.stat()
-            key = (str(file.resolve()), stat.st_mtime_ns, stat.st_size)
-            if self._verified.get(key) != expected:
-                if _sha(file) != expected:
-                    raise ValueError(f"checksum failed: {name}")
-                self._verified[key] = expected
-        tables = {name: path / file for name, file in manifest.get("tables", {}).items()}
+            if verify_files:
+                self._verify(file, expected, stat)
+        tables = {}
+        for name, file in manifest.get("tables", {}).items():
+            if file not in manifest.get("files", {}):
+                raise ValueError(f"missing checksum for table: {file}")
+            tables[name] = path / file
         missing = [name for name in ("checkpoints", "components") if name not in tables]
         if missing:
             raise ValueError(f"missing required tables: {missing}")
@@ -95,6 +98,19 @@ class Repository:
         return {"id": f"{name.replace('/', '__')}-{sha[:10]}", "name": name, "path": str(path.resolve()), "manifest_sha256": sha,
                 "manifest": manifest, "tables": tables, "legacy": bool(manifest.get("legacy", False)),
                 "limitations": manifest.get("limitations", [])}
+
+    def _verify(self, file, expected, stat):
+        key = (str(file.resolve()), stat.st_mtime_ns, stat.st_size)
+        if self._verified.get(key) != expected:
+            if _sha(file) != expected:
+                raise ValueError(f"checksum failed: {file.name}")
+            self._verified[key] = expected
+
+    def _table_path(self, entry, name):
+        path = entry["tables"].get(name)
+        if path is not None:
+            self._verify(path, entry["manifest"]["files"][path.name], path.stat())
+        return path
 
     def entry(self, export_id):
         try:
@@ -113,7 +129,7 @@ class Repository:
         if name not in entry["tables"]:
             frame = pd.DataFrame()
         else:
-            frame = pd.read_parquet(entry["tables"][name])
+            frame = pd.read_parquet(self._table_path(entry, name))
         with self._lock:
             self._cache[key] = frame
             while len(self._cache) > self.cache_entries:
@@ -121,7 +137,8 @@ class Repository:
         return frame
 
     def available(self, export_id, name):
-        return name in self.entry(export_id)["tables"] and not self.table(export_id, name).empty
+        path = self._table_path(self.entry(export_id), name)
+        return path is not None and pq.read_metadata(path).num_rows > 0
 
     def trajectories(self, export_id):
         checkpoints = self.table(export_id, "checkpoints")
@@ -132,21 +149,24 @@ class Repository:
         return frame
 
     def identify(self, export_id):
-        """(collection, model, task) for an export. Collection is the top path segment
-        (e.g. 'full' in exports/full/<model>/<task>); model/task come from the data,
-        falling back to the export path. Cached on the catalog entry."""
+        """Use the full-sweep directory convention, or inspect a single identity row."""
         entry = self.entry(export_id)
         if "_identity" in entry:
             return entry["_identity"]
         parts = Path(entry["name"]).parts
-        collection = parts[0] if parts else entry["name"]
-        checkpoints = self.table(export_id, "checkpoints")
-        model = str(checkpoints["model_id"].iloc[0]) if not checkpoints.empty and "model_id" in checkpoints else None
-        task = str(checkpoints["task"].iloc[0]) if not checkpoints.empty and "task" in checkpoints else None
-        if model is None:
-            model = parts[1] if len(parts) >= 3 else entry["name"]
-        if task is None:
-            task = parts[-1] if len(parts) >= 3 else "all"
+        collection = parts[0]
+        if len(parts) == 3 and collection == "full":
+            _, model, task = parts
+        else:
+            model, task = entry["name"], "all"
+            with pq.ParquetFile(self._table_path(entry, "checkpoints")) as file:
+                columns = [c for c in ("model_id", "task") if c in file.schema_arrow.names]
+                if columns:
+                    row = next(file.iter_batches(batch_size=1, columns=columns, use_threads=False), None)
+                    if row is not None:
+                        identity = row.to_pylist()[0]
+                        model = str(identity.get("model_id") or model)
+                        task = str(identity.get("task") or task)
         entry["_identity"] = (collection, model, task)
         return entry["_identity"]
 
@@ -156,23 +176,61 @@ class Repository:
                 for eid, e in self.catalog.items() for (c, m, t) in [self.identify(eid)]]
         return pd.DataFrame(rows, columns=["export_id", "collection", "model", "task", "legacy"])
 
-    def select(self, export_id, name, trajectory_id, **equal):
-        """Rows of one trajectory, with optional exact-match filters (threshold, metric, step, ...)."""
-        frame = self.table(export_id, name)
-        if frame.empty:
-            return frame
+    def _scanner(self, path, columns, predicate):
+        return ds.dataset(path, format="parquet").scanner(
+            columns=columns, filter=predicate, batch_size=8192, batch_readahead=1,
+            fragment_readahead=1, use_threads=False)
+
+    def select(self, export_id, name, trajectory_id, columns=None, **equal):
+        """Apply trajectory and plot filters in Arrow before materializing pandas rows."""
+        entry = self.entry(export_id)
+        path = self._table_path(entry, name)
+        if path is None:
+            return pd.DataFrame(columns=columns)
         key = "run_id" if name == "roles" else "trajectory_id"
-        mask = frame[key] == trajectory_id
-        graph = self.entry(export_id)["manifest"].get("graph") or {}
+        predicate = ds.field(key) == trajectory_id
+        graph = entry["manifest"].get("graph") or {}
         if name == "edges" and graph.get("edges_threshold") is not None and equal.get("threshold") is not None:
-            # Slim exports store edges once at the highest threshold; lower thresholds are subsets.
-            threshold = equal.pop("threshold")
-            mask &= (frame.threshold == graph["edges_threshold"]) & (frame.similarity < threshold)
+            predicate &= ds.field("similarity") < equal["threshold"]
+            equal["threshold"] = graph["edges_threshold"]
         for column, value in equal.items():
-            if value is None:
-                continue
-            mask &= frame[column] == value
-        return frame[mask]
+            if isinstance(value, list):
+                predicate &= ds.field(column).isin(value)
+            elif value is not None:
+                predicate &= ds.field(column) == value
+        return self._scanner(path, columns, predicate).to_table().to_pandas(use_threads=False)
+
+    def choices(self, export_id, name, trajectory_id, column):
+        """Cache only distinct menu values, scanning narrow columns in bounded batches."""
+        entry = self.entry(export_id)
+        key = (export_id, entry["manifest_sha256"], name, trajectory_id, column)
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+        path = self._table_path(entry, name)
+        values = set()
+        if path is not None and column in pq.read_schema(path).names:
+            scanner = self._scanner(path, [column], ds.field("trajectory_id") == trajectory_id)
+            for batch in scanner.to_batches():
+                values.update(batch.column(0).drop_null().unique().to_pylist())
+        result = sorted(values)
+        with self._lock:
+            self._cache[key] = result
+            while len(self._cache) > self.cache_entries:
+                self._cache.popitem(last=False)
+        return result
+
+    def layout_inventory(self, export_id, trajectory_id):
+        """Keep all observed components for stable positions across checkpoints and metrics."""
+        columns = ["component", "layer", "head"]
+        path = self._table_path(self.entry(export_id), "components")
+        positions = {}
+        scanner = self._scanner(path, columns, ds.field("trajectory_id") == trajectory_id)
+        for batch in scanner.to_batches():
+            for component, layer, head in batch.to_pandas().drop_duplicates("component").itertuples(index=False, name=None):
+                positions.setdefault(component, (layer, head))
+        return pd.DataFrame([(name, *position) for name, position in positions.items()], columns=columns)
 
     def steps(self, export_id, trajectory_id):
         rows = self.select(export_id, "checkpoints", trajectory_id)
@@ -183,8 +241,7 @@ class Repository:
         return sorted(float(t) for t in rows.threshold.unique())
 
     def metrics(self, export_id, trajectory_id):
-        rows = self.select(export_id, "components", trajectory_id)
-        return sorted(rows.metric.unique()) if not rows.empty else []
+        return self.choices(export_id, "components", trajectory_id, "metric")
 
     def cache_size(self):
         return len(self._cache)

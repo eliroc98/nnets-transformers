@@ -317,7 +317,7 @@ def create_app(repository, config, job=None):
         state, _ = reconcile(state, repository)
         steps = repository.steps(export_id, trajectory_id)
         marks = {i: str(s) for i, s in enumerate(steps) if len(steps) <= 16 or i % max(1, len(steps)//12) == 0 or i == len(steps)-1}
-        components = sorted(repository.select(export_id, "components", trajectory_id).component.unique())
+        components = repository.choices(export_id, "components", trajectory_id, "component")
         frame = repository.trajectories(export_id)
         others = [{"label": _trajectory_label(r), "value": r["trajectory_id"]} for r in frame.to_dict("records") if r["trajectory_id"] != trajectory_id]
         entry = repository.entry(export_id)
@@ -380,8 +380,8 @@ def create_app(repository, config, job=None):
         ready(export_id, trajectory_id, threshold)
         state = current(export_id, trajectory_id, threshold, metric, index, axis=axis, log_x=log_x)
         rows = repository.select(export_id, "checkpoints", trajectory_id)
-        units = repository.select(export_id, "behavior", trajectory_id)
-        label = f"Clean behavioral score ({units.units.iloc[0]})" if not units.empty and "units" in units else "Clean behavioral score"
+        units = repository.choices(export_id, "behavior", trajectory_id, "units")
+        label = f"Clean behavioral score ({units[0]})" if units else "Clean behavioral score"
         try:
             figure = figures.overview(rows, threshold, state.axis, state.log_x, state.step, behavior_label=label)
         except ValueError as exc:
@@ -396,12 +396,14 @@ def create_app(repository, config, job=None):
         return figure, [html.H4(f"Step {state.step}")] + details, f"Selected: step {state.step} ({position})"
 
     @app.callback(Output("ranking", "data"), Output("ranking", "columns"), Output("trajectories", "figure"), Output("heatmap", "figure"),
-                  *selection, Input("pinned", "value"), Input("rank-mode", "value"), Input("axis", "value"), Input("log-x", "value"))
+                  *selection, Input("pinned", "value"), Input("rank-mode", "value"), Input("axis", "value"), Input("log-x", "value"), Input("tabs", "value"))
     @logged("components")
-    def components_view(export_id, trajectory_id, threshold, metric, index, pinned, rank_mode, axis, log_x):
+    def components_view(export_id, trajectory_id, threshold, metric, index, pinned, rank_mode, axis, log_x, active_tab):
+        if active_tab != "components":
+            raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         state = current(export_id, trajectory_id, threshold, metric, index, pinned, axis, log_x)
-        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold)
+        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric)
         table = figures.ranking(rows, state.step, metric, top=None)
         columns = [{"name": c, "id": c} for c in table.columns]
         try:
@@ -411,47 +413,53 @@ def create_app(repository, config, job=None):
         return table.to_dict("records"), columns, trajectories, figures.heatmap(rows, metric)
 
     @app.callback(Output("distribution", "figure"), Output("dist-summary", "data"), *selection,
-                  Input("dist-steps", "value"), Input("dist-mode", "value"))
+                  Input("dist-steps", "value"), Input("dist-mode", "value"), Input("tabs", "value"))
     @logged("distributions")
-    def distributions(export_id, trajectory_id, threshold, metric, index, extra, mode):
+    def distributions(export_id, trajectory_id, threshold, metric, index, extra, mode, active_tab):
+        if active_tab != "distributions":
+            raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         state = current(export_id, trajectory_id, threshold, metric, index)
-        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold)
         steps = list(dict.fromkeys([state.step, *(extra or [])]))
+        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric, step=steps)
         figure, summary = figures.distribution(rows, steps, metric, mode)
         return figure, summary.round(6).to_dict("records")
 
     @functools.lru_cache(maxsize=int(config.get("cache_entries", 32)))
-    def role_rows(export_id, manifest_sha, trajectory_id, threshold, quantile):
+    def role_rows(export_id, manifest_sha, trajectory_id, threshold, quantile, metric):
         """Export roles at their saved quantile; other quantiles use the shared role definition."""
         entry = repository.entry(export_id)
         saved = (entry["manifest"].get("roles") or {}).get("quantile")
         if saved is not None and abs(saved-quantile) < 1e-12:
-            return repository.select(export_id, "roles", trajectory_id, threshold=threshold)
+            return repository.select(export_id, "roles", trajectory_id, threshold=threshold, metric=metric)
         from nnets_transformer.analysis.longitudinal import role_dynamics
-        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold).copy()
+        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric).copy()
         rows["run_id"] = rows.trajectory_id
         return role_dynamics(rows, quantile)
 
     @app.callback(Output("roles-graph", "figure"), Output("membership", "children"), Output("similarity", "figure"),
-                  *selection, Input("quantile", "value"), Input("log-x", "value"))
+                  *selection, Input("quantile", "value"), Input("log-x", "value"), Input("tabs", "value"))
     @logged("roles")
-    def roles(export_id, trajectory_id, threshold, metric, index, quantile, log_x):
+    def roles(export_id, trajectory_id, threshold, metric, index, quantile, log_x, active_tab):
+        if active_tab != "roles":
+            raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         state = current(export_id, trajectory_id, threshold, metric, index, log_x=log_x, quantile=quantile)
-        rows = role_rows(export_id, repository.entry(export_id)["manifest_sha256"], trajectory_id, threshold, float(quantile))
+        rows = role_rows(export_id, repository.entry(export_id)["manifest_sha256"], trajectory_id, threshold, float(quantile), metric)
         change = figures.membership_change(rows, metric, state.step)
         text = (f"Step {state.step} vs {change['previous_step']} (quantile {quantile}, strictly above; ties excluded)\n"
                 f"Entering: {', '.join(change['entering']) or '—'}\nLeaving: {', '.join(change['leaving']) or '—'}\n"
                 f"Retained: {', '.join(change['retained']) or '—'}")
-        components = repository.select(export_id, "components", trajectory_id, threshold=threshold)
+        components = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric)
         return figures.roles(rows, metric, log_x=state.log_x), text, figures.similarity_matrix(components, metric, float(quantile))
 
     @app.callback(Output("compare-graph", "figure"), Output("behavior-facets", "figure"), Output("compare-notes", "children"),
                   Input("export", "value"), Input("trajectory", "data"), Input("threshold", "value"), Input("compare", "value"),
-                  Input("compare-column", "value"), Input("axis", "value"), Input("log-x", "value"))
+                  Input("compare-column", "value"), Input("axis", "value"), Input("log-x", "value"), Input("tabs", "value"))
     @logged("compare")
-    def compare(export_id, trajectory_id, threshold, others, column, axis, log_x):
+    def compare(export_id, trajectory_id, threshold, others, column, axis, log_x, active_tab):
+        if active_tab != "compare":
+            raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
         frame = repository.trajectories(export_id).set_index("trajectory_id")
         reference = frame.loc[trajectory_id]
@@ -468,8 +476,8 @@ def create_app(repository, config, job=None):
                 continue
             name = f"{meta.get('model_id')} · {meta.get('task')} · {meta.get('replacement_condition') or meta.get('replacement')}"
             series[name] = rows
-            units = repository.select(export_id, "behavior", trajectory)
-            unit = units.units.iloc[0] if not units.empty and "units" in units else "score units"
+            units = repository.choices(export_id, "behavior", trajectory, "units")
+            unit = units[0] if units else "score units"
             behavior.setdefault(meta.get("task"), (unit, {}))[1][name] = rows
         log = bool(log_x and "log" in log_x)
         try:
@@ -483,18 +491,21 @@ def create_app(repository, config, job=None):
 
     @app.callback(Output("network", "elements"), Output("network-counts", "children"), Output("node-details", "children"),
                   *selection, Input("min-strength", "value"), Input("max-edges", "value"), Input("neighborhood", "value"),
-                  Input("compare-step", "value"), Input("network", "tapNodeData"))
+                  Input("compare-step", "value"), Input("network", "tapNodeData"), Input("tabs", "value"))
     @logged("network")
-    def network(export_id, trajectory_id, threshold, metric, index, min_strength, max_edges, neighborhood, compare_step, tapped):
+    def network(export_id, trajectory_id, threshold, metric, index, min_strength, max_edges, neighborhood, compare_step, tapped, active_tab):
+        if active_tab != "network":
+            raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         state = current(export_id, trajectory_id, threshold, metric, index)
         if not repository.available(export_id, "edges"):
             return [], "Network unavailable: this export has no endpoint-identified edges.", ""
-        edges = repository.select(export_id, "edges", trajectory_id, threshold=threshold)
+        edge_steps = [state.step] if compare_step is None else [state.step, compare_step]
+        edges = repository.select(export_id, "edges", trajectory_id, threshold=threshold, step=edge_steps)
         nodes_rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, step=state.step)
         values = nodes_rows[nodes_rows.metric == metric].set_index("component").value.to_dict()
         nodes = sorted(nodes_rows.component.unique())
-        inventory = repository.select(export_id, "components", trajectory_id).drop_duplicates("component")[["component", "layer", "head"]]
+        inventory = repository.layout_inventory(export_id, trajectory_id)
         positions = figures.layout(inventory)
         current_edges = edges[edges.step == state.step]
         label = f"step {state.step}"
@@ -554,7 +565,7 @@ def create_app(repository, config, job=None):
             import plotly.graph_objects as go
             return dict(content=chart_html(go.Figure(figure), meta, f"Overview {name}"), filename=f"{name}-overview.html")
         if ctx.triggered_id == "export-ranking":
-            rows = repository.select(export_id, "components", trajectory_id, threshold=threshold)
+            rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric, step=state.step)
             table = figures.ranking(rows, state.step, metric, top=None)
             return dcc.send_bytes(table_bytes(table, "csv", meta), f"{name}-{metric}-ranking.csv")
         rows = figures.checkpoint_summary(repository.select(export_id, "checkpoints", trajectory_id), threshold)

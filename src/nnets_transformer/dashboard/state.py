@@ -106,7 +106,7 @@ def reconcile(state, repository):
     if state.compare_step is not None and state.compare_step not in steps:
         notes.append(f"Comparison step {state.compare_step} was not recorded.")
         state.compare_step = None
-    components = set(repository.select(state.export_id, "components", state.trajectory_id).component.unique())
+    components = set(repository.choices(state.export_id, "components", state.trajectory_id, "component")) if state.pinned else set()
     dropped = [c for c in state.pinned if c not in components]
     if dropped:
         notes.append(f"Pinned components not in this trajectory: {dropped}")

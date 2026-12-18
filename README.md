@@ -136,6 +136,8 @@ Every command below runs from the repository root after `source scripts/cluster_
    poetry run -- python -m nnets_transformer.dashboard serve      # http://127.0.0.1:8050/
    ```
 
+   For full sweeps, the collection, model and task menus use the directory names in `exports/full/<model>/<task>/`. Other layouts read identity fields from one checkpoint row. The dashboard verifies a table’s checksum before its first read, collects selector values in small batches, and filters plot data by the selected trajectory. **Refresh artifacts** also checks all declared file hashes.
+
    From your workstation, use `ssh -L 8050:127.0.0.1:8050 SERVER`. The server binds to localhost unless `allow_remote: true` is set. The tabs are:
    - **Overview:** linked counts/density/behavior; click a point or use previous/next to select a checkpoint.
    - **Components:** rankings, pinned trajectories and a heatmap.
