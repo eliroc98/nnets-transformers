@@ -17,7 +17,7 @@ import pandas as pd
 
 from . import figures
 from .exports import chart_html, provenance, table_bytes
-from .state import ViewState, reconcile
+from .state import ViewState, metric_options, reconcile
 from .status import attempts, tail
 
 TABS = ("overview", "components", "distributions", "roles", "compare", "network", "status")
@@ -269,9 +269,10 @@ def create_app(repository, config, job=None):
             state = requested_state(data)
             if ctx.triggered_id == "refresh" and export_value:
                 state.export_id = export_value
-            state, reconciled = reconcile(state, repository)
-            preferred = state.export_id
-            notes += reconciled
+            if state.export_id is not None:
+                state, reconciled = reconcile(state, repository)
+                preferred = state.export_id
+                notes += reconciled
         sort_keys = {"model": _model_sort_key, "task": _task_sort_key}
         options, values, export_id = cascade_select(frame, ["collection", "model", "task"], "export_id",
                                                      [collection, model, task], preferred, sort_keys)
@@ -294,8 +295,6 @@ def create_app(repository, config, job=None):
         preferred = None
         if ctx.triggered_id in (None, "export"):
             state = requested_state(data)
-            state.export_id = export_id
-            state, _ = reconcile(state, repository)
             preferred = state.trajectory_id
         options, values, trajectory_id, _ = cascade(levels, chosen, preferred)
         result = []
@@ -304,14 +303,24 @@ def create_app(repository, config, job=None):
         return [*result, trajectory_id]
 
     @app.callback(Output("threshold", "options"), Output("threshold", "value"), Output("metric", "options"), Output("metric", "value"),
-                  Output("checkpoint", "max"), Output("checkpoint", "marks"), Output("pinned", "options"),
+                  Input("trajectory", "data"), Input("requested-view", "data"), State("export", "value"))
+    @logged("metric_options")
+    def plot_selectors(trajectory_id, data, export_id):
+        if not export_id or not trajectory_id:
+            return [], None, [], None
+        state = requested_state(data)
+        state.export_id, state.trajectory_id = export_id, trajectory_id
+        thresholds, metrics = metric_options(state, repository, [])
+        return _options(thresholds), state.threshold, _options(metrics), state.metric
+
+    @app.callback(Output("checkpoint", "max"), Output("checkpoint", "marks"), Output("pinned", "options"),
                   Output("compare", "options"), Output("dist-steps", "options"), Output("compare-step", "options"),
                   Output("axis", "value"), Output("log-x", "value"), Output("provenance", "children"),
                   Input("trajectory", "data"), State("export", "value"), State("requested-view", "data"))
     @logged("trajectory_controls")
     def controls(trajectory_id, export_id, data):
         if not export_id or not trajectory_id:
-            return [], None, [], None, 0, {}, [], [], [], [], "step", ["log"], ""
+            return 0, {}, [], [], [], [], "step", ["log"], ""
         state = requested_state(data)
         state.export_id, state.trajectory_id = export_id, trajectory_id
         state, _ = reconcile(state, repository)
@@ -326,9 +335,7 @@ def create_app(repository, config, job=None):
                 f" · scoring {rows.scoring_version.iloc[0]} · measurement {rows.measurement_status.iloc[0]}"
                 f" (coverage {rows.measurement_coverage.iloc[0]})"]
         info += [f"Limitation: {l}" for l in entry["limitations"]]
-        return (_options(repository.thresholds(export_id, trajectory_id)), state.threshold,
-                _options(repository.metrics(export_id, trajectory_id)), state.metric,
-                max(0, len(steps)-1), marks, _options(components), others, _options(steps), _options(steps),
+        return (max(0, len(steps)-1), marks, _options(components), others, _options(steps), _options(steps),
                 state.axis, ["log"] if state.log_x else [], "\n".join(info))
 
     @app.callback(Output("checkpoint", "value"), Input("overview-graph", "clickData"), Input("previous", "n_clicks"),

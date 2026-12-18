@@ -20,7 +20,8 @@ class SelectiveReads(unittest.TestCase):
         self.export = self.root / "full" / "pythia-14m" / "ioi"
         self.export.mkdir(parents=True)
         tables = {
-            "checkpoints": {"trajectory_id": ["a"], "step": [0]},
+            "checkpoints": {"trajectory_id": ["a", "a", "b"], "step": [0, 0, 0],
+                            "threshold": [.3, .7, .5]},
             "components": {"trajectory_id": ["a", "a", "b"], "metric": ["x", "y", "z"],
                            "component": ["one", "two", "three"], "step": [0, 1, 0]},
             "edges": {"trajectory_id": ["a"] * 3, "threshold": [.7] * 3,
@@ -33,7 +34,7 @@ class SelectiveReads(unittest.TestCase):
             files[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
         manifest = {"schema_version": "normalized-experiment-v1", "state": "completed",
                     "files": files, "tables": {n: f"{n}.parquet" for n in tables},
-                    "graph": {"edges_threshold": .7}}
+                    "graph": {"edges_threshold": .7}, "sources": [{"run_id": "example"}]}
         (self.export / "manifest.json").write_text(json.dumps(manifest))
         self.repo = Repository([self.root])
         self.eid = next(iter(self.repo.catalog))
@@ -48,6 +49,39 @@ class SelectiveReads(unittest.TestCase):
             rows = self.repo.select(self.eid, "edges", "a", columns=["similarity"], threshold=.5, step=[0])
             self.assertEqual(rows.to_dict("list"), {"similarity": [.3]})
             self.assertEqual(self.repo.choices(self.eid, "behavior", "a", "units"), [])
+
+    def test_plot_menus_on_overview(self):
+        from nnets_transformer.dashboard.app import create_app
+
+        app = create_app(self.repo, {})
+        key = next(k for k in app.callback_map if "threshold.options" in k)
+        outputs = [{"id": output.component_id, "property": output.component_property}
+                   for output in app.callback_map[key]["output"]]
+        self.assertEqual({o["id"] for o in outputs}, {"threshold", "metric"})
+        client = app.server.test_client()
+        for trajectory, saved, thresholds, metrics, selected in [
+            ("a", {}, [.3, .7], ["x", "y"], (.7, "x")),
+            ("a", {"threshold": .3, "metric": "y"}, [.3, .7], ["x", "y"], (.3, "y")),
+            ("b", {"threshold": .7, "metric": "x"}, [.5], ["z"], (.5, "z")),
+        ]:
+            response = client.post("/_dash-update-component", json={
+                "output": key, "outputs": outputs, "changedPropIds": ["trajectory.data"],
+                "inputs": [{"id": "trajectory", "property": "data", "value": trajectory},
+                           {"id": "requested-view", "property": "data", "value": {"state": saved}}],
+                "state": [{"id": "export", "property": "value", "value": self.eid}]})
+            self.assertEqual(response.status_code, 200)
+            result = response.get_json()["response"]
+            for name, options, value in zip(("threshold", "metric"), (thresholds, metrics), selected):
+                self.assertEqual(result[name]["options"], [{"label": str(v), "value": v} for v in options])
+                self.assertEqual(result[name]["value"], value)
+
+    def test_catalog_keeps_sources_on_disk_until_export(self):
+        self.assertNotIn("sources", self.repo.entry(self.eid)["manifest"])
+        self.assertEqual(self.repo.sources(self.eid), [{"run_id": "example"}])
+        with (self.export / "manifest.json").open("a") as handle:
+            handle.write(" ")
+        with self.assertRaisesRegex(ValueError, "Manifest changed"):
+            self.repo.sources(self.eid)
 
     def test_checksum_before_first_read(self):
         (self.export / "components.parquet").write_bytes(b"bad")

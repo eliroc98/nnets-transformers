@@ -12,7 +12,7 @@ def provenance(repository, state):
     row = trajectory[trajectory.trajectory_id == state.trajectory_id]
     return {"export_id": state.export_id, "export_path": entry["path"], "manifest_sha256": entry["manifest_sha256"],
             "legacy": entry["legacy"], "limitations": entry["limitations"],
-            "sources": [{k: s.get(k) for k in ("path", "run_id", "manifest_sha256")} for s in manifest.get("sources", [])],
+            "sources": [{k: s.get(k) for k in ("path", "run_id", "manifest_sha256")} for s in repository.sources(state.export_id)],
             "graph": manifest.get("graph"), "roles": manifest.get("roles"),
             "trajectory": row.iloc[0].to_dict() if len(row) else None,
             "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}

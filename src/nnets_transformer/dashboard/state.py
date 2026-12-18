@@ -71,6 +71,21 @@ class ViewState:
         return cls.from_dict({"state": converted})
 
 
+def metric_options(state, repository, notes):
+    """Resolve the two plot selectors against values recorded for this trajectory."""
+    thresholds = repository.thresholds(state.export_id, state.trajectory_id)
+    if state.threshold not in thresholds:
+        if state.threshold is not None:
+            notes.append(f"Threshold {state.threshold} is unavailable; precomputed thresholds: {thresholds}.")
+        state.threshold = 0.7 if 0.7 in thresholds else (thresholds[-1] if thresholds else None)
+    metrics = repository.metrics(state.export_id, state.trajectory_id)
+    if state.metric not in metrics:
+        if state.metric is not None:
+            notes.append(f"Metric {state.metric} is unavailable.")
+        state.metric = "in_strength" if "in_strength" in metrics else (metrics[0] if metrics else None)
+    return thresholds, metrics
+
+
 def reconcile(state, repository):
     """Keep requested selections that exist in the catalog; explain everything dropped."""
     notes = []
@@ -88,16 +103,7 @@ def reconcile(state, repository):
         state.trajectory_id = trajectories[0] if trajectories else None
     if state.trajectory_id is None:
         return state, notes
-    thresholds = repository.thresholds(state.export_id, state.trajectory_id)
-    if state.threshold not in thresholds:
-        if state.threshold is not None:
-            notes.append(f"Threshold {state.threshold} is unavailable; precomputed thresholds: {thresholds}.")
-        state.threshold = 0.7 if 0.7 in thresholds else thresholds[-1]
-    metrics = repository.metrics(state.export_id, state.trajectory_id)
-    if state.metric not in metrics:
-        if state.metric is not None:
-            notes.append(f"Metric {state.metric} is unavailable.")
-        state.metric = "in_strength" if "in_strength" in metrics else (metrics[0] if metrics else None)
+    metric_options(state, repository, notes)
     steps = repository.steps(state.export_id, state.trajectory_id)
     if state.step not in steps:
         if state.step is not None:

@@ -73,12 +73,15 @@ class Repository:
 
     def _entry(self, path, root, verify_files):
         manifest_path = path / "manifest.json"
-        manifest = json.loads(manifest_path.read_text())
+        contents = manifest_path.read_bytes()
+        manifest = json.loads(contents)
+        # Source records are needed only when exporting provenance.
+        manifest.pop("sources", None)
         if manifest.get("schema_version") != SCHEMA:
             return None
         if manifest.get("state") != "completed":
             raise ValueError("export is not completed")
-        sha = _sha(manifest_path)
+        sha = hashlib.sha256(contents).hexdigest()
         for name, expected in manifest.get("files", {}).items():
             if Path(name).name != name:
                 raise ValueError(f"invalid file name {name!r}")
@@ -98,6 +101,13 @@ class Repository:
         return {"id": f"{name.replace('/', '__')}-{sha[:10]}", "name": name, "path": str(path.resolve()), "manifest_sha256": sha,
                 "manifest": manifest, "tables": tables, "legacy": bool(manifest.get("legacy", False)),
                 "limitations": manifest.get("limitations", [])}
+
+    def sources(self, export_id):
+        entry = self.entry(export_id)
+        contents = (Path(entry["path"]) / "manifest.json").read_bytes()
+        if hashlib.sha256(contents).hexdigest() != entry["manifest_sha256"]:
+            raise ValueError("Manifest changed; refresh artifacts before exporting provenance")
+        return json.loads(contents).get("sources", [])
 
     def _verify(self, file, expected, stat):
         key = (str(file.resolve()), stat.st_mtime_ns, stat.st_size)
@@ -237,8 +247,7 @@ class Repository:
         return sorted(int(s) for s in rows.step.unique())
 
     def thresholds(self, export_id, trajectory_id):
-        rows = self.select(export_id, "checkpoints", trajectory_id)
-        return sorted(float(t) for t in rows.threshold.unique())
+        return self.choices(export_id, "checkpoints", trajectory_id, "threshold")
 
     def metrics(self, export_id, trajectory_id):
         return self.choices(export_id, "components", trajectory_id, "metric")
