@@ -117,8 +117,7 @@ def reconcile(state, repository):
     if dropped:
         notes.append(f"Pinned components not in this trajectory: {dropped}")
     state.pinned = [c for c in state.pinned if c in components]
-    others = set(trajectories)
-    state.compare = [t for t in state.compare if t in others and t != state.trajectory_id]
+    # Comparison lines are cross-export "<export_id>|<trajectory_id>" tokens, resolved by the builder; keep as-is.
     if state.axis == "tokens":
         rows = repository.select(state.export_id, "checkpoints", state.trajectory_id)
         if "tokens_seen" not in rows or rows.tokens_seen.isna().any():

@@ -20,7 +20,7 @@ from .exports import chart_html, provenance, table_bytes
 from .state import ViewState, metric_options, reconcile
 from .status import attempts, tail
 
-TABS = ("overview", "components", "distributions", "roles", "compare", "network", "status")
+TABS = ("overview", "components", "roles", "compare", "network", "status")
 
 
 def _options(values, label=str):
@@ -187,18 +187,34 @@ def create_app(repository, config, job=None):
                                                style_table={"overflowX": "auto"}, style_cell={"fontSize": "12px"})],
                          style={"width": "38%", "display": "inline-block", "verticalAlign": "top"}),
                 html.Div([dcc.Graph(id="trajectories"), dcc.Graph(id="heatmap")], style={"width": "60%", "display": "inline-block"})]),
-            dcc.Tab(label="Distributions", value="distributions", children=[
-                dcc.RadioItems(id="dist-mode", options=_options(["histogram", "ecdf"]), value="histogram", inline=True),
-                html.Label("Additional checkpoints"), dcc.Dropdown(id="dist-steps", multi=True),
-                dcc.Graph(id="distribution"), dash_table.DataTable(id="dist-summary", style_cell={"fontSize": "12px"})]),
             dcc.Tab(label="Role dynamics", value="roles", children=[
                 html.Div([html.Label("Upper-tail quantile (strictly above; ties excluded)"),
                           dcc.Slider(id="quantile", min=.5, max=.99, step=.01, value=.95, marks={.5: ".50", .9: ".90", .95: ".95", .99: ".99"})],
                          style={"width": "40%"}),
+                dcc.Markdown(id="roles-help", children=(
+                    "**Upper-tail set** — the components whose metric value is strictly above the chosen "
+                    "quantile at a checkpoint (its members show on hover of each size point).  \n"
+                    "**Turnover (churn)** = 1 − Jaccard(previous set, current set): the fraction of upper-tail "
+                    "membership that changed since the previous checkpoint (1 = fully replaced, 0 = unchanged).  \n"
+                    "**Jaccard similarity** of two sets A, B = |A ∩ B| / |A ∪ B| (1 = identical, 0 = disjoint).  \n"
+                    "**Jaccard with final checkpoint** shows how early membership settles into its final shape."),
+                    style={"fontSize": "13px", "background": "#f7f7f7", "padding": "8px", "margin": "6px 0"}),
                 dcc.Graph(id="roles-graph"), html.Div(id="membership", style={"fontSize": "13px", "whiteSpace": "pre-wrap"}),
                 dcc.Graph(id="similarity")]),
             dcc.Tab(label="Compare runs", value="compare", children=[
-                html.Label("Comparison trajectories (same export)"), dcc.Dropdown(id="compare", multi=True),
+                html.P("Add any run (across any export) as its own line, selected the same way as the main run. "
+                       "The main run is not added automatically.", style={"fontSize": "13px", "color": "#555"}),
+                html.Div([
+                    html.Div([html.Label("Collection"), dcc.Dropdown(id="cmp-collection", clearable=False, style={"width": "160px"})], style=control),
+                    html.Div([html.Label("Model"), dcc.Dropdown(id="cmp-model", clearable=False, style={"width": "150px"})], style=control),
+                    html.Div([html.Label("Task"), dcc.Dropdown(id="cmp-task", clearable=False, style={"width": "160px"})], style=control),
+                    dcc.Dropdown(id="cmp-export", clearable=False, style={"display": "none"}),
+                    html.Div([html.Label("Replacement"), dcc.Dropdown(id="cmp-replacement", clearable=False, style={"width": "320px"})], style=control),
+                    html.Div([html.Label("Graph"), dcc.Dropdown(id="cmp-graph", clearable=False, style={"width": "180px"})], style=control),
+                    dcc.Store(id="cmp-trajectory"),
+                    html.Div([html.Label(" "), html.Br(), html.Button("+ Add line", id="cmp-add")], style=control)]),
+                dcc.Store(id="compare-lines", data=[]),
+                html.Label("Comparison lines (deselect to remove)"), dcc.Dropdown(id="compare", multi=True),
                 dcc.Dropdown(id="compare-column", value="density", clearable=False, style={"width": "280px"},
                              options=_options(["num_nodes", "active_nodes", "num_edges", "density", "admissible_density"])),
                 html.Div(id="compare-notes", style={"fontSize": "13px", "color": "#a33", "whiteSpace": "pre-wrap"}),
@@ -314,28 +330,26 @@ def create_app(repository, config, job=None):
         return _options(thresholds), state.threshold, _options(metrics), state.metric
 
     @app.callback(Output("checkpoint", "max"), Output("checkpoint", "marks"), Output("pinned", "options"),
-                  Output("compare", "options"), Output("dist-steps", "options"), Output("compare-step", "options"),
-                  Output("axis", "value"), Output("log-x", "value"), Output("provenance", "children"),
+                  Output("compare-step", "options"), Output("axis", "value"), Output("log-x", "value"),
+                  Output("provenance", "children"),
                   Input("trajectory", "data"), State("export", "value"), State("requested-view", "data"))
     @logged("trajectory_controls")
     def controls(trajectory_id, export_id, data):
         if not export_id or not trajectory_id:
-            return 0, {}, [], [], [], [], "step", ["log"], ""
+            return 0, {}, [], [], "step", ["log"], ""
         state = requested_state(data)
         state.export_id, state.trajectory_id = export_id, trajectory_id
         state, _ = reconcile(state, repository)
         steps = repository.steps(export_id, trajectory_id)
         marks = {i: str(s) for i, s in enumerate(steps) if len(steps) <= 16 or i % max(1, len(steps)//12) == 0 or i == len(steps)-1}
         components = repository.choices(export_id, "components", trajectory_id, "component")
-        frame = repository.trajectories(export_id)
-        others = [{"label": _trajectory_label(r), "value": r["trajectory_id"]} for r in frame.to_dict("records") if r["trajectory_id"] != trajectory_id]
         entry = repository.entry(export_id)
         rows = repository.select(export_id, "checkpoints", trajectory_id)
         info = [f"Export {entry['name']} · manifest {entry['manifest_sha256'][:12]} · graph {entry['manifest'].get('graph', {}).get('version')}"
                 f" · scoring {rows.scoring_version.iloc[0]} · measurement {rows.measurement_status.iloc[0]}"
                 f" (coverage {rows.measurement_coverage.iloc[0]})"]
         info += [f"Limitation: {l}" for l in entry["limitations"]]
-        return (max(0, len(steps)-1), marks, _options(components), others, _options(steps), _options(steps),
+        return (max(0, len(steps)-1), marks, _options(components), _options(steps),
                 state.axis, ["log"] if state.log_x else [], "\n".join(info))
 
     @app.callback(Output("checkpoint", "value"), Input("overview-graph", "clickData"), Input("previous", "n_clicks"),
@@ -389,10 +403,23 @@ def create_app(repository, config, job=None):
         rows = repository.select(export_id, "checkpoints", trajectory_id, threshold=threshold)
         units = repository.choices(export_id, "behavior", trajectory_id, "units")
         label = f"Clean behavioral score ({units[0]})" if units else "Clean behavioral score"
+        # Component metrics are per-component: aggregate each into median/mean/IQR across components.
+        # Bounded, sequential reads (one metric at a time, aggregate-and-free) keep the memory floor low.
+        axis_cols = rows[["step", "tokens_seen"]].drop_duplicates() if "tokens_seen" in rows else rows[["step"]].drop_duplicates()
+        summaries = {}
+        for m in repository.metrics(export_id, trajectory_id):
+            comp = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=m,
+                                     columns=["step", "value"])
+            if comp.empty:
+                continue
+            agg = comp.groupby("step").value.agg(q25=lambda s: s.quantile(.25), median="median",
+                                                 mean="mean", q75=lambda s: s.quantile(.75)).reset_index()
+            summaries[m] = agg.merge(axis_cols, on="step", how="left")
+            del comp, agg
         try:
-            figure = figures.overview(rows, threshold, state.axis, state.log_x, state.step, behavior_label=label)
+            figure = figures.overview(rows, threshold, summaries, state.axis, state.log_x, state.step, behavior_label=label)
         except ValueError as exc:
-            figure = figures.overview(rows, threshold, "step", state.log_x, state.step, behavior_label=label)
+            figure = figures.overview(rows, threshold, summaries, "step", state.log_x, state.step, behavior_label=label)
             figure.add_annotation(text=str(exc), showarrow=False, x=.5, y=1.05, xref="paper", yref="paper")
         summary = figures.checkpoint_summary(rows, threshold)
         row = summary[summary.step == state.step]
@@ -420,20 +447,6 @@ def create_app(repository, config, job=None):
         except ValueError:
             trajectories = figures.component_trajectories(rows, metric, state.pinned, "step", state.log_x, bool(rank_mode))
         return table.to_dict("records"), columns, trajectories, figures.heatmap(rows, metric)
-
-    @app.callback(Output("distribution", "figure"), Output("dist-summary", "data"), *selection,
-                  Input("dist-steps", "value"), Input("dist-mode", "value"), Input("tabs", "value"))
-    @logged("distributions")
-    def distributions(export_id, trajectory_id, threshold, metric, index, extra, mode, active_tab):
-        if active_tab != "distributions":
-            raise dash.exceptions.PreventUpdate
-        ready(export_id, trajectory_id, threshold, metric)
-        state = current(export_id, trajectory_id, threshold, metric, index)
-        steps = list(dict.fromkeys([state.step, *(extra or [])]))
-        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric, step=steps,
-                                 columns=["step", "metric", "value"])
-        figure, summary = figures.distribution(rows, steps, metric, mode)
-        return figure, summary.round(6).to_dict("records")
 
     @functools.lru_cache(maxsize=int(config.get("cache_entries", 32)))
     def role_rows(export_id, manifest_sha, trajectory_id, threshold, quantile, metric):
@@ -464,32 +477,81 @@ def create_app(repository, config, job=None):
                                        columns=["component", "step", "metric", "value"])
         return figures.roles(rows, metric, log_x=state.log_x), text, figures.similarity_matrix(components, metric, float(quantile))
 
+    # -- compare: add any run (across any export) selected the same way as the main run ----
+    @app.callback(Output("cmp-collection", "options"), Output("cmp-collection", "value"),
+                  Output("cmp-model", "options"), Output("cmp-model", "value"),
+                  Output("cmp-task", "options"), Output("cmp-task", "value"), Output("cmp-export", "value"),
+                  Input("cmp-collection", "value"), Input("cmp-model", "value"), Input("cmp-task", "value"),
+                  Input("refresh", "n_clicks"))
+    @logged("compare_export")
+    def compare_export(collection, model, task, _refresh):
+        frame = repository.exports_frame()
+        if frame.empty:
+            return [], None, [], None, [], None, None
+        sort_keys = {"model": _model_sort_key, "task": _task_sort_key}
+        options, values, export_id = cascade_select(frame, ["collection", "model", "task"], "export_id",
+                                                     [collection, model, task], None, sort_keys)
+        labels = (str, _short_model, str)
+        rendered = [_options(available, label) for available, label in zip(options, labels)]
+        return rendered[0], values[0], rendered[1], values[1], rendered[2], values[2], export_id
+
+    @app.callback(*[Output(f"cmp-{key}", prop) for _, key, _ in LEVELS for prop in ("options", "value")],
+                  Output("cmp-trajectory", "data"), Input("cmp-export", "value"),
+                  *[Input(f"cmp-{key}", "value") for _, key, _ in LEVELS])
+    @logged("compare_trajectory")
+    def compare_trajectory(export_id, *chosen):
+        if not export_id:
+            return [*([], None)*len(LEVELS), None]
+        levels = trajectory_levels(repository.trajectories(export_id))
+        options, values, trajectory_id, _ = cascade(levels, chosen, None)
+        result = []
+        for available, value in zip(options, values):
+            result += [_options(available), value]
+        return [*result, trajectory_id]
+
+    @app.callback(Output("compare-lines", "data"), Output("compare", "options"), Output("compare", "value"),
+                  Input("cmp-add", "n_clicks"), State("cmp-export", "value"), State("cmp-trajectory", "data"),
+                  State("compare-lines", "data"), State("compare", "value"), prevent_initial_call=True)
+    @logged("compare_add")
+    def compare_add(_clicks, export_id, trajectory_id, lines, selected):
+        if not export_id or not trajectory_id:
+            raise dash.exceptions.PreventUpdate
+        value = f"{export_id}|{trajectory_id}"
+        row = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id].to_dict()
+        row["trajectory_id"] = trajectory_id
+        label = f"{repository.entry(export_id)['name']} · {_trajectory_label(row)}"
+        lines = [l for l in (lines or []) if l["value"] != value] + [{"label": label, "value": value}]
+        options = [{"label": l["label"], "value": l["value"]} for l in lines]
+        chosen = list(dict.fromkeys([*(selected or []), value]))
+        return lines, options, chosen
+
     @app.callback(Output("compare-graph", "figure"), Output("behavior-facets", "figure"), Output("compare-notes", "children"),
-                  Input("export", "value"), Input("trajectory", "data"), Input("threshold", "value"), Input("compare", "value"),
-                  Input("compare-column", "value"), Input("axis", "value"), Input("log-x", "value"), Input("tabs", "value"))
+                  Input("compare", "value"), Input("compare-column", "value"), Input("axis", "value"),
+                  Input("log-x", "value"), Input("tabs", "value"))
     @logged("compare")
-    def compare(export_id, trajectory_id, threshold, others, column, axis, log_x, active_tab):
+    def compare(lines, column, axis, log_x, active_tab):
         if active_tab != "compare":
             raise dash.exceptions.PreventUpdate
-        ready(export_id, trajectory_id, threshold)
-        frame = repository.trajectories(export_id).set_index("trajectory_id")
-        reference = frame.loc[trajectory_id]
         series, notes, behavior = {}, [], {}
-        for trajectory in [trajectory_id, *(others or [])]:
-            meta = frame.loc[trajectory]
-            if (meta.get("graph_version"), meta.get("resolution")) != (reference.get("graph_version"), reference.get("resolution")):
-                notes.append(f"Excluded {_trajectory_label({**meta.to_dict(), 'trajectory_id': trajectory})}: graph version/resolution differs.")
+        for value in lines or []:
+            export_id, _, trajectory = value.partition("|")
+            if not export_id or not trajectory:
                 continue
+            thresholds = repository.thresholds(export_id, trajectory)
+            if not thresholds:
+                notes.append(f"Excluded {value}: no thresholds recorded.")
+                continue
+            threshold = 0.7 if 0.7 in thresholds else thresholds[-1]
+            meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory]
             rows = repository.select(export_id, "checkpoints", trajectory)
             rows = rows[rows.threshold == threshold].sort_values("step")
             if rows.empty:
-                notes.append(f"Excluded {trajectory[:10]}: threshold {threshold} not precomputed.")
+                notes.append(f"Excluded {trajectory[:10]}: no checkpoints at threshold {threshold}.")
                 continue
-            name = f"{meta.get('model_id')} · {meta.get('task')} · {meta.get('replacement_condition') or meta.get('replacement')}"
+            name = f"{meta.get('model_id')} · {meta.get('task')} · {meta.get('replacement_condition') or meta.get('replacement')} (thr {threshold})"
             series[name] = rows
             units = repository.choices(export_id, "behavior", trajectory, "units")
-            unit = units[0] if units else "score units"
-            behavior.setdefault(meta.get("task"), (unit, {}))[1][name] = rows
+            behavior.setdefault(meta.get("task"), (units[0] if units else "score units", {}))[1][name] = rows
         log = bool(log_x and "log" in log_x)
         try:
             overlay = figures.compare(series, column, axis or "step", log)
@@ -497,7 +559,8 @@ def create_app(repository, config, job=None):
         except ValueError as exc:
             notes.append(f"{exc}; using training steps.")
             overlay, facets = figures.compare(series, column, "step", log), figures.behavior_facets(behavior, "step", log)
-        notes.append("Component/head identities are linked within one run only; trajectories are aligned by training axis, not by component.")
+        if series:
+            notes.append("Component/head identities are linked within one run only; trajectories are aligned by training axis, not by component.")
         return overlay, facets, "\n".join(notes)
 
     @app.callback(Output("network", "elements"), Output("network-counts", "children"), Output("node-details", "children"),

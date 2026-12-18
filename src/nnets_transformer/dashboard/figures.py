@@ -15,6 +15,24 @@ from nnets_transformer.analysis.longitudinal import checkpoint_similarity
 
 INIT_LABEL = "step 0 (initialization)"
 
+# Shared palette so a metric's median/mean/IQR read as one colour across panels.
+PALETTE = ("#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2", "#eeca3b", "#b279a2", "#ff9da6")
+
+
+def _rgba(color, alpha):
+    color = color.lstrip("#")
+    r, g, b = (int(color[i:i+2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def _theme(figure, title=None):
+    """Consistent look across every figure: light template, readable font, tidy margins."""
+    figure.update_layout(template="plotly_white", font=dict(family="sans-serif", size=12),
+                         hovermode="closest", margin=dict(l=60, r=20, t=50, b=40))
+    if title is not None:
+        figure.update_layout(title=dict(text=title, x=0, xanchor="left", font=dict(size=15)))
+    return figure
+
 
 def axis_positions(values, log_x):
     """Map training-axis values to plotted x; step/tokens 0 sits left of the first positive value on log axes."""
@@ -53,17 +71,44 @@ def checkpoint_summary(checkpoints, threshold):
     return rows
 
 
-def overview(checkpoints, threshold, axis="step", log_x=True, selected_step=None, behavior_label="Clean behavioral score"):
+def _metric_panel(figure, row, metric, summary, color, axis, log_x):
+    """One overview panel for a component metric: median (bold), mean (light), IQR band."""
+    summary = summary.sort_values("step")
+    x_raw, _ = training_axis(summary, axis)
+    x, _ = axis_positions(x_raw, log_x)
+    band = _rgba(color, .15)
+    figure.add_trace(go.Scatter(x=x, y=summary.q75, mode="lines", line=dict(width=0), showlegend=False,
+                                hoverinfo="skip", legendgroup=metric), row=row, col=1)
+    figure.add_trace(go.Scatter(x=x, y=summary.q25, mode="lines", line=dict(width=0), fill="tonexty",
+                                fillcolor=band, name=f"{metric} IQR (q25–q75)", legendgroup=metric,
+                                customdata=summary.step, hovertemplate="step %{customdata}<br>q25 %{y}<extra>%{fullData.name}</extra>"),
+                     row=row, col=1)
+    figure.add_trace(go.Scatter(x=x, y=summary["median"], mode="lines", line=dict(width=2.5, color=color),
+                                name=f"{metric} median", legendgroup=metric, customdata=summary.step,
+                                hovertemplate="step %{customdata}<br>median %{y}<extra>%{fullData.name}</extra>"), row=row, col=1)
+    figure.add_trace(go.Scatter(x=x, y=summary["mean"], mode="lines", opacity=.6,
+                                line=dict(width=1, color=color, dash="dot"), name=f"{metric} mean",
+                                legendgroup=metric, customdata=summary.step,
+                                hovertemplate="step %{customdata}<br>mean %{y}<extra>%{fullData.name}</extra>"), row=row, col=1)
+
+
+def overview(checkpoints, threshold, metric_summaries=None, axis="step", log_x=True, selected_step=None,
+             behavior_label="Clean behavioral score"):
+    metric_summaries = metric_summaries or {}
+    metrics = list(metric_summaries)
     rows = checkpoint_summary(checkpoints, threshold)
     x_raw, title = training_axis(rows, axis)
     x, zero_at = axis_positions(x_raw, log_x)
-    figure = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=.04,
-        subplot_titles=("Nodes (complete inventory vs active)", "Edges", "Density", behavior_label))
+    total = 4 + len(metrics)
+    titles = ["Nodes (complete inventory vs active)", "Edges", "Density", behavior_label]
+    titles += [f"{m} — median, mean and IQR across components" for m in metrics]
+    figure = make_subplots(rows=total, cols=1, shared_xaxes=True,
+                           vertical_spacing=max(.012, .04 - .004*len(metrics)), subplot_titles=titles)
     custom = np.stack([rows.step, rows.checkpoint.astype(str)], axis=-1)
     hover = "step %{customdata[0]} (%{customdata[1]})<br>%{y}<extra>%{fullData.name}</extra>"
     def trace(column, name, row, **style):
         if column in rows and rows[column].notna().any():
-            figure.add_trace(go.Scatter(x=x, y=rows[column], name=name, mode="lines+markers", customdata=custom,
+            figure.add_trace(go.Scatter(x=x, y=rows[column], name=name, mode="lines", customdata=custom,
                                         hovertemplate=hover, **style), row=row, col=1)
     trace("num_nodes", "nodes (inventory)", 1)
     trace("active_nodes", "active nodes", 1, line_dash="dash")
@@ -72,12 +117,15 @@ def overview(checkpoints, threshold, axis="step", log_x=True, selected_step=None
     trace("admissible_density", "admissible-pair density", 3, line_dash="dash")
     trace("clean_score", "clean score", 4)
     trace("legacy_induction_loss", "legacy induction loss", 4, line_dash="dot")
+    for offset, metric in enumerate(metrics):
+        _metric_panel(figure, 5+offset, metric, metric_summaries[metric], PALETTE[offset % len(PALETTE)], axis, log_x)
     if selected_step is not None and selected_step in set(rows.step):
         position = x[list(rows.step).index(selected_step)]
         figure.add_vline(x=position, line_color="#d62728", line_width=1.5)
-    _style_axis(figure, log_x, zero_at, title, 4)
-    figure.update_layout(height=820, margin=dict(l=60, r=20, t=40, b=40), hovermode="closest",
-                         legend=dict(orientation="h", y=-.06), clickmode="event+select")
+    _style_axis(figure, log_x, zero_at, title, total)
+    _theme(figure, "Training overview")
+    figure.update_layout(height=max(820, 200*total), legend=dict(orientation="h", y=-.04/max(1, total/4)),
+                         clickmode="event+select")
     return figure
 
 
@@ -102,7 +150,7 @@ def component_trajectories(components, metric, selected, axis="step", log_x=True
         x_raw, title = training_axis(series, axis)
         x, zero_here = axis_positions(x_raw, log_x)
         zero_at = zero_at or zero_here
-        figure.add_trace(go.Scatter(x=x, y=series.value, mode="lines+markers", name=component,
+        figure.add_trace(go.Scatter(x=x, y=series.value, mode="lines", name=component,
                                     customdata=series.step, hovertemplate="step %{customdata}<br>%{y}<extra>%{fullData.name}</extra>"))
     figure.update_xaxes(type="log" if log_x else "linear", title_text=title + (" (log scale)" if log_x else ""))
     if zero_at is not None:
@@ -110,7 +158,8 @@ def component_trajectories(components, metric, selected, axis="step", log_x=True
     figure.update_yaxes(title_text=f"{metric} rank (1 = highest)" if ranks else metric, autorange="reversed" if ranks else True)
     if not selected:
         figure.add_annotation(text="Pin components to follow them over training", showarrow=False, x=.5, y=.5, xref="paper", yref="paper")
-    figure.update_layout(height=380, margin=dict(l=60, r=20, t=30, b=40))
+    _theme(figure, f"Pinned component trajectories — {metric}")
+    figure.update_layout(height=380)
     return figure
 
 
@@ -126,46 +175,36 @@ def heatmap(components, metric, top=30):
                                   colorscale="Viridis", colorbar=dict(title=metric),
                                   hovertemplate="step %{x}<br>%{y}<br>%{z}<extra></extra>"))
     figure.update_xaxes(type="category", title_text="Training step (recorded checkpoints, categorical)")
-    figure.update_layout(height=max(320, 16*len(pivot)+120), margin=dict(l=160, r=20, t=30, b=60))
+    _theme(figure, f"Top components by {metric} over training (heatmap)")
+    figure.update_layout(height=max(320, 16*len(pivot)+120), margin=dict(l=160, r=20, t=50, b=60))
     return figure
 
 
-def distribution(components, steps, metric, mode="histogram", bins=30):
-    rows = components[(components.metric == metric) & components.step.isin(steps)]
-    figure = go.Figure()
-    if rows.empty:
-        return figure, pd.DataFrame()
-    lo, hi = float(rows.value.min()), float(rows.value.max())
-    size = (hi-lo)/bins if hi > lo else 1.0
-    summary = []
-    for step in steps:
-        values = rows[rows.step == step].value.dropna().sort_values()
-        if values.empty:
-            continue
-        if mode == "ecdf":
-            figure.add_trace(go.Scatter(x=values, y=np.arange(1, len(values)+1)/len(values), mode="lines", name=f"step {step}", line_shape="hv"))
-        else:
-            # Shared bins across checkpoints keep shapes comparable.
-            figure.add_trace(go.Histogram(x=values, name=f"step {step}", opacity=.6, xbins=dict(start=lo, end=hi+size, size=size)))
-        summary.append({"step": step, "n": len(values), "min": values.min(), "q25": values.quantile(.25),
-                        "median": values.median(), "q75": values.quantile(.75), "q95": values.quantile(.95), "max": values.max()})
-    figure.update_layout(barmode="overlay", height=360, margin=dict(l=60, r=20, t=30, b=40),
-                         xaxis_title=metric, yaxis_title="fraction of components" if mode == "ecdf" else "components")
-    return figure, pd.DataFrame(summary)
+def _member_label(members, limit=8):
+    """Short hover label of the upper-tail members at a point; overflow is summarised."""
+    members = list(members) if members is not None else []
+    shown = ", ".join(str(m) for m in members[:limit])
+    return shown + (f" … (+{len(members)-limit} more)" if len(members) > limit else "") or "—"
 
 
 def roles(role_rows, metric, axis_steps=None, log_x=True):
     rows = role_rows[role_rows.metric == metric].sort_values("step")
-    figure = make_subplots(rows=2, cols=1, shared_xaxes=True, subplot_titles=("Upper-tail set size", "Turnover vs previous checkpoint / Jaccard with final set"))
+    figure = make_subplots(rows=2, cols=1, shared_xaxes=True,
+                           subplot_titles=("Upper-tail set size (number of components above the quantile)",
+                                           "Turnover and convergence (churn vs previous · Jaccard with final set)"))
     if rows.empty:
-        return figure
+        return _theme(figure, f"Role dynamics — {metric}")
     x, zero_at = axis_positions(rows.step, log_x)
-    figure.add_trace(go.Scatter(x=x, y=rows["size"], mode="lines+markers", name="members", customdata=rows.step,
-                                hovertemplate="step %{customdata}: %{y}<extra></extra>"), row=1, col=1)
-    figure.add_trace(go.Scatter(x=x, y=rows.churn, mode="lines+markers", name="churn (1 - Jaccard to previous)", customdata=rows.step), row=2, col=1)
-    figure.add_trace(go.Scatter(x=x, y=rows.final_jaccard, mode="lines+markers", name="Jaccard with final checkpoint", customdata=rows.step), row=2, col=1)
+    members = np.stack([rows.step, [_member_label(m) for m in rows.members]], axis=-1)
+    figure.add_trace(go.Scatter(x=x, y=rows["size"], mode="lines", name="upper-tail size", customdata=members,
+                                hovertemplate="step %{customdata[0]} · size %{y}<br>members: %{customdata[1]}<extra></extra>"), row=1, col=1)
+    figure.add_trace(go.Scatter(x=x, y=rows.churn, mode="lines", name="turnover (1 − Jaccard to previous)", customdata=rows.step,
+                                hovertemplate="step %{customdata}<br>turnover %{y}<extra>%{fullData.name}</extra>"), row=2, col=1)
+    figure.add_trace(go.Scatter(x=x, y=rows.final_jaccard, mode="lines", name="Jaccard with final checkpoint", customdata=rows.step,
+                                hovertemplate="step %{customdata}<br>Jaccard %{y}<extra>%{fullData.name}</extra>"), row=2, col=1)
     _style_axis(figure, log_x, zero_at, "Training step", 2)
-    figure.update_layout(height=520, margin=dict(l=60, r=20, t=40, b=40), legend=dict(orientation="h", y=-.12))
+    _theme(figure, f"Role dynamics — {metric}")
+    figure.update_layout(height=520, legend=dict(orientation="h", y=-.12))
     return figure
 
 
@@ -189,7 +228,8 @@ def similarity_matrix(components, metric, quantile):
                                   colorbar=dict(title="Jaccard"), hovertemplate="%{y} vs %{x}: %{z}<extra></extra>"))
     figure.update_xaxes(type="category", title_text="step")
     figure.update_yaxes(type="category", title_text="step")
-    figure.update_layout(height=420, margin=dict(l=60, r=20, t=30, b=40))
+    _theme(figure, "Checkpoint-to-checkpoint Jaccard similarity of upper-tail sets")
+    figure.update_layout(height=420)
     return figure
 
 
@@ -204,12 +244,15 @@ def compare(series, column, axis="step", log_x=True, label=None):
         x_raw, title = training_axis(rows, axis)
         x, zero_here = axis_positions(x_raw, log_x)
         zero_at = zero_at or zero_here
-        figure.add_trace(go.Scatter(x=x, y=rows[column], mode="lines+markers", name=name, customdata=rows.step,
+        figure.add_trace(go.Scatter(x=x, y=rows[column], mode="lines", name=name, customdata=rows.step,
                                     hovertemplate="step %{customdata}<br>%{y}<extra>%{fullData.name}</extra>"))
     figure.update_xaxes(type="log" if log_x else "linear", title_text=title + (" (log scale)" if log_x else ""))
     if zero_at is not None:
         figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
-    figure.update_layout(height=380, yaxis_title=label or column, margin=dict(l=60, r=20, t=30, b=40), legend=dict(orientation="h", y=-.2))
+    if not series:
+        figure.add_annotation(text="Add runs to compare", showarrow=False, x=.5, y=.5, xref="paper", yref="paper")
+    _theme(figure, f"Compare runs — {label or column}")
+    figure.update_layout(height=380, yaxis_title=label or column, legend=dict(orientation="h", y=-.2))
     return figure
 
 
@@ -223,9 +266,10 @@ def behavior_facets(series_by_task, axis="step", log_x=True):
         for name, rows in series.items():
             x_raw, _ = training_axis(rows, axis)
             x, _ = axis_positions(x_raw, log_x)
-            figure.add_trace(go.Scatter(x=x, y=rows.clean_score, mode="lines+markers", name=f"{task}: {name}"), row=row, col=1)
+            figure.add_trace(go.Scatter(x=x, y=rows.clean_score, mode="lines", name=f"{task}: {name}"), row=row, col=1)
         figure.update_xaxes(type="log" if log_x else "linear", row=row, col=1)
-    figure.update_layout(height=300*max(1, len(tasks)), margin=dict(l=60, r=20, t=40, b=40))
+    _theme(figure, "Behavioral scores by task")
+    figure.update_layout(height=300*max(1, len(tasks)))
     return figure
 
 

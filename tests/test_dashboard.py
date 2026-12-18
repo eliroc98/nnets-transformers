@@ -80,7 +80,7 @@ class DashboardContracts(unittest.TestCase):
         self.assertEqual(repo.thresholds(self.export_id, self.zero), [.5, .7])
         source = pd.read_parquet(self.export / "checkpoints.parquet")
         from nnets_transformer.dashboard import figures
-        figure = figures.overview(repo.select(self.export_id, "checkpoints", self.zero), .7, "step", False)
+        figure = figures.overview(repo.select(self.export_id, "checkpoints", self.zero), .7, {}, "step", False)
         expected = source[(source.trajectory_id == self.zero) & (source.threshold == .7)].sort_values("step")
         edges = next(t for t in figure.data if t.name == "edges")
         self.assertEqual(list(edges.y), list(expected.num_edges))
@@ -161,10 +161,10 @@ class DashboardContracts(unittest.TestCase):
         self.assertEqual(x[1:], [4., 16.])
         self.assertLess(x[0], 4)
         self.assertEqual(zero_at, x[0])
-        figure = figures.overview(self.repository.select(self.export_id, "checkpoints", self.zero), .7, "step", True)
+        figure = figures.overview(self.repository.select(self.export_id, "checkpoints", self.zero), .7, {}, "step", True)
         self.assertTrue(any(figures.INIT_LABEL in (a.text or "") for a in figure.layout.annotations))
         with self.assertRaisesRegex(ValueError, "tokens seen are unavailable"):
-            figures.overview(self.repository.select(self.export_id, "checkpoints", self.zero), .7, "tokens", True)
+            figures.overview(self.repository.select(self.export_id, "checkpoints", self.zero), .7, {}, "tokens", True)
 
     def test_rankings_roles_and_distributions_use_shared_definitions(self):
         from nnets_transformer.dashboard import figures
@@ -184,8 +184,6 @@ class DashboardContracts(unittest.TestCase):
         a = recomputed[recomputed.metric == "in_strength"].sort_values("step").members.map(list).tolist()
         b = roles[roles.metric == "in_strength"].sort_values("step").members.map(list).tolist()
         self.assertEqual(a, b)
-        figure, summary = figures.distribution(rows, [0, 16], "in_strength")
-        self.assertEqual(list(summary.n), [len(rows[(rows.step == s) & (rows.metric == "in_strength")]) for s in (0, 16)])
 
     def test_network_display_limits_do_not_change_metrics(self):
         from nnets_transformer.dashboard import figures
@@ -237,7 +235,7 @@ class DashboardContracts(unittest.TestCase):
         self.assertEqual(table.num_rows, len(rows))
         self.assertIn(b"nnets_provenance", table.schema.metadata)
         self.assertTrue(table_bytes(rows, "csv", meta).startswith(b"# {"))
-        page = chart_html(figures.overview(rows, .5, "step", True), meta, "fixture")
+        page = chart_html(figures.overview(rows, .5, {}, "step", True), meta, "fixture")
         self.assertIn("nnets-provenance", page)
 
     def test_checksums_cache_bounds_and_refresh(self):
