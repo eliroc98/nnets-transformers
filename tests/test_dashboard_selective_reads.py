@@ -75,6 +75,32 @@ class SelectiveReads(unittest.TestCase):
                 self.assertEqual(result[name]["options"], [{"label": str(v), "value": v} for v in options])
                 self.assertEqual(result[name]["value"], value)
 
+    def test_plot_groups_match_full_table_reads(self):
+        from nnets_transformer.dashboard.index import build_index, build_plot_groups, plot_directory
+
+        calls = [
+            ("components", "a", {"metric": "x"}, None),
+            ("components", "a", {"metric": "y", "step": [1]}, ["component", "step", "metric"]),
+            ("components", "a", {}, ["component", "metric"]),
+            ("components", "b", {"metric": "z"}, None),
+            ("edges", "a", {"threshold": .5, "step": [0]}, ["similarity"]),
+        ]
+        # Capture the results served straight from the full tables (no plot directory yet).
+        baseline = [self.repo.select(self.eid, name, tid, columns=cols, **eq).to_dict("list")
+                    for name, tid, eq, cols in calls]
+
+        build_index(self.repo, self.eid)
+        build_plot_groups(self.repo, self.eid)
+        self.assertTrue(plot_directory(self.repo.entry(self.eid)).is_dir())
+        self.repo.entry(self.eid).pop("_plot_hashes", None)
+
+        # The same queries must now be answered from the partitioned groups, byte-for-byte.
+        for (name, tid, eq, cols), want in zip(calls, baseline):
+            got = self.repo.select(self.eid, name, tid, columns=cols, **eq).to_dict("list")
+            self.assertEqual(got, want, msg=f"{name} {tid} {eq}")
+            if name == "components":
+                self.assertIsNotNone(self.repo._plot_files(self.eid, name, tid, eq.get("metric")))
+
     def test_catalog_keeps_sources_on_disk_until_export(self):
         self.assertNotIn("sources", self.repo.entry(self.eid)["manifest"])
         self.assertEqual(self.repo.sources(self.eid), [{"run_id": "example"}])

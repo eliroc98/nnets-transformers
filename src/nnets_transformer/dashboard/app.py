@@ -386,7 +386,7 @@ def create_app(repository, config, job=None):
     def overview(export_id, trajectory_id, threshold, metric, index, axis, log_x):
         ready(export_id, trajectory_id, threshold)
         state = current(export_id, trajectory_id, threshold, metric, index, axis=axis, log_x=log_x)
-        rows = repository.select(export_id, "checkpoints", trajectory_id)
+        rows = repository.select(export_id, "checkpoints", trajectory_id, threshold=threshold)
         units = repository.choices(export_id, "behavior", trajectory_id, "units")
         label = f"Clean behavioral score ({units[0]})" if units else "Clean behavioral score"
         try:
@@ -410,7 +410,9 @@ def create_app(repository, config, job=None):
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         state = current(export_id, trajectory_id, threshold, metric, index, pinned, axis, log_x)
-        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric)
+        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric,
+                                 columns=["component", "layer", "head", "value", "units", "step", "metric"]
+                                 + (["tokens_seen"] if state.axis == "tokens" else []))
         table = figures.ranking(rows, state.step, metric, top=None)
         columns = [{"name": c, "id": c} for c in table.columns]
         try:
@@ -428,7 +430,8 @@ def create_app(repository, config, job=None):
         ready(export_id, trajectory_id, threshold, metric)
         state = current(export_id, trajectory_id, threshold, metric, index)
         steps = list(dict.fromkeys([state.step, *(extra or [])]))
-        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric, step=steps)
+        rows = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric, step=steps,
+                                 columns=["step", "metric", "value"])
         figure, summary = figures.distribution(rows, steps, metric, mode)
         return figure, summary.round(6).to_dict("records")
 
@@ -457,7 +460,8 @@ def create_app(repository, config, job=None):
         text = (f"Step {state.step} vs {change['previous_step']} (quantile {quantile}, strictly above; ties excluded)\n"
                 f"Entering: {', '.join(change['entering']) or '—'}\nLeaving: {', '.join(change['leaving']) or '—'}\n"
                 f"Retained: {', '.join(change['retained']) or '—'}")
-        components = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric)
+        components = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric,
+                                       columns=["component", "step", "metric", "value"])
         return figures.roles(rows, metric, log_x=state.log_x), text, figures.similarity_matrix(components, metric, float(quantile))
 
     @app.callback(Output("compare-graph", "figure"), Output("behavior-facets", "figure"), Output("compare-notes", "children"),

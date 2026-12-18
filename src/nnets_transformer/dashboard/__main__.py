@@ -31,14 +31,16 @@ def main(argv=None):
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
     serve.add_argument("--debug", action="store_true")
+    index = sub.add_parser("build-index")
+    index.add_argument("--config", default="configs/dashboard.yaml")
     legacy = sub.add_parser("import-legacy")
     legacy.add_argument("--source", default="artifacts/legacy-results")
     legacy.add_argument("--output", required=True)
     legacy.add_argument("--quantile", type=float, default=.95)
-    for command in (serve, legacy):
+    for command in (serve, legacy, index):
         command.add_argument("--log-root", default="logs")
     args = parser.parse_args(argv)
-    job_id = "dashboard" if args.command == "serve" else "dashboard-legacy-import"
+    job_id = "dashboard" if args.command == "serve" else f"dashboard-{args.command}"
     try:
         with Job(job_id, root=args.log_root) as job:
             if args.command == "import-legacy":
@@ -49,6 +51,18 @@ def main(argv=None):
             job.stage("configuration")
             config = load_config(args.config)
             config.setdefault("log_root", args.log_root)
+            if args.command == "build-index":
+                from .repository import Repository
+                from .index import build_index, build_plot_groups
+                repo = Repository(config.get("artifact_roots", ["exports"]), cache_entries=1)
+                if repo.problems:
+                    raise ValueError(f"Incomplete catalog: {repo.problems}")
+                for i, eid in enumerate(repo.catalog, 1):
+                    job.stage("index", export_id=eid)
+                    job.artifact(build_index(repo, eid))
+                    job.artifact(build_plot_groups(repo, eid))
+                    job.progress("exports", i, len(repo.catalog))
+                return
             host = args.host or config.get("host", "127.0.0.1")
             port = args.port or int(config.get("port", 8050))
             if host not in {"127.0.0.1", "localhost"} and not config.get("allow_remote", False):
