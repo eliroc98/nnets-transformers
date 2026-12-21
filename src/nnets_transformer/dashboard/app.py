@@ -185,7 +185,7 @@ def create_app(repository, config, job=None):
             dcc.Tab(label="Overview", value="overview", children=[
                 html.Div([
                     html.Button("ⓘ", id="toggle-details", className="info-toggle", title="Show / hide checkpoint details"),
-                    html.Div(dcc.Graph(id="overview-graph", responsive=True), className="plot"),
+                    html.Div(dcc.Graph(id="overview-graph"), className="plot"),
                     html.Div(id="checkpoint-summary", className="panel summary-wrap")],
                     id="overview-wrap", className="overview-wrap tab-pad")]),
             dcc.Tab(label="Components", value="components", children=[
