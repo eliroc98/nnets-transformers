@@ -15,8 +15,13 @@ from nnets_transformer.analysis.longitudinal import checkpoint_similarity
 
 INIT_LABEL = "step 0 (initialization)"
 
-# Shared palette so a metric's median/mean/IQR read as one colour across panels.
-PALETTE = ("#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2", "#eeca3b", "#b279a2", "#ff9da6")
+# Calm, paper-friendly palette so a metric's median/mean/IQR read as one colour across panels.
+PALETTE = ("#3d5a80", "#9b5523", "#4f7942", "#8a3b4a", "#5b7c99", "#b08900", "#6a5acd", "#7a7266")
+INK = "#201c17"
+MUTED = "#7a7266"
+GRID = "#e3ded3"
+SERIF = "Iowan Old Style, Palatino Linotype, Palatino, Georgia, Cambria, serif"
+SANS = "system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif"
 
 
 def _rgba(color, alpha):
@@ -26,11 +31,17 @@ def _rgba(color, alpha):
 
 
 def _theme(figure, title=None):
-    """Consistent look across every figure: light template, readable font, tidy margins."""
-    figure.update_layout(template="plotly_white", font=dict(family="sans-serif", size=12),
-                         hovermode="closest", margin=dict(l=60, r=20, t=50, b=40))
+    """Editorial/paper look: transparent canvas so the page tone shows through, serif titles."""
+    figure.update_layout(template="plotly_white", colorway=list(PALETTE),
+                         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                         font=dict(family=SANS, size=12, color=INK), hovermode="closest",
+                         margin=dict(l=60, r=20, t=52, b=40),
+                         legend=dict(font=dict(family=SANS, size=11, color=MUTED)))
+    figure.update_xaxes(gridcolor=GRID, zeroline=False, linecolor=GRID)
+    figure.update_yaxes(gridcolor=GRID, zeroline=False, linecolor=GRID)
     if title is not None:
-        figure.update_layout(title=dict(text=title, x=0, xanchor="left", font=dict(size=15)))
+        figure.update_layout(title=dict(text=title, x=0, xanchor="left",
+                                        font=dict(family=SERIF, size=16, color=INK)))
     return figure
 
 
@@ -72,7 +83,7 @@ def checkpoint_summary(checkpoints, threshold):
 
 
 def _metric_panel(figure, row, metric, summary, color, axis, log_x):
-    """One overview panel for a component metric: median (bold), mean (light), IQR band."""
+    """One overview panel for a component metric: mean (bold), median (light), IQR band."""
     summary = summary.sort_values("step")
     x_raw, _ = training_axis(summary, axis)
     x, _ = axis_positions(x_raw, log_x)
@@ -83,13 +94,13 @@ def _metric_panel(figure, row, metric, summary, color, axis, log_x):
                                 fillcolor=band, name=f"{metric} IQR (q25–q75)", legendgroup=metric,
                                 customdata=summary.step, hovertemplate="step %{customdata}<br>q25 %{y}<extra>%{fullData.name}</extra>"),
                      row=row, col=1)
-    figure.add_trace(go.Scatter(x=x, y=summary["median"], mode="lines", line=dict(width=2.5, color=color),
-                                name=f"{metric} median", legendgroup=metric, customdata=summary.step,
-                                hovertemplate="step %{customdata}<br>median %{y}<extra>%{fullData.name}</extra>"), row=row, col=1)
-    figure.add_trace(go.Scatter(x=x, y=summary["mean"], mode="lines", opacity=.6,
-                                line=dict(width=1, color=color, dash="dot"), name=f"{metric} mean",
-                                legendgroup=metric, customdata=summary.step,
+    figure.add_trace(go.Scatter(x=x, y=summary["mean"], mode="lines", line=dict(width=2.6, color=color),
+                                name=f"{metric} mean", legendgroup=metric, customdata=summary.step,
                                 hovertemplate="step %{customdata}<br>mean %{y}<extra>%{fullData.name}</extra>"), row=row, col=1)
+    figure.add_trace(go.Scatter(x=x, y=summary["median"], mode="lines", opacity=.65,
+                                line=dict(width=1.3, color=color, dash="dot"), name=f"{metric} median",
+                                legendgroup=metric, customdata=summary.step,
+                                hovertemplate="step %{customdata}<br>median %{y}<extra>%{fullData.name}</extra>"), row=row, col=1)
 
 
 def overview(checkpoints, threshold, metric_summaries=None, axis="step", log_x=True, selected_step=None,
@@ -101,7 +112,7 @@ def overview(checkpoints, threshold, metric_summaries=None, axis="step", log_x=T
     x, zero_at = axis_positions(x_raw, log_x)
     total = 4 + len(metrics)
     titles = ["Nodes (complete inventory vs active)", "Edges", "Density", behavior_label]
-    titles += [f"{m} — median, mean and IQR across components" for m in metrics]
+    titles += [f"{m} — mean, median and IQR across components" for m in metrics]
     figure = make_subplots(rows=total, cols=1, shared_xaxes=True,
                            vertical_spacing=max(.012, .04 - .004*len(metrics)), subplot_titles=titles)
     custom = np.stack([rows.step, rows.checkpoint.astype(str)], axis=-1)

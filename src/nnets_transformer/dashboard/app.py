@@ -145,44 +145,49 @@ def create_app(repository, config, job=None):
                 state.step = steps[step_index]
         return state
 
-    control = {"display": "inline-block", "marginRight": "12px", "verticalAlign": "top"}
+    tab_colors = {"border": "#d3cbba", "primary": "#3d5a80", "background": "transparent"}
     app.layout = html.Div([
         dcc.Location(id="url", refresh=False),
         dcc.Store(id="requested-view"),
         dcc.Download(id="download"),
-        html.H3("Component-influence graphs over training"),
+        html.Header([html.H3("Component-influence graphs over training"),
+                     html.P("Influence-graph trajectories across training checkpoints", className="subtitle")],
+                    className="masthead"),
         html.Div([
-            html.Div([html.Label("Collection"), dcc.Dropdown(id="collection", clearable=False, style={"width": "170px"})], style=control),
-            html.Div([html.Label("Model"), dcc.Dropdown(id="model", clearable=False, style={"width": "150px"})], style=control),
-            html.Div([html.Label("Task"), dcc.Dropdown(id="task", clearable=False, style={"width": "170px"})], style=control),
+            html.Div([html.Label("Collection"), dcc.Dropdown(id="collection", clearable=False, style={"width": "170px"})], className="field"),
+            html.Div([html.Label("Model"), dcc.Dropdown(id="model", clearable=False, style={"width": "150px"})], className="field"),
+            html.Div([html.Label("Task"), dcc.Dropdown(id="task", clearable=False, style={"width": "170px"})], className="field"),
             dcc.Dropdown(id="export", clearable=False, style={"display": "none"}),  # resolved export id (collection+model+task)
-            *[html.Div([html.Label(label), dcc.Dropdown(id=component, clearable=False, style={"width": width})], style=control)
+            *[html.Div([html.Label(label), dcc.Dropdown(id=component, clearable=False, style={"width": width})], className="field")
               for (component, _, label), width in zip(LEVELS, ("340px", "190px"))],
             dcc.Store(id="trajectory"),
-            html.Div([html.Label("Threshold"), dcc.Dropdown(id="threshold", clearable=False, style={"width": "110px"})], style=control),
-            html.Div([html.Label("Component metric"), dcc.Dropdown(id="metric", clearable=False, style={"width": "170px"})], style=control),
+            html.Div([html.Label("Threshold"), dcc.Dropdown(id="threshold", clearable=False, style={"width": "110px"})], className="field"),
+            html.Div([html.Label("Component metric"), dcc.Dropdown(id="metric", clearable=False, style={"width": "170px"})], className="field"),
             html.Div([html.Label("Training axis"), dcc.RadioItems(id="axis", options=[{"label": "steps", "value": "step"},
                       {"label": "tokens seen", "value": "tokens"}], value="step", inline=True),
-                      dcc.Checklist(id="log-x", options=[{"label": "log x (step 0 marked)", "value": "log"}], value=["log"])], style=control),
-            html.Div([html.Button("Refresh artifacts", id="refresh"), html.Br(),
-                      dcc.Upload(html.Button("Load saved view"), id="upload-view")], style=control),
-        ]),
-        html.Div(id="catalog-notes", style={"color": "#a33", "whiteSpace": "pre-wrap", "fontSize": "13px"}),
+                      dcc.Checklist(id="log-x", options=[{"label": "log x (step 0 marked)", "value": "log"}], value=["log"])], className="field"),
+            html.Div([html.Label("Artifacts"), html.Button("Refresh", id="refresh"),
+                      dcc.Upload(html.Button("Load saved view"), id="upload-view")], className="field"),
+        ], className="toolbar"),
+        html.Div(id="catalog-notes", className="note note--error"),
         html.Div([html.Button("◀ previous", id="previous"), html.Button("next ▶", id="next"),
-                  html.Span(id="checkpoint-label", style={"marginLeft": "12px", "fontWeight": "bold"}),
+                  html.Span(id="checkpoint-label", className="ckpt-label"),
                   html.Div(dcc.Slider(id="checkpoint", min=0, max=0, step=1, value=0, marks=None,
-                           tooltip={"placement": "bottom"}), style={"width": "70%", "display": "inline-block", "verticalAlign": "middle"})]),
-        html.Div(id="provenance", style={"fontSize": "12px", "color": "#555", "whiteSpace": "pre-wrap"}),
+                           tooltip={"placement": "bottom"}), style={"flex": "1 1 auto"})], className="stepper"),
+        html.Div(id="provenance", className="note"),
         html.Div([html.Button("Export view (JSON)", id="export-view"), html.Button("Export overview chart (HTML)", id="export-chart"),
                   html.Button("Export ranking (CSV)", id="export-ranking"), html.Button("Export checkpoint table (Parquet)", id="export-table"),
-                  html.Span(" Share: "), dcc.Input(id="share-link", readOnly=True, style={"width": "640px"})]),
-        dcc.Tabs(id="tabs", value="overview", children=[
+                  html.Span("Share", className="share-label"), dcc.Input(id="share-link", readOnly=True, style={"width": "560px"})],
+                 className="export-bar"),
+        dcc.Tabs(id="tabs", value="overview", className="tabs", colors=tab_colors, children=[
             dcc.Tab(label="Overview", value="overview", children=[
-                html.Div([dcc.Graph(id="overview-graph")], style={"width": "68%", "display": "inline-block"}),
-                html.Div(id="checkpoint-summary", style={"width": "30%", "display": "inline-block", "verticalAlign": "top", "fontSize": "13px"})]),
+                html.Div([
+                    html.Div(dcc.Graph(id="overview-graph"), className="plot"),
+                    html.Div(id="checkpoint-summary", className="panel summary-wrap")], className="overview-row tab-pad")]),
             dcc.Tab(label="Components", value="components", children=[
                 html.Div([html.Label("Pinned components (click a ranking row to add)"),
-                          dcc.Dropdown(id="pinned", multi=True), dcc.Checklist(id="rank-mode", options=[{"label": "show ranks", "value": "rank"}], value=[])]),
+                          dcc.Dropdown(id="pinned", multi=True), dcc.Checklist(id="rank-mode", options=[{"label": "show ranks", "value": "rank"}], value=[])],
+                         className="tab-pad"),
                 html.Div([dash_table.DataTable(id="ranking", page_size=25, sort_action="native",
                                                style_table={"overflowX": "auto"}, style_cell={"fontSize": "12px"})],
                          style={"width": "38%", "display": "inline-block", "verticalAlign": "top"}),
@@ -190,56 +195,57 @@ def create_app(repository, config, job=None):
             dcc.Tab(label="Role dynamics", value="roles", children=[
                 html.Div([html.Label("Upper-tail quantile (strictly above; ties excluded)"),
                           dcc.Slider(id="quantile", min=.5, max=.99, step=.01, value=.95, marks={.5: ".50", .9: ".90", .95: ".95", .99: ".99"})],
-                         style={"width": "40%"}),
-                dcc.Markdown(id="roles-help", children=(
+                         className="tab-pad", style={"width": "40%"}),
+                dcc.Markdown(id="roles-help", className="help-note", children=(
                     "**Upper-tail set** — the components whose metric value is strictly above the chosen "
                     "quantile at a checkpoint (its members show on hover of each size point).  \n"
                     "**Turnover (churn)** = 1 − Jaccard(previous set, current set): the fraction of upper-tail "
                     "membership that changed since the previous checkpoint (1 = fully replaced, 0 = unchanged).  \n"
                     "**Jaccard similarity** of two sets A, B = |A ∩ B| / |A ∪ B| (1 = identical, 0 = disjoint).  \n"
-                    "**Jaccard with final checkpoint** shows how early membership settles into its final shape."),
-                    style={"fontSize": "13px", "background": "#f7f7f7", "padding": "8px", "margin": "6px 0"}),
-                dcc.Graph(id="roles-graph"), html.Div(id="membership", style={"fontSize": "13px", "whiteSpace": "pre-wrap"}),
+                    "**Jaccard with final checkpoint** shows how early membership settles into its final shape.")),
+                dcc.Graph(id="roles-graph"), html.Div(id="membership", className="note"),
                 dcc.Graph(id="similarity")]),
             dcc.Tab(label="Compare runs", value="compare", children=[
                 html.P("Add any run (across any export) as its own line, selected the same way as the main run. "
-                       "The main run is not added automatically.", style={"fontSize": "13px", "color": "#555"}),
+                       "The main run is not added automatically.", className="note tab-pad"),
                 html.Div([
-                    html.Div([html.Label("Collection"), dcc.Dropdown(id="cmp-collection", clearable=False, style={"width": "160px"})], style=control),
-                    html.Div([html.Label("Model"), dcc.Dropdown(id="cmp-model", clearable=False, style={"width": "150px"})], style=control),
-                    html.Div([html.Label("Task"), dcc.Dropdown(id="cmp-task", clearable=False, style={"width": "160px"})], style=control),
+                    html.Div([html.Label("Collection"), dcc.Dropdown(id="cmp-collection", clearable=False, style={"width": "160px"})], className="field"),
+                    html.Div([html.Label("Model"), dcc.Dropdown(id="cmp-model", clearable=False, style={"width": "150px"})], className="field"),
+                    html.Div([html.Label("Task"), dcc.Dropdown(id="cmp-task", clearable=False, style={"width": "160px"})], className="field"),
                     dcc.Dropdown(id="cmp-export", clearable=False, style={"display": "none"}),
-                    html.Div([html.Label("Replacement"), dcc.Dropdown(id="cmp-replacement", clearable=False, style={"width": "320px"})], style=control),
-                    html.Div([html.Label("Graph"), dcc.Dropdown(id="cmp-graph", clearable=False, style={"width": "180px"})], style=control),
+                    html.Div([html.Label("Replacement"), dcc.Dropdown(id="cmp-replacement", clearable=False, style={"width": "320px"})], className="field"),
+                    html.Div([html.Label("Graph"), dcc.Dropdown(id="cmp-graph", clearable=False, style={"width": "180px"})], className="field"),
                     dcc.Store(id="cmp-trajectory"),
-                    html.Div([html.Label(" "), html.Br(), html.Button("+ Add line", id="cmp-add")], style=control)]),
+                    html.Div([html.Label(" "), html.Button("+ Add line", id="cmp-add", className="primary")], className="field")], className="field-row"),
                 dcc.Store(id="compare-lines", data=[]),
-                html.Label("Comparison lines (deselect to remove)"), dcc.Dropdown(id="compare", multi=True),
-                dcc.Dropdown(id="compare-column", value="density", clearable=False, style={"width": "280px"},
-                             options=_options(["num_nodes", "active_nodes", "num_edges", "density", "admissible_density"])),
-                html.Div(id="compare-notes", style={"fontSize": "13px", "color": "#a33", "whiteSpace": "pre-wrap"}),
+                html.Div([html.Label("Comparison lines (deselect to remove)"), dcc.Dropdown(id="compare", multi=True),
+                          html.Div(dcc.Dropdown(id="compare-column", value="density", clearable=False, style={"width": "280px"},
+                                   options=_options(["num_nodes", "active_nodes", "num_edges", "density", "admissible_density"])),
+                                   style={"marginTop": "8px"})], className="field", style={"display": "block", "marginTop": "10px"}),
+                html.Div(id="compare-notes", className="note note--error"),
                 dcc.Graph(id="compare-graph"), dcc.Graph(id="behavior-facets")]),
             dcc.Tab(label="Network", value="network", children=[
                 html.Div([html.Label("Minimum strength"), dcc.Input(id="min-strength", type="number", min=0, step=.01, debounce=True),
                           html.Label(" Max displayed edges"), dcc.Input(id="max-edges", type="number", min=1, value=config.get("network_max_edges", 300), debounce=True),
                           dcc.Checklist(id="neighborhood", options=[{"label": "neighborhood of selected node only", "value": "on"}], value=[], inline=True),
                           html.Label(" Difference against step"), dcc.Dropdown(id="compare-step", style={"width": "160px", "display": "inline-block"})]),
-                html.Div(id="network-counts", style={"fontSize": "13px", "fontWeight": "bold"}),
+                html.Div(id="network-counts", style={"fontSize": "13px", "fontWeight": "bold", "margin": "8px 0"}),
                 cyto.Cytoscape(id="network", layout={"name": "preset"}, style={"width": "100%", "height": "620px"}, elements=[],
-                               stylesheet=[{"selector": "node", "style": {"label": "data(label)", "width": "data(size)", "height": "data(size)", "font-size": "8px", "background-color": "#4c78a8"}},
+                               stylesheet=[{"selector": "node", "style": {"label": "data(label)", "width": "data(size)", "height": "data(size)", "font-size": "8px", "background-color": "#3d5a80"}},
                                            {"selector": "edge", "style": {"width": "data(width)", "curve-style": "bezier", "target-arrow-shape": "triangle", "opacity": .6}},
                                            {"selector": ".only_a", "style": {"line-color": "#d62728", "target-arrow-color": "#d62728"}},
                                            {"selector": ".only_b", "style": {"line-color": "#2ca02c", "target-arrow-color": "#2ca02c"}},
-                                           {"selector": ".selected", "style": {"background-color": "#ff7f0e"}}]),
-                html.Div(id="node-details", style={"fontSize": "13px", "whiteSpace": "pre-wrap"})]),
+                                           {"selector": ".selected", "style": {"background-color": "#9b5523"}}]),
+                html.Div(id="node-details", className="note")]),
             dcc.Tab(label="Run status / logs", value="status", children=[
                 dcc.Interval(id="status-interval", interval=int(config.get("status_refresh_seconds", 15)*1000)),
-                dash_table.DataTable(id="status-table", row_selectable="single", page_size=15, style_cell={"fontSize": "12px", "textAlign": "left"},
+                html.Div(dash_table.DataTable(id="status-table", row_selectable="single", page_size=15, style_cell={"fontSize": "12px", "textAlign": "left"},
                                      columns=[{"name": c, "id": c} for c in ("job_id", "attempt_id", "state", "phase", "liveness", "counters", "updated_at", "last_progress_at", "exit_code")]),
-                dcc.Dropdown(id="severity", options=_options(["INFO", "WARNING", "ERROR"]), placeholder="severity filter", style={"width": "200px"}),
-                html.Pre(id="log-tail", style={"maxHeight": "420px", "overflowY": "scroll", "fontSize": "11px", "background": "#f7f7f7"})]),
+                         className="tab-pad"),
+                dcc.Dropdown(id="severity", options=_options(["INFO", "WARNING", "ERROR"]), placeholder="severity filter", style={"width": "200px", "margin": "10px 0"}),
+                html.Pre(id="log-tail", className="logtail")]),
         ]),
-    ], style={"fontFamily": "sans-serif", "margin": "12px"})
+    ], className="page")
 
     # -- requested view (URL or uploaded JSON) -------------------------------
     @app.callback(Output("requested-view", "data"), Input("url", "search"), Input("upload-view", "contents"))
@@ -423,11 +429,12 @@ def create_app(repository, config, job=None):
             figure.add_annotation(text=str(exc), showarrow=False, x=.5, y=1.05, xref="paper", yref="paper")
         summary = figures.checkpoint_summary(rows, threshold)
         row = summary[summary.step == state.step]
-        details = [] if row.empty else [html.Div(f"{k}: {v}") for k, v in row.iloc[0].items()
-                                         if k not in {"run_id", "trajectory_id", "dataset_sha256"}]
+        pairs = [] if row.empty else [(k, v) for k, v in row.iloc[0].items()
+                                      if k not in {"run_id", "trajectory_id", "dataset_sha256"}]
+        details = [html.Dl([child for k, v in pairs for child in (html.Dt(str(k)), html.Dd(str(v)))], className="summary")]
         steps = repository.steps(export_id, trajectory_id)
         position = f"checkpoint {steps.index(state.step)+1}/{len(steps)}" if state.step in steps else ""
-        return figure, [html.H4(f"Step {state.step}")] + details, f"Selected: step {state.step} ({position})"
+        return figure, [html.P(f"Step {state.step}", className="summary-title")] + details, f"Selected: step {state.step} ({position})"
 
     @app.callback(Output("ranking", "data"), Output("ranking", "columns"), Output("trajectories", "figure"), Output("heatmap", "figure"),
                   *selection, Input("pinned", "value"), Input("rank-mode", "value"), Input("axis", "value"), Input("log-x", "value"), Input("tabs", "value"))
