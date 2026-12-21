@@ -295,7 +295,7 @@ payload = {{"output": "..overview-graph.figure...checkpoint-summary.children...c
     "inputs": [{{"id": "export", "property": "value", "value": export_id}}, {{"id": "trajectory", "property": "data", "value": trajectory}},
                {{"id": "threshold", "property": "value", "value": 0.7}}, {{"id": "metric", "property": "value", "value": "pagerank"}},
                {{"id": "checkpoint", "property": "value", "value": 1}}, {{"id": "axis", "property": "value", "value": "step"}},
-               {{"id": "log-x", "property": "value", "value": ["log"]}}],
+               {{"id": "log-x", "property": "value", "value": ["log"]}}, {{"id": "theme", "property": "data", "value": "light"}}],
     "changedPropIds": ["checkpoint.value"], "state": []}}
 response = client.post('/_dash-update-component', json=payload)
 assert response.status_code == 200, response.data[:500]

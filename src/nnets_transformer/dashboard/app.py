@@ -168,6 +168,8 @@ def create_app(repository, config, job=None):
                       dcc.Checklist(id="log-x", options=[{"label": "log x (step 0 marked)", "value": "log"}], value=["log"])], className="field"),
             html.Div([html.Label("Artifacts"), html.Button("Refresh", id="refresh"),
                       dcc.Upload(html.Button("Load saved view"), id="upload-view")], className="field"),
+            html.Div([html.Label("Theme"), html.Button("🌙 Dark", id="theme-toggle")], className="field"),
+            dcc.Store(id="theme", data="light"),
         ], className="toolbar"),
         html.Div(id="catalog-notes", className="note note--error"),
         html.Div([html.Button("◀ previous", id="previous"), html.Button("next ▶", id="next"),
@@ -182,8 +184,10 @@ def create_app(repository, config, job=None):
         dcc.Tabs(id="tabs", value="overview", className="tabs", colors=tab_colors, children=[
             dcc.Tab(label="Overview", value="overview", children=[
                 html.Div([
-                    html.Div(dcc.Graph(id="overview-graph"), className="plot"),
-                    html.Div(id="checkpoint-summary", className="panel summary-wrap")], className="overview-row tab-pad")]),
+                    html.Button("ⓘ", id="toggle-details", className="info-toggle", title="Show / hide checkpoint details"),
+                    html.Div(dcc.Graph(id="overview-graph", responsive=True), className="plot"),
+                    html.Div(id="checkpoint-summary", className="panel summary-wrap")],
+                    id="overview-wrap", className="overview-wrap tab-pad")]),
             dcc.Tab(label="Components", value="components", children=[
                 html.Div([html.Label("Pinned components (click a ranking row to add)"),
                           dcc.Dropdown(id="pinned", multi=True), dcc.Checklist(id="rank-mode", options=[{"label": "show ranks", "value": "rank"}], value=[])],
@@ -245,7 +249,7 @@ def create_app(repository, config, job=None):
                 dcc.Dropdown(id="severity", options=_options(["INFO", "WARNING", "ERROR"]), placeholder="severity filter", style={"width": "200px", "margin": "10px 0"}),
                 html.Pre(id="log-tail", className="logtail")]),
         ]),
-    ], className="page")
+    ], id="page", className="page")
 
     # -- requested view (URL or uploaded JSON) -------------------------------
     @app.callback(Output("requested-view", "data"), Input("url", "search"), Input("upload-view", "contents"))
@@ -400,10 +404,26 @@ def create_app(repository, config, job=None):
         if any(v is None for v in values):
             raise dash.exceptions.PreventUpdate
 
+    @app.callback(Output("overview-wrap", "className"), Output("toggle-details", "className"),
+                  Input("toggle-details", "n_clicks"))
+    @logged("toggle_details")
+    def toggle_details(clicks):
+        shown = bool((clicks or 0) % 2)
+        return ("overview-wrap tab-pad details-open" if shown else "overview-wrap tab-pad",
+                "info-toggle active" if shown else "info-toggle")
+
+    @app.callback(Output("page", "className"), Output("theme", "data"), Output("theme-toggle", "children"),
+                  Input("theme-toggle", "n_clicks"))
+    @logged("theme")
+    def switch_theme(clicks):
+        dark = bool((clicks or 0) % 2)
+        return ("page theme-dark" if dark else "page", "dark" if dark else "light",
+                "☀ Light" if dark else "🌙 Dark")
+
     @app.callback(Output("overview-graph", "figure"), Output("checkpoint-summary", "children"), Output("checkpoint-label", "children"),
-                  *selection, Input("axis", "value"), Input("log-x", "value"))
+                  *selection, Input("axis", "value"), Input("log-x", "value"), Input("theme", "data"))
     @logged("overview")
-    def overview(export_id, trajectory_id, threshold, metric, index, axis, log_x):
+    def overview(export_id, trajectory_id, threshold, metric, index, axis, log_x, theme):
         ready(export_id, trajectory_id, threshold)
         state = current(export_id, trajectory_id, threshold, metric, index, axis=axis, log_x=log_x)
         rows = repository.select(export_id, "checkpoints", trajectory_id, threshold=threshold)
@@ -427,6 +447,8 @@ def create_app(repository, config, job=None):
         except ValueError as exc:
             figure = figures.overview(rows, threshold, summaries, "step", state.log_x, state.step, behavior_label=label)
             figure.add_annotation(text=str(exc), showarrow=False, x=.5, y=1.05, xref="paper", yref="paper")
+        if theme == "dark":
+            figures.apply_dark(figure)
         summary = figures.checkpoint_summary(rows, threshold)
         row = summary[summary.step == state.step]
         pairs = [] if row.empty else [(k, v) for k, v in row.iloc[0].items()
@@ -437,9 +459,10 @@ def create_app(repository, config, job=None):
         return figure, [html.P(f"Step {state.step}", className="summary-title")] + details, f"Selected: step {state.step} ({position})"
 
     @app.callback(Output("ranking", "data"), Output("ranking", "columns"), Output("trajectories", "figure"), Output("heatmap", "figure"),
-                  *selection, Input("pinned", "value"), Input("rank-mode", "value"), Input("axis", "value"), Input("log-x", "value"), Input("tabs", "value"))
+                  *selection, Input("pinned", "value"), Input("rank-mode", "value"), Input("axis", "value"), Input("log-x", "value"),
+                  Input("theme", "data"), Input("tabs", "value"))
     @logged("components")
-    def components_view(export_id, trajectory_id, threshold, metric, index, pinned, rank_mode, axis, log_x, active_tab):
+    def components_view(export_id, trajectory_id, threshold, metric, index, pinned, rank_mode, axis, log_x, theme, active_tab):
         if active_tab != "components":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
@@ -453,7 +476,10 @@ def create_app(repository, config, job=None):
             trajectories = figures.component_trajectories(rows, metric, state.pinned, state.axis, state.log_x, bool(rank_mode))
         except ValueError:
             trajectories = figures.component_trajectories(rows, metric, state.pinned, "step", state.log_x, bool(rank_mode))
-        return table.to_dict("records"), columns, trajectories, figures.heatmap(rows, metric)
+        heatmap = figures.heatmap(rows, metric)
+        if theme == "dark":
+            figures.apply_dark(trajectories), figures.apply_dark(heatmap)
+        return table.to_dict("records"), columns, trajectories, heatmap
 
     @functools.lru_cache(maxsize=int(config.get("cache_entries", 32)))
     def role_rows(export_id, manifest_sha, trajectory_id, threshold, quantile, metric):
@@ -468,9 +494,9 @@ def create_app(repository, config, job=None):
         return role_dynamics(rows, quantile)
 
     @app.callback(Output("roles-graph", "figure"), Output("membership", "children"), Output("similarity", "figure"),
-                  *selection, Input("quantile", "value"), Input("log-x", "value"), Input("tabs", "value"))
+                  *selection, Input("quantile", "value"), Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("roles")
-    def roles(export_id, trajectory_id, threshold, metric, index, quantile, log_x, active_tab):
+    def roles(export_id, trajectory_id, threshold, metric, index, quantile, log_x, theme, active_tab):
         if active_tab != "roles":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
@@ -482,7 +508,11 @@ def create_app(repository, config, job=None):
                 f"Retained: {', '.join(change['retained']) or '—'}")
         components = repository.select(export_id, "components", trajectory_id, threshold=threshold, metric=metric,
                                        columns=["component", "step", "metric", "value"])
-        return figures.roles(rows, metric, log_x=state.log_x), text, figures.similarity_matrix(components, metric, float(quantile))
+        roles_fig = figures.roles(rows, metric, log_x=state.log_x)
+        similarity = figures.similarity_matrix(components, metric, float(quantile))
+        if theme == "dark":
+            figures.apply_dark(roles_fig), figures.apply_dark(similarity)
+        return roles_fig, text, similarity
 
     # -- compare: add any run (across any export) selected the same way as the main run ----
     @app.callback(Output("cmp-collection", "options"), Output("cmp-collection", "value"),
@@ -534,9 +564,9 @@ def create_app(repository, config, job=None):
 
     @app.callback(Output("compare-graph", "figure"), Output("behavior-facets", "figure"), Output("compare-notes", "children"),
                   Input("compare", "value"), Input("compare-column", "value"), Input("axis", "value"),
-                  Input("log-x", "value"), Input("tabs", "value"))
+                  Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("compare")
-    def compare(lines, column, axis, log_x, active_tab):
+    def compare(lines, column, axis, log_x, theme, active_tab):
         if active_tab != "compare":
             raise dash.exceptions.PreventUpdate
         series, notes, behavior = {}, [], {}
@@ -566,6 +596,8 @@ def create_app(repository, config, job=None):
         except ValueError as exc:
             notes.append(f"{exc}; using training steps.")
             overlay, facets = figures.compare(series, column, "step", log), figures.behavior_facets(behavior, "step", log)
+        if theme == "dark":
+            figures.apply_dark(overlay), figures.apply_dark(facets)
         if series:
             notes.append("Component/head identities are linked within one run only; trajectories are aligned by training axis, not by component.")
         return overlay, facets, "\n".join(notes)

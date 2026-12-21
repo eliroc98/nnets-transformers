@@ -17,9 +17,13 @@ INIT_LABEL = "step 0 (initialization)"
 
 # Calm, paper-friendly palette so a metric's median/mean/IQR read as one colour across panels.
 PALETTE = ("#3d5a80", "#9b5523", "#4f7942", "#8a3b4a", "#5b7c99", "#b08900", "#6a5acd", "#7a7266")
+PALETTE_DARK = ("#6b8cc0", "#d98a4e", "#7fb069", "#d98a9b", "#8fb3cc", "#e0c060", "#a99ae0", "#b8ae9e")
 INK = "#201c17"
 MUTED = "#7a7266"
 GRID = "#e3ded3"
+INK_DARK = "#e9e4d9"
+MUTED_DARK = "#a69d8e"
+GRID_DARK = "#353025"
 SERIF = "Iowan Old Style, Palatino Linotype, Palatino, Georgia, Cambria, serif"
 SANS = "system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif"
 
@@ -42,6 +46,18 @@ def _theme(figure, title=None):
     if title is not None:
         figure.update_layout(title=dict(text=title, x=0, xanchor="left",
                                         font=dict(family=SERIF, size=16, color=INK)))
+    return figure
+
+
+def apply_dark(figure):
+    """Recolour an already-themed figure for dark mode (keeps the transparent canvas)."""
+    figure.update_layout(template="plotly_dark", colorway=list(PALETTE_DARK),
+                         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                         font=dict(color=INK_DARK), legend=dict(font=dict(color=MUTED_DARK)),
+                         title=dict(font=dict(color=INK_DARK)))
+    figure.update_xaxes(gridcolor=GRID_DARK, linecolor=GRID_DARK)
+    figure.update_yaxes(gridcolor=GRID_DARK, linecolor=GRID_DARK)
+    figure.update_annotations(font=dict(color=INK_DARK))
     return figure
 
 

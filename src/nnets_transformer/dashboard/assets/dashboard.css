@@ -26,9 +26,11 @@ html, body {
 }
 
 .page {
-  max-width: 1360px;
-  margin: 0 auto;
-  padding: 26px 32px 60px;
+  max-width: none;
+  margin: 0;
+  padding: 24px 28px 60px;
+  min-height: 100vh;
+  background: var(--paper);
 }
 
 /* -- masthead ------------------------------------------------------------- */
@@ -176,10 +178,22 @@ button.primary:hover, #cmp-add:hover, #refresh:hover { filter: brightness(1.08);
 }
 .help-note strong { color: var(--ink); }
 
-/* two-column overview: plot + checkpoint summary */
-.overview-row { display: flex; gap: 22px; align-items: flex-start; }
-.overview-row .plot { flex: 1 1 auto; min-width: 0; }
-.overview-row .summary-wrap { flex: 0 0 290px; }
+/* overview: the plot fills the width; checkpoint details are an on-demand overlay */
+.overview-wrap { position: relative; }
+.overview-wrap .plot { width: 100%; min-width: 0; }
+.info-toggle {
+  position: absolute; top: 0; right: 0; z-index: 6;
+  width: 30px; height: 30px; padding: 0; border-radius: 50%;
+  font-size: 15px; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+}
+.info-toggle.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.summary-wrap {
+  position: absolute; top: 40px; right: 0; width: 300px;
+  display: none; z-index: 5;
+  box-shadow: 0 8px 28px rgba(32, 28, 23, .16);
+}
+.overview-wrap.details-open .summary-wrap { display: block; }
 .summary-title { font-family: var(--font-serif); font-size: 17px; margin: 0 0 8px; font-weight: 600; }
 .summary { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13px; }
 .summary dt { color: var(--muted); }
@@ -227,3 +241,21 @@ button.primary:hover, #cmp-add:hover, #refresh:hover { filter: brightness(1.08);
 /* radios / checklists */
 .toolbar input[type="radio"], .toolbar input[type="checkbox"] { accent-color: var(--accent); }
 label span { font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--ink); }
+
+/* -- dark mode (class toggled on .page) ----------------------------------- */
+.theme-dark {
+  --paper: #1b1915;
+  --surface: #262219;
+  --ink: #e9e4d9;
+  --muted: #a69d8e;
+  --faint: #6f685b;
+  --rule: #353025;
+  --rule-strong: #4a4335;
+  --accent: #7aa0d6;
+  --accent-weak: #2a3340;
+  --danger: #e09a9a;
+}
+.theme-dark .Select-menu-outer { box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
+.theme-dark .summary-wrap { box-shadow: 0 8px 28px rgba(0, 0, 0, .5); }
+.theme-dark button.primary, .theme-dark #cmp-add, .theme-dark #refresh,
+.theme-dark .info-toggle.active { color: #10151c; }
