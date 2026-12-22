@@ -74,6 +74,10 @@ def main():
                                    for c in sweep_manifests[model]["cells"])
             if len(entry["manifest"]["sources"]) != expected_sources:
                 raise ValueError(f"Stale export: {entry['name']}; refresh using scripts/export_results.py")
+            missing = [t for t in ("trajectory_features", "trajectory_metric_features", "hub_composition")
+                       if t not in entry["tables"]]
+            if missing:
+                raise ValueError(f"{entry['name']} missing RQ feature tables {missing}; run scripts/build_features.py")
             summary = repo.table(export_id, "checkpoints")
             if set(summary.measurement_status) != {"complete"}:
                 raise ValueError(f"Incomplete graph measurements: {entry['name']}")
@@ -93,7 +97,7 @@ def main():
         for name in ["paper_plots.py", "package_results.py"]:
             shutil.copy2(Path("scripts") / name, root / "scripts" / name)
         packages = ["dash", "dash-cytoscape", "plotly", "pandas", "pyarrow", "numpy", "networkx",
-                    "omegaconf", "PyYAML", "matplotlib"]
+                    "omegaconf", "PyYAML", "matplotlib", "ruptures", "hmmlearn"]
         (root / "requirements-dashboard.txt").write_text(
             "# CPU dashboard/plot dependency closure, installed versions; macOS/Python 3.11 markers.\n"
             + cpu_requirements(packages))
@@ -105,6 +109,9 @@ def main():
         (root / "LOCAL-README.md").write_text(
             '# Completed fresh results for macOS\n\n'
             f'Models: {", ".join(complete)}. All 154 checkpoints and compatible task/replacement cells.\n\n'
+            'The interactive dashboard includes the research-question tabs (RQ1 Topology, RQ2 Hubs, '
+            'RQ3 Phases); their change-point and HMM-regime views need ruptures and hmmlearn, which are '
+            'pinned in requirements-dashboard.txt.\n\n'
             'Open `plots/index.html` for the nine-page paper-style PDFs and PNG previews. '
             'Existing interactive `exports/MODEL/TASK/report.html` files also open directly in a browser. '
             'These need no Python or server.\n\n'
@@ -156,6 +163,16 @@ def main():
             response = client.get(url)
             if response.status_code != 200:
                 raise ValueError(f"Dashboard validation failed: {url}: {response.status_code}")
+        # Exercise an RQ path so a missing ruptures/hmmlearn or feature table fails at package time,
+        # not when the recipient first opens the Phases tab on their PC.
+        from nnets_transformer.dashboard import rq
+        sample = next(iter(repo.catalog))
+        trajectory = repo.trajectories(sample).trajectory_id.iloc[0]
+        present = repo.thresholds(sample, trajectory)
+        rq_threshold = .7 if .7 in present else present[-1]
+        rq_metric = repo.metrics(sample, trajectory)[0]
+        if rq.phases(repo, sample, trajectory, rq_threshold, rq_metric, "behavioral score") is None:
+            raise ValueError("RQ phase computation returned no data for the bundled exports")
         if any(name in sys.modules for name in ["torch", "transformers", "transformer_lens"]):
             raise AssertionError("Packaging/dashboard imported model libraries")
         files = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
