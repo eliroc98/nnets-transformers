@@ -62,7 +62,16 @@ def main():
         for model in complete:
             job.stage("snapshot", model=model)
             source = args.exports / model
-            shutil.copytree(source, root / "exports" / model)
+            # Bundle only what the dashboard loads: the parquet tables, manifests and the hidden
+            # per-export index / plot-group dirs. report.html is a standalone static report the app
+            # never reads (~5.6 MB each), so it is dropped to keep the bundle minimal. The manifest
+            # lists it under "files" (which Repository stats), so drop it there too.
+            destination = root / "exports" / model
+            shutil.copytree(source, destination, ignore=shutil.ignore_patterns("report.html"))
+            for manifest_path in destination.glob("*/manifest.json"):
+                manifest = json.loads(manifest_path.read_text())
+                if manifest.get("files", {}).pop("report.html", None) is not None:
+                    atomic_json(manifest_path, manifest)
             (root / "sweeps" / model).mkdir(parents=True)
             atomic_json(root / "sweeps" / model / "sweep.json", sweep_manifests[model])
         repo = Repository([root / "exports"])
@@ -72,7 +81,7 @@ def main():
             model = entry["name"].split("/")[0]
             expected_sources = sum(c["state"] == "completed" and c["task"] == entry["name"].split("/")[1]
                                    for c in sweep_manifests[model]["cells"])
-            if len(entry["manifest"]["sources"]) != expected_sources:
+            if len(repo.sources(export_id)) != expected_sources:
                 raise ValueError(f"Stale export: {entry['name']}; refresh using scripts/export_results.py")
             missing = [t for t in ("trajectory_features", "trajectory_metric_features", "hub_composition")
                        if t not in entry["tables"]]
@@ -106,16 +115,16 @@ def main():
             'export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"\n'
             'exec .local-dashboard/bin/python -m nnets_transformer.dashboard serve "$@"\n')
         (root / "start_dashboard.sh").chmod(0o755)
+        plots_line = ("Open `plots/index.html` for the nine-page paper-style PDFs and PNG previews "
+                      "(no Python or server needed).\n\n" if not args.skip_plots else "")
         (root / "LOCAL-README.md").write_text(
             '# Completed fresh results for macOS\n\n'
             f'Models: {", ".join(complete)}. All 154 checkpoints and compatible task/replacement cells.\n\n'
             'The interactive dashboard includes the research-question tabs (RQ1 Topology, RQ2 Hubs, '
             'RQ3 Phases); their change-point and HMM-regime views need ruptures and hmmlearn, which are '
             'pinned in requirements-dashboard.txt.\n\n'
-            'Open `plots/index.html` for the nine-page paper-style PDFs and PNG previews. '
-            'Existing interactive `exports/MODEL/TASK/report.html` files also open directly in a browser. '
-            'These need no Python or server.\n\n'
-            'To run the linked dashboard locally, install Python 3.11, open Terminal in this extracted folder, then:\n\n'
+            + plots_line +
+            'To run the dashboard locally, install Python 3.11, open Terminal in this extracted folder, then:\n\n'
             '```bash\npython3.11 -m venv .local-dashboard\n'
             '.local-dashboard/bin/python -m pip install -r requirements-dashboard.txt\n'
             './start_dashboard.sh\n```\n\n'
