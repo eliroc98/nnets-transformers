@@ -174,3 +174,5 @@ Thumbs.db
 !/poetry.toml
 !/.python-version
 /tests/artifacts/
+.venv-dashboard/
+sweeps/
