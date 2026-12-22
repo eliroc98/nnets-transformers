@@ -25,6 +25,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
+# Keep `module load` (in cluster_env.sh) from piping through a pager when launched in an
+# interactive TTY such as a tmux pane — otherwise it blocks at a `:` prompt and never serves.
+export MODULES_PAGER="${MODULES_PAGER:-cat}" PAGER="${PAGER:-cat}"
+
 # Re-exec inside a bounded systemd user scope unless already shielded or explicitly opted out.
 if [[ -z "${RQ_DASHBOARD_SHIELDED:-}" && -z "${NO_SHIELD:-}" ]]; then
   if command -v systemd-run >/dev/null 2>&1; then
