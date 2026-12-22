@@ -1,0 +1,19 @@
+# Dashboard-only runtime deps for running the CPU dashboard from a local repo checkout:
+#   python3.11 -m venv .venv-dashboard
+#   .venv-dashboard/bin/pip install -r requirements-dashboard.txt
+#   PYTHONPATH=src .venv-dashboard/bin/python -m nnets_transformer.dashboard serve
+# (or just: bash scripts/run_dashboard.sh — it uses the active interpreter off-cluster)
+#
+# No torch/transformers/transformer-lens: the dashboard never loads a model. scikit-learn, scipy
+# and joblib arrive transitively via hmmlearn; numpy via the others. Unpinned so pip resolves
+# platform wheels; `scripts/package_results.py` emits a version-pinned closure for sealed bundles.
+dash>=3,<4
+dash-cytoscape>=1,<2
+plotly>=6,<7
+pandas>=2
+pyarrow>=16
+networkx>=3
+omegaconf>=2.3,<3
+PyYAML>=6
+ruptures>=1.1,<2
+hmmlearn>=0.3,<0.4
