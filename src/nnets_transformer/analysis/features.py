@@ -1,0 +1,69 @@
+"""Compact longitudinal feature tables derived from the normalized export.
+
+One row per training step per setting, so the RQ dashboard tabs read whole trajectories
+cheaply (bounded Repository.select) instead of re-scanning the large component/edge tables.
+Everything here is a pure function of the already-normalized tables, so it can be produced
+inline during `normalize` or backfilled onto existing exports (see scripts/build_features.py).
+"""
+import pandas as pd
+
+from .longitudinal import role_dynamics_grid, gini, topk_share, hub_composition
+from nnets_transformer.metrics.orientation import orientation
+
+GRAPH_LEVEL = ["num_edges", "density", "active_nodes", "num_nodes",
+               "admissible_density", "measurement_coverage"]
+GRAPH_KEYS = ["trajectory_id", "threshold", "resolution", "graph_version"]
+MIN_LIVE_EDGES = 1
+QUANTILES = (.90, .95, .99)
+
+
+def _behavioral_metric(behavior):
+    """One behavioral metric name per trajectory (constant across steps/interventions)."""
+    return behavior.drop_duplicates("trajectory_id").set_index("trajectory_id").metric
+
+
+def trajectory_features(checkpoints, behavior):
+    """Per (trajectory_id, threshold, step): oriented performance, graph-level topology, liveness.
+
+    `is_live` marks settings whose influence network is effectively empty (e.g. donor ablation on
+    small models / ioi) so degenerate graphs are never silently analysed as zeros.
+    """
+    metric = _behavioral_metric(behavior)
+    rows = checkpoints.copy()
+    rows["oriented_clean_score"] = rows.clean_score * rows.trajectory_id.map(metric).map(orientation)
+    rows["is_live"] = (rows.active_nodes > 0) & (rows.num_edges >= MIN_LIVE_EDGES)
+    columns = ["trajectory_id", "threshold", "step", "task", "replacement_condition",
+               "clean_score", "oriented_clean_score", "is_live", *GRAPH_LEVEL]
+    return rows[[c for c in columns if c in rows.columns]].reset_index(drop=True)
+
+
+def metric_features(components, quantiles=QUANTILES):
+    """Per (trajectory_id, threshold, centrality metric, step): concentration + hub dynamics.
+
+    Centrality distribution is summarised by mean/max/gini/top5_share; hub size, churn and
+    final_jaccard come from the upper-tail role dynamics at each quantile.
+    """
+    keys = ["trajectory_id", "threshold", "resolution", "graph_version", "metric", "step"]
+    agg = components.groupby(keys, dropna=False).value.agg(
+        mean="mean", max="max", gini=gini, top5_share=lambda v: topk_share(v, 5)).reset_index()
+    role_input = components.copy()
+    role_input["run_id"] = role_input.trajectory_id
+    roles = role_dynamics_grid(role_input, quantiles).rename(columns={"run_id": "trajectory_id"})
+    roles = roles.drop(columns=[c for c in ("members", "tie_policy") if c in roles.columns])
+    return roles.merge(agg, on=keys, how="left")
+
+
+def composition_features(components, inventory, quantiles=QUANTILES):
+    """Per (trajectory_id, threshold, metric, quantile, step, type): hub component-type fractions."""
+    role_input = components.copy()
+    role_input["run_id"] = role_input.trajectory_id
+    parts = [hub_composition(role_input, inventory, q) for q in quantiles]
+    out = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+    return out.rename(columns={"run_id": "trajectory_id"})
+
+
+def feature_tables(tables, quantiles=QUANTILES):
+    """Build the three RQ feature tables from a normalized `tables` dict."""
+    return {"trajectory_features": trajectory_features(tables["checkpoints"], tables["behavior"]),
+            "trajectory_metric_features": metric_features(tables["components"], quantiles),
+            "hub_composition": composition_features(tables["components"], tables["inventory"], quantiles)}

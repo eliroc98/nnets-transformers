@@ -47,6 +47,22 @@ Calibration prompts never equal any evaluation clean or corrupt prompt, and per-
 
 Historical outputs (fixed-passage token-2205 scores, legacy matrices, notebook pickles and figures) are kept under the ignored `artifacts/legacy-results/`. Their generating code is in Git history at commit `850411f`. The dashboard's `import-legacy` labels them `legacy-notebook-v1` / `legacy-induction-token2205-v1` and reports unavailable fields. Earlier diagnostics found that those outputs are not reproducible from the current recovered checkpoint revision. That is recorded for traceability and does not block new work.
 
+**Research-question analysis (feature tables and RQ dashboard tabs)**
+
+Terminology: the thresholded component-influence graphs are called **influence networks** here (not "circuits", which is reserved for the mechanistic-interpretability sense).
+
+`analysis.export.normalize` writes three compact longitudinal feature tables (one row per training step per setting; also backfillable onto existing exports with `scripts/build_features.py`, which streams one trajectory slice at a time so it never loads a whole table):
+- `trajectory_features` — per (trajectory, threshold, step): the **oriented behavioral score** (`metrics.orientation.oriented_score`, guaranteed higher-is-better), graph-level topology (`num_edges`, `density`, `active_nodes`, `admissible_density`, `measurement_coverage`) and an `is_live` flag (`active_nodes>0 & num_edges≥1`) marking degenerate (near-empty) influence networks.
+- `trajectory_metric_features` — per (trajectory, threshold, centrality metric, step): centrality concentration (`mean`, `max`, `gini`, `top5_share`) and hub dynamics (`size`, `churn`, `final_jaccard`) at quantiles {0.90, 0.95, 0.99}.
+- `hub_composition` — per (trajectory, threshold, metric, quantile, step, component type): the fraction of upper-tail hub members of each component type.
+
+Time-series method (`analysis.timeseries`): training-step series are non-stationary and irregularly sampled, so correlating levels is spurious. Series are **prewhitened** (first difference by default, or AR(1) residual) before correlating, and significance uses an autocorrelation-adjusted effective sample size `n_eff = n·(1−r1)/(1+r1)` with band `±1.96/√n_eff`.
+- **RQ1 (Topology)** fits one multivariate model — `y` = oriented behavioral score, `X` = the Overview topology metrics — via prewhitened standardized OLS (adjusted R² + standardized coefficients), plus per-metric lead-lag cross-correlation and cross-task/cross-size comparisons. Topology metrics are collinear, so joint R² and sign are more trustworthy than single coefficients.
+- **RQ2 (Hubs)** relates hub turnover (churn) to performance, shows a scree curve with quantile / fixed-k / auto-elbow cutoffs, hub component-type composition, and cross-task hub Jaccard overlap.
+- **RQ3 (Phases)** segments trajectories with `ruptures` (PELT) and labels recurring regimes with an `hmmlearn` Gaussian HMM; phase boundaries are compared across signals as aligned strips.
+
+Known data caveats surfaced in the tabs: **pythia-2.8b** has a near-constant `clean_score` across training (a data/export artifact, excluded from aggregates by default, pending investigation); the default **donor/noising/resample** ablation yields near-empty influence networks on small models and the `ioi` task (the `is_live` banner warns), while `zero/noising` and `mean/noising/*` are robust throughout.
+
 **Environment note**
 
 An unrelated unlocked TorchVision in the shared environment is ABI-incompatible with locked PyTorch. `resources.disable_optional_vision=true` (or `--disable-optional-vision`) disables Transformers' optional vision imports for these text-only runs and is recorded in manifests.

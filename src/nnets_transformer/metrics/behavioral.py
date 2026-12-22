@@ -3,6 +3,11 @@ from functools import lru_cache
 import torch
 
 
+# Torch-free orientation helpers live in orientation.py so analysis/dashboard code can import
+# them without pulling in the model stack; re-exported here for the scoring path.
+from .orientation import HIGHER_IS_BETTER, orientation, oriented_score  # noqa: F401
+
+
 def score(logits, specification):
     # The serial API accepts one prepared example; batching belongs to T03.
     selected = logits[0, specification.position].float()

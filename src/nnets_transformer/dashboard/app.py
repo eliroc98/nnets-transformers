@@ -16,11 +16,23 @@ import dash_cytoscape as cyto
 import pandas as pd
 
 from . import figures
+from . import rq
 from .exports import chart_html, provenance, table_bytes
+from .help import HELP_TEXT
 from .state import ViewState, metric_options, reconcile
 from .status import attempts, tail
 
-TABS = ("overview", "components", "roles", "compare", "network", "status")
+TABS = ("overview", "components", "roles", "compare", "network", "status",
+        "rq1_topology", "rq2_hubs", "rq3_phases")
+
+
+def _help(key):
+    """Native disclosure with the Method / How it works / How to read copy for an analysis."""
+    text = HELP_TEXT[key]
+    body = "\n\n".join(f"**{label}** — {text[field]}" for label, field in
+                       (("Method", "method"), ("How it works", "how"), ("How to read it", "read")))
+    return html.Details([html.Summary("ⓘ method & how to read"),
+                         dcc.Markdown(body, className="help-note")], className="rq-help")
 
 
 def _options(values, label=str):
@@ -96,15 +108,24 @@ def trajectory_levels(frame):
     return pd.DataFrame(rows, columns=["trajectory_id", "checkpoints", "model", "task", "replacement", "graph"])
 
 
-def cascade(levels, chosen, preferred=None):
-    """Valid options per level given earlier choices; keep a choice if still valid, else the first option."""
+# Preferred default for each trajectory level when nothing is chosen yet. donor/noising/resample
+# is the intended default ablation; the donor/*/matched conditions are degenerate (empty graphs).
+LEVEL_DEFAULTS = {"replacement": "donor/noising/resample"}
+
+
+def cascade(levels, chosen, preferred=None, defaults=None):
+    """Valid options per level given earlier choices; keep a choice if still valid, else a
+    preferred default (when supplied and available), else the first option."""
+    defaults = defaults or {}
     if preferred is not None and preferred in set(levels.trajectory_id):
         row = levels[levels.trajectory_id == preferred].iloc[0]
         chosen = [row[key] for _, key, _ in LEVELS]
     subset, options, values = levels, [], []
     for (_, key, _), value in zip(LEVELS, chosen):
         available = sorted(subset[key].unique())
-        value = value if value in available else (available[0] if available else None)
+        if value not in available:
+            fallback = defaults.get(key)
+            value = fallback if fallback in available else (available[0] if available else None)
         options.append(available)
         values.append(value)
         subset = subset[subset[key] == value]
@@ -241,6 +262,52 @@ def create_app(repository, config, job=None):
                                            {"selector": ".only_b", "style": {"line-color": "#2ca02c", "target-arrow-color": "#2ca02c"}},
                                            {"selector": ".selected", "style": {"background-color": "#9b5523"}}]),
                 html.Div(id="node-details", className="note")]),
+            dcc.Tab(label="RQ1 · Topology", value="rq1_topology", children=[
+                html.Div([
+                    html.P("Threshold and ablation are the global selectors above (ablation = the "
+                           "“Replacement” level). Everything here uses the oriented behavioral "
+                           "score (higher = better).", className="note"),
+                    html.Div(id="rq1-liveness", className="note"),
+                    html.Div([html.Label("Max lag (checkpoints)"),
+                              dcc.Slider(id="rq1-maxlag", min=1, max=10, step=1, value=5,
+                                         marks={1: "1", 5: "5", 10: "10"}),
+                              html.Label("Prewhiten"),
+                              dcc.RadioItems(id="rq1-prewhiten", inline=True, value="difference",
+                                  options=[{"label": "first difference", "value": "difference"},
+                                           {"label": "AR(1) residual", "value": "ar1"},
+                                           {"label": "raw levels", "value": "none"}])],
+                             className="tab-pad", style={"width": "55%"}),
+                    _help("rq1_regression"), dcc.Graph(id="rq1-system"),
+                    _help("rq1_crosscorr"), dcc.Graph(id="rq1-crosscorr"),
+                    _help("rq1_pairs"),
+                    dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
+                        options=[{"label": "across tasks (same size)", "value": "task"},
+                                 {"label": "across sizes (same task)", "value": "model"}]),
+                    dcc.Graph(id="rq1-pairs")], className="tab-pad")]),
+            dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
+                html.Div([
+                    html.Div([html.Label("Upper-tail quantile"),
+                              dcc.Slider(id="rq2-quantile", min=.9, max=.99, step=.04, value=.95,
+                                         marks={.9: ".90", .95: ".95", .99: ".99"}),
+                              html.Label("Fixed k (for the scree comparison)"),
+                              dcc.Input(id="rq2-fixedk", type="number", min=1, step=1, value=10)],
+                             className="tab-pad", style={"width": "55%"}),
+                    _help("rq2_turnover"), dcc.Graph(id="rq2-turnover"),
+                    _help("rq2_scree"), dcc.Graph(id="rq2-scree"),
+                    _help("rq2_composition"), dcc.Graph(id="rq2-composition"),
+                    _help("rq2_overlap"), dcc.Graph(id="rq2-overlap")], className="tab-pad")]),
+            dcc.Tab(label="RQ3 · Phases", value="rq3_phases", children=[
+                html.Div([
+                    html.Div([html.Label("Signal"),
+                              dcc.Dropdown(id="rq3-signal", clearable=False, value="behavioral score",
+                                           options=_options(list(rq.PHASE_SIGNALS)), style={"width": "220px"}),
+                              html.Label("HMM states"),
+                              dcc.Slider(id="rq3-states", min=2, max=5, step=1, value=3,
+                                         marks={2: "2", 3: "3", 4: "4", 5: "5"})],
+                             className="tab-pad", style={"width": "55%"}),
+                    _help("rq3_changepoints"), dcc.Graph(id="rq3-changepoints"),
+                    dcc.Graph(id="rq3-strips"),
+                    _help("rq3_regimes"), dcc.Graph(id="rq3-regimes")], className="tab-pad")]),
             dcc.Tab(label="Run status / logs", value="status", children=[
                 dcc.Interval(id="status-interval", interval=int(config.get("status_refresh_seconds", 15)*1000)),
                 html.Div(dash_table.DataTable(id="status-table", row_selectable="single", page_size=15, style_cell={"fontSize": "12px", "textAlign": "left"},
@@ -322,7 +389,7 @@ def create_app(repository, config, job=None):
         if ctx.triggered_id in (None, "export"):
             state = requested_state(data)
             preferred = state.trajectory_id
-        options, values, trajectory_id, _ = cascade(levels, chosen, preferred)
+        options, values, trajectory_id, _ = cascade(levels, chosen, preferred, LEVEL_DEFAULTS)
         result = []
         for available, value in zip(options, values):
             result += [_options(available), value]
@@ -636,6 +703,95 @@ def create_app(repository, config, job=None):
             rows = nodes_rows[nodes_rows.component == selected]
             details = f"{selected}\n" + "\n".join(f"{r.metric}: {r.value}" for r in rows.itertuples())
         return elements, text, details
+
+    # -- research-question tabs ----------------------------------------------
+    @app.callback(Output("rq1-liveness", "children"), Output("rq1-system", "figure"),
+                  Output("rq1-crosscorr", "figure"), Output("rq1-pairs", "figure"),
+                  *selection, Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
+                  Input("rq1-pairs-axis", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq1")
+    def rq1_view(export_id, trajectory_id, threshold, metric, index, max_lag, prewhiten, pairs_axis, theme, active_tab):
+        if active_tab != "rq1_topology":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        if not repository.available(export_id, "trajectory_features"):
+            note = html.Span("Feature tables are not built for this export yet — run "
+                             "scripts/build_features.py (see RQ docs).", className="warn")
+            return note, no_update, no_update, no_update
+        data = rq.topology_system(repository, export_id, trajectory_id, threshold, prewhiten, int(max_lag))
+        if data is None:
+            return "", no_update, no_update, no_update
+        live = data["live"]
+        banner = "" if live > .5 else html.Span(
+            f"⚠ Near-empty influence network on {(1-live)*100:.0f}% of checkpoints for this "
+            f"ablation/threshold — topology metrics are degenerate here; try zero/noising or "
+            f"mean/noising, or another threshold.", className="warn")
+        system = figures.rq1_system(data["result"], data["steps"])
+        crosscorr = figures.rq1_crosscorr(data["cc"], data["band"])
+        pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten)
+        label = "across tasks (same model size)" if pairs_axis == "task" else "across sizes (same task)"
+        pairs = (figures.rq1_pairs(pairs_data["matrix"], pairs_data["rows"], pairs_data["cols"],
+                                   pairs_data["band"], f"RQ1 — same metric, {label}")
+                 if pairs_data and pairs_data["cols"] else figures.empty(
+                     f"RQ1 — {label}", "No sibling exports with a matching ablation were found"))
+        if theme == "dark":
+            for figure in (system, crosscorr, pairs):
+                figures.apply_dark(figure)
+        return banner, system, crosscorr, pairs
+
+    @app.callback(Output("rq2-turnover", "figure"), Output("rq2-scree", "figure"),
+                  Output("rq2-composition", "figure"), Output("rq2-overlap", "figure"),
+                  *selection, Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
+                  Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq2")
+    def rq2_view(export_id, trajectory_id, threshold, metric, index, quantile, fixed_k, log_x, theme, active_tab):
+        if active_tab != "rq2_hubs":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold, metric)
+        if not repository.available(export_id, "trajectory_metric_features"):
+            note = figures.empty("RQ2 — hubs", "Feature tables not built; run scripts/build_features.py")
+            return note, note, note, note
+        state = current(export_id, trajectory_id, threshold, metric, index, log_x=log_x, quantile=quantile)
+        rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, float(quantile))
+        turnover = figures.rq2_turnover(rows, state.log_x) if not rows.empty else figures.empty("RQ2 — hub turnover")
+        if cc is not None:
+            turnover.add_annotation(text=f"churn ↔ score — lag-0 {cc['lag0']:.2f}, peak lag {cc['peak_lag']} "
+                                    f"({cc['peak_value']:.2f}; band ±{cc['band']:.2f})", showarrow=False,
+                                    x=0, y=1.1, xref="paper", yref="paper", font_size=11)
+        values, elbow = rq.scree(repository, export_id, trajectory_id, threshold, metric, state.step)
+        scree = (figures.rq2_scree(values, float(quantile), int(fixed_k) if fixed_k else None, elbow, state.step)
+                 if values else figures.empty("RQ2 — scree", "No components at this checkpoint"))
+        comp = rq.composition(repository, export_id, trajectory_id, threshold, metric, float(quantile))
+        composition = figures.rq2_composition(comp, state.log_x) if not comp.empty else figures.empty("RQ2 — composition")
+        overlap = figures.rq2_overlap(rq.hub_overlap(repository, export_id, trajectory_id, threshold, metric), state.log_x)
+        if theme == "dark":
+            for figure in (turnover, scree, composition, overlap):
+                figures.apply_dark(figure)
+        return turnover, scree, composition, overlap
+
+    @app.callback(Output("rq3-changepoints", "figure"), Output("rq3-strips", "figure"), Output("rq3-regimes", "figure"),
+                  *selection, Input("rq3-signal", "value"), Input("rq3-states", "value"),
+                  Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq3")
+    def rq3_view(export_id, trajectory_id, threshold, metric, index, signal, n_states, log_x, theme, active_tab):
+        if active_tab != "rq3_phases":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold, metric)
+        if not repository.available(export_id, "trajectory_features"):
+            note = figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py")
+            return note, note, note
+        log = bool(log_x and "log" in log_x)
+        data = rq.phases(repository, export_id, trajectory_id, threshold, metric, signal, int(n_states))
+        if data is None:
+            note = figures.empty("RQ3 — phases")
+            return note, note, note
+        changepoints = figures.rq3_changepoints(data["steps"], data["values"], data["breaks"], signal, log)
+        strips = figures.rq3_strips(data["strip_breaks"], data["steps"], log)
+        regimes = figures.rq3_regimes(data["steps"], data["values"], data["states"], signal, log)
+        if theme == "dark":
+            for figure in (changepoints, strips, regimes):
+                figures.apply_dark(figure)
+        return changepoints, strips, regimes
 
     @app.callback(Output("status-table", "data"), Input("status-interval", "n_intervals"), Input("refresh", "n_clicks"))
     @logged("status")

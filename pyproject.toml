@@ -31,6 +31,8 @@ optional = true
 [tool.poetry.group.dashboard.dependencies]
 dash = "^3"
 dash-cytoscape = "^1"
+ruptures = "^1.1"          # RQ3 change-point detection (PELT/Binseg)
+hmmlearn = "^0.3"          # RQ3 recurring regimes (Gaussian HMM); pulls scikit-learn
 
 # Optional browser interaction checks for the dashboard: poetry install --with dashboard-test
 [tool.poetry.group.dashboard-test]

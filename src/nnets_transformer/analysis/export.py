@@ -8,6 +8,7 @@ import networkx as nx
 from .artifacts import read_fresh
 from .graphs import build_graph, centralities
 from .longitudinal import role_dynamics
+from .features import feature_tables
 from nnets_transformer.observability import atomic_json
 
 SCHEMA = "normalized-experiment-v1"
@@ -159,6 +160,8 @@ def normalize(roots, output, graph_config, job, thresholds=None, quantile=.95, i
     role_input = tables["components"].copy()
     role_input["run_id"] = role_input.trajectory_id
     tables["roles"] = role_dynamics(role_input, quantile)
+    # Compact longitudinal features powering the RQ dashboard tabs (cheap to read per setting).
+    tables.update(feature_tables(tables))
     for name, table in tables.items():
         parquet(output / f"{name}.parquet", table)
         job.artifact(output / f"{name}.parquet")

@@ -1,0 +1,142 @@
+"""CPU-only time-series helpers for longitudinal (training-step) trajectories.
+
+Training-step series are non-stationary (trend) and irregularly sampled, so correlating
+levels is spurious: both series rise together only because training progresses. We therefore
+prewhiten (first-difference or AR(1) residual) before cross-correlating, and judge significance
+against an autocorrelation-adjusted effective sample size rather than the raw step count.
+
+`ruptures` and `hmmlearn` are imported lazily so the core package installs without them.
+"""
+import numpy as np
+
+
+def _asarray(series):
+    return np.asarray(series, dtype=float)
+
+
+def lag1_autocorr(series):
+    """Lag-1 autocorrelation of a (NaN-tolerant) series; 0 for near-constant input."""
+    x = _asarray(series)
+    x = x[~np.isnan(x)]
+    if x.size < 3:
+        return 0.0
+    x = x - x.mean()
+    denom = float(np.dot(x, x))
+    return float(np.dot(x[:-1], x[1:]) / denom) if denom else 0.0
+
+
+def effective_n(series):
+    """Autocorrelation-adjusted sample size n_eff = n * (1-r1)/(1+r1), floored at 2."""
+    x = _asarray(series)
+    n = int(np.sum(~np.isnan(x)))
+    if n < 3:
+        return float(n)
+    r1 = lag1_autocorr(x)
+    factor = (1 - r1) / (1 + r1) if r1 > -1 else 1.0
+    return float(max(2.0, n * factor))
+
+
+def prewhiten(series, method="difference"):
+    """Strip trend/autocorrelation before correlating.
+
+    'difference' -> first difference (default), 'ar1' -> AR(1) residual, 'none' -> levels.
+    """
+    x = _asarray(series)
+    if method == "none":
+        return x
+    if method == "difference":
+        return np.diff(x)
+    if method == "ar1":
+        phi = lag1_autocorr(x)
+        return x[1:] - phi * x[:-1]
+    raise ValueError(f"Unknown prewhiten method: {method}")
+
+
+def _standardize(x):
+    x = x[~np.isnan(x)]
+    sd = x.std()
+    return (x - x.mean()) / sd if sd else x * 0.0
+
+
+def cross_correlation(x, y, max_lag=5, method="difference"):
+    """Standardized cross-correlation of two prewhitened trajectories across lags.
+
+    Positive lag k means x *leads* y (x[t] co-moves with y[t+k]); negative k means y leads x.
+    Returns lags/values plus the ~95% noise band, the contemporaneous lag-0 value, and the
+    lag with the largest-magnitude cross-correlation.
+    """
+    a = _standardize(prewhiten(x, method))
+    b = _standardize(prewhiten(y, method))
+    n = min(a.size, b.size)
+    a, b = a[:n], b[:n]
+    lags, values = list(range(-max_lag, max_lag + 1)), []
+    for k in lags:
+        av, bv = (a[: n - k], b[k:]) if k >= 0 else (a[-k:], b[: n + k])
+        values.append(float(np.dot(av, bv) / n) if n else float("nan"))
+    band = 1.96 / np.sqrt(effective_n(prewhiten(y, method))) if n else float("nan")
+    peak = int(np.nanargmax(np.abs(values))) if values else 0
+    return {"lags": lags, "values": values, "band": float(band),
+            "lag0": values[lags.index(0)], "peak_lag": lags[peak], "peak_value": values[peak]}
+
+
+def standardized_ols(y, columns, method="difference"):
+    """OLS of prewhitened y on prewhitened, standardized regressors — RQ1's single system.
+
+    `columns` is a dict name -> series (the topology metrics). Prewhitening removes the shared
+    training trend so coefficients reflect co-movement, not both drifting over time. Regressors
+    are z-scored so coefficients are directly comparable. Returns standardized coefficients with
+    t-statistics, adjusted R², and the fitted series (in prewhitened space).
+
+    Topology metrics are mutually collinear (edges/density/active-nodes move together), so read
+    individual coefficients with care; adjusted R² still reports joint explanatory power.
+    """
+    names = list(columns)
+    yv = _standardize(prewhiten(y, method))
+    whitened = [prewhiten(columns[name], method) for name in names]
+    n = min([len(yv)] + [len(c) for c in whitened]) if whitened else len(yv)
+    yv = yv[:n]
+    design = np.column_stack([np.ones(n)] + [_standardize(c[:n]) for c in whitened]) if names else np.ones((n, 1))
+    beta, *_ = np.linalg.lstsq(design, yv, rcond=None)
+    residual = yv - design @ beta
+    dof = max(1, n - design.shape[1])
+    covariance = np.linalg.pinv(design.T @ design) * (residual @ residual) / dof
+    se = np.sqrt(np.maximum(np.diag(covariance), 0))
+    r2 = 1 - (residual @ residual) / ((yv @ yv) + 1e-12)
+    adjusted = 1 - (1 - r2) * (n - 1) / dof
+    return {"names": names, "coef": beta[1:], "t": (beta / (se + 1e-12))[1:],
+            "adj_r2": float(adjusted), "fitted": design @ beta, "y": yv, "n": int(n), "dof": int(dof)}
+
+
+def change_points(series, model="rbf", penalty=None, n_bkps=None, log_transform=False, min_size=3):
+    """Segment a trajectory into phases (ruptures).
+
+    With n_bkps set, uses Binseg for an exact count; otherwise Pelt with a BIC-like penalty.
+    Pre-log the series when it grows multiplicatively so exponential rise is not chopped into
+    several false linear segments. Returns segment end indices (the last equals len(series)).
+    """
+    import ruptures
+
+    x = _asarray(series)
+    if log_transform:
+        x = np.log(x - np.nanmin(x) + 1e-6)
+    signal = x.reshape(-1, 1)
+    if n_bkps is not None:
+        return ruptures.Binseg(model=model, min_size=min_size).fit(signal).predict(n_bkps=n_bkps)
+    pen = penalty if penalty is not None else float(np.log(len(x)) * np.nanvar(x) + 1e-9)
+    return ruptures.Pelt(model=model, min_size=min_size).fit(signal).predict(pen=pen)
+
+
+def hmm_regimes(series, n_states=3, method="difference", n_iter=100, seed=0):
+    """Recurring regimes via a Gaussian HMM over the prewhitened series (hmmlearn).
+
+    Fitting on first-differences lets a single 'calm' or 'turbulent' state recur rather than
+    forcing strictly ordered phases. Returns the per-step state path, posteriors and state means.
+    """
+    from hmmlearn import hmm
+
+    x = prewhiten(series, method).reshape(-1, 1)
+    model = hmm.GaussianHMM(n_components=n_states, covariance_type="diag",
+                            n_iter=n_iter, random_state=seed)
+    model.fit(x)
+    return {"states": model.predict(x), "posteriors": model.predict_proba(x),
+            "means": model.means_.ravel(), "method": method}

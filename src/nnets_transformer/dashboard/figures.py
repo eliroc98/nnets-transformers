@@ -366,6 +366,232 @@ def network_elements(nodes, edges, positions, metric_values=None, selected=None,
     return elements, counts
 
 
+# -- research-question tabs ---------------------------------------------------
+STAR = "✶"
+
+
+def empty(title, message="No data for this selection"):
+    figure = go.Figure()
+    figure.add_annotation(text=message, showarrow=False, x=.5, y=.5, xref="paper", yref="paper")
+    return _theme(figure, title)
+
+
+def _stars(values, band):
+    return [[STAR if (v is not None and not math.isnan(v) and abs(v) > band) else "" for v in row] for row in values]
+
+
+def rq1_system(result, steps):
+    """RQ1 core: standardized coefficients of the single topology→performance model, plus the
+    observed-vs-fitted behavioral change (both on first-differenced series)."""
+    names, coef, t = result["names"], list(result["coef"]), list(result["t"])
+    stars = [f"{c:.2f}{STAR}" if abs(tv) > 2 else f"{c:.2f}" for c, tv in zip(coef, t)]
+    figure = make_subplots(rows=2, cols=1, vertical_spacing=.14,
+        subplot_titles=(f"Standardized coefficients — adjusted R² = {result['adj_r2']:.2f} "
+                        f"(n = {result['n']}, first-differenced; ✶ = |t| &gt; 2)",
+                        "Observed vs fitted behavioral change (first-differenced)"))
+    colors = [PALETTE[0] if c >= 0 else PALETTE[3] for c in coef]
+    figure.add_trace(go.Bar(x=names, y=coef, marker_color=colors, text=stars, textposition="outside",
+                            hovertemplate="%{x}<br>coef %{y:.3f}<extra></extra>"), row=1, col=1)
+    x = [str(s) for s in (steps[1:] if steps is not None and len(steps) > 1 else range(len(result["y"])))][:len(result["y"])]
+    figure.add_trace(go.Scatter(x=x, y=result["y"], mode="lines", name="observed Δ",
+                                line=dict(color=MUTED, width=1.4)), row=2, col=1)
+    figure.add_trace(go.Scatter(x=x, y=result["fitted"], mode="lines", name="fitted Δ",
+                                line=dict(color=PALETTE[0], width=2.2)), row=2, col=1)
+    figure.update_xaxes(title_text="topology metric", row=1, col=1)
+    figure.update_xaxes(type="category", title_text="training step (differenced)", row=2, col=1)
+    _theme(figure, "RQ1 — topology metrics jointly explaining behavioral change")
+    figure.update_layout(height=620, showlegend=True, legend=dict(orientation="h", y=-.12))
+    return figure
+
+
+def rq1_crosscorr(cc_by_metric, band, title="RQ1 — lead-lag cross-correlation (prewhitened)"):
+    """Heatmap of metric × lag prewhitened cross-correlation with the behavioral score; a star
+    marks cells beyond the ±1.96/√n_eff band. Positive lag = metric leads performance."""
+    metrics = list(cc_by_metric)
+    if not metrics:
+        return _theme(go.Figure(), title)
+    lags = cc_by_metric[metrics[0]]["lags"]
+    z = [cc_by_metric[m]["values"] for m in metrics]
+    figure = go.Figure(go.Heatmap(z=z, x=[str(l) for l in lags], y=metrics, zmin=-1, zmax=1,
+        colorscale="RdBu", reversescale=True, colorbar=dict(title="corr"),
+        text=_stars(z, band), texttemplate="%{text}",
+        hovertemplate="%{y}<br>lag %{x}: %{z:.2f}<extra></extra>"))
+    figure.update_xaxes(type="category", title_text="lag (checkpoints; &gt;0 = metric leads performance)")
+    _theme(figure, title)
+    figure.update_layout(height=max(300, 34 * len(metrics) + 150), margin=dict(l=150, r=20, t=50, b=50))
+    return figure
+
+
+def rq1_pairs(matrix, row_labels, col_labels, band, title):
+    """Generic significance-starred heatmap for cross-task / cross-size metric comparisons."""
+    if not row_labels or not col_labels:
+        return _theme(go.Figure(), title)
+    figure = go.Figure(go.Heatmap(z=matrix, x=col_labels, y=row_labels, zmin=-1, zmax=1,
+        colorscale="RdBu", reversescale=True, colorbar=dict(title="corr"),
+        text=_stars(matrix, band), texttemplate="%{text}",
+        hovertemplate="%{y}<br>%{x}: %{z:.2f}<extra></extra>"))
+    figure.update_xaxes(type="category")
+    figure.update_yaxes(type="category")
+    _theme(figure, title)
+    figure.update_layout(height=max(300, 34 * len(row_labels) + 160), margin=dict(l=160, r=20, t=50, b=120))
+    return figure
+
+
+def rq2_turnover(rows, log_x=True):
+    """Hub turnover (churn) against oriented behavioral score on a shared training axis."""
+    rows = rows.sort_values("step")
+    x, zero_at = axis_positions(rows.step, log_x)
+    figure = make_subplots(specs=[[{"secondary_y": True}]])
+    figure.add_trace(go.Scatter(x=x, y=rows.churn, mode="lines", name="hub turnover (churn)",
+                                line=dict(color=PALETTE[3], width=2), customdata=rows.step,
+                                hovertemplate="step %{customdata}<br>churn %{y:.2f}<extra></extra>"), secondary_y=False)
+    if "oriented_clean_score" in rows:
+        figure.add_trace(go.Scatter(x=x, y=rows.oriented_clean_score, mode="lines", name="behavioral score (↑ better)",
+                                    line=dict(color=PALETTE[0], width=2), customdata=rows.step,
+                                    hovertemplate="step %{customdata}<br>score %{y:.3f}<extra></extra>"), secondary_y=True)
+    figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    figure.update_yaxes(title_text="turnover (1 − Jaccard to previous)", secondary_y=False)
+    figure.update_yaxes(title_text="behavioral score", secondary_y=True)
+    _theme(figure, "RQ2 — hub turnover vs behavioral score")
+    figure.update_layout(height=420, legend=dict(orientation="h", y=-.2))
+    return figure
+
+
+def rq2_scree(values, quantile, fixed_k, elbow_k, step):
+    """Sorted centrality scree at one checkpoint with quantile, fixed-k and auto-elbow cuts marked."""
+    y = sorted((v for v in values if v == v), reverse=True)
+    figure = go.Figure(go.Scatter(x=list(range(1, len(y) + 1)), y=y, mode="lines+markers",
+                                  line=dict(color=PALETTE[0]), marker=dict(size=4), name="centrality"))
+    quantile_k = int(round((1 - quantile) * len(y)))
+    for label, k, color in (("quantile cut", quantile_k, PALETTE[1]), ("fixed k", fixed_k, PALETTE[2]),
+                            (f"auto-elbow (k={elbow_k})", (elbow_k + 1) if elbow_k is not None else None, PALETTE[3])):
+        if k:
+            figure.add_vline(x=k, line_dash="dash", line_color=color, annotation_text=label,
+                             annotation_position="top", annotation_font_size=10)
+    figure.update_xaxes(title_text="component rank (1 = highest centrality)")
+    figure.update_yaxes(title_text="centrality value")
+    _theme(figure, f"RQ2 — centrality scree at step {step} (hub-size definitions)")
+    figure.update_layout(height=380)
+    return figure
+
+
+def rq2_composition(rows, log_x=True):
+    """Stacked hub component-type fractions over training."""
+    rows = rows.sort_values("step")
+    pivot = rows.pivot_table(index="step", columns="type", values="fraction", aggfunc="first").fillna(0).sort_index()
+    x, zero_at = axis_positions(pivot.index, log_x)
+    figure = go.Figure()
+    for offset, kind in enumerate(pivot.columns):
+        figure.add_trace(go.Scatter(x=x, y=pivot[kind], mode="lines", name=str(kind), stackgroup="one",
+                                    line=dict(width=.6, color=PALETTE[offset % len(PALETTE)]),
+                                    hovertemplate=f"{kind}: %{{y:.2f}}<extra></extra>"))
+    figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    figure.update_yaxes(title_text="fraction of hub members", range=[0, 1])
+    _theme(figure, "RQ2 — hub component-type composition over training")
+    figure.update_layout(height=420, legend=dict(orientation="h", y=-.2))
+    return figure
+
+
+def rq2_overlap(series_by_pair, log_x=True):
+    """Hub-set Jaccard overlap between task pairs over training (one line per pair)."""
+    figure = go.Figure()
+    zero_at = None
+    for pair, rows in series_by_pair.items():
+        rows = rows.sort_values("step")
+        x, zero_here = axis_positions(rows.step, log_x)
+        zero_at = zero_at or zero_here
+        figure.add_trace(go.Scatter(x=x, y=rows.jaccard, mode="lines", name=pair, customdata=rows.step,
+                                    hovertemplate="step %{customdata}<br>Jaccard %{y:.2f}<extra>%{fullData.name}</extra>"))
+    figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    figure.update_yaxes(title_text="hub-set Jaccard overlap", range=[0, 1])
+    if not series_by_pair:
+        figure.add_annotation(text="No sibling-task exports found for this model size", showarrow=False,
+                              x=.5, y=.5, xref="paper", yref="paper")
+    _theme(figure, "RQ2 — hub overlap across tasks (same model size)")
+    figure.update_layout(height=400, legend=dict(orientation="h", y=-.2))
+    return figure
+
+
+def _segments(breaks):
+    """ruptures breakpoints (segment ends, last = n) -> list of (start, end) index spans."""
+    spans, start = [], 0
+    for end in breaks:
+        spans.append((start, end))
+        start = end
+    return spans
+
+
+def rq3_changepoints(steps, values, breaks, label, log_x=True):
+    """Overview-style trajectory with detected phases as shaded regions + boundary lines."""
+    x, zero_at = axis_positions(steps, log_x)
+    figure = go.Figure(go.Scatter(x=x, y=values, mode="lines", line=dict(color=PALETTE[0], width=2),
+                                  name=label, customdata=steps,
+                                  hovertemplate="step %{customdata}<br>%{y}<extra></extra>"))
+    for index, (start, end) in enumerate(_segments(breaks)):
+        figure.add_vrect(x0=x[start], x1=x[min(end, len(x)) - 1], line_width=0,
+                         fillcolor=_rgba(PALETTE[index % len(PALETTE)], .08), layer="below")
+        if 0 < end < len(x):
+            figure.add_vline(x=x[end - 1], line_dash="dot", line_color=MUTED)
+    figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    figure.update_yaxes(title_text=label)
+    _theme(figure, f"RQ3 — training phases in {label}")
+    figure.update_layout(height=420)
+    return figure
+
+
+def rq3_strips(strip_breaks, steps, log_x=True):
+    """Compact comparison: one thin strip per signal, phases coloured, x aligned across strips."""
+    x, zero_at = axis_positions(steps, log_x)
+    labels = list(strip_breaks)
+    figure = go.Figure()
+    for row, label in enumerate(labels):
+        for index, (start, end) in enumerate(_segments(strip_breaks[label])):
+            figure.add_shape(type="rect", x0=x[start], x1=x[min(end, len(x)) - 1], y0=row, y1=row + .85,
+                             line_width=0, fillcolor=_rgba(PALETTE[index % len(PALETTE)], .55), layer="below")
+    figure.add_trace(go.Scatter(x=x, y=[0] * len(x), mode="markers", marker=dict(opacity=0),
+                                hoverinfo="skip", showlegend=False))
+    figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888")
+    figure.update_yaxes(tickmode="array", tickvals=[r + .42 for r in range(len(labels))], ticktext=labels,
+                        range=[0, max(1, len(labels))])
+    _theme(figure, "RQ3 — phase boundaries aligned across signals")
+    figure.update_layout(height=120 + 40 * len(labels), margin=dict(l=160, r=20, t=50, b=50))
+    return figure
+
+
+def rq3_regimes(steps, values, states, label, log_x=True):
+    """Trajectory with an HMM regime ribbon beneath it (colour = most likely recurring state)."""
+    x, zero_at = axis_positions(steps, log_x)
+    figure = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[.8, .2], vertical_spacing=.04,
+                           subplot_titles=(f"{label} with HMM regimes", "most likely regime"))
+    figure.add_trace(go.Scatter(x=x, y=values, mode="lines", line=dict(color=INK, width=1.6),
+                                name=label, customdata=steps,
+                                hovertemplate="step %{customdata}<br>%{y}<extra></extra>"), row=1, col=1)
+    states = list(states)
+    xs = x[1:] if len(x) == len(states) + 1 else x[:len(states)]
+    figure.add_trace(go.Scatter(x=xs, y=[1] * len(states), mode="markers",
+                                marker=dict(size=12, symbol="square", color=states, colorscale="Viridis"),
+                                customdata=states, hovertemplate="step regime %{customdata}<extra></extra>",
+                                showlegend=False), row=2, col=1)
+    figure.update_xaxes(type="log" if log_x else "linear", row=2, col=1,
+                        title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", row=1, col=1)
+    figure.update_yaxes(visible=False, row=2, col=1)
+    _theme(figure, f"RQ3 — recurring regimes in {label}")
+    figure.update_layout(height=480)
+    return figure
+
+
 def edge_difference(first, second):
     """Edges at checkpoint A versus B, keyed by directed endpoint identity."""
     a = first.set_index(["source", "target"]).strength

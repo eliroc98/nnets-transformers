@@ -43,3 +43,72 @@ def checkpoint_similarity(components, metric, quantile=.95):
     sets = {step: upper_tail(group.set_index("component").value, quantile) for step, group in subset.groupby("step")}
     steps = sorted(sets)
     return steps, [[jaccard(sets[a], sets[b]) for b in steps] for a in steps]
+
+
+def gini(values):
+    """Gini concentration in [0,1] of a centrality distribution; 0 when empty/constant/all-zero.
+
+    Measures how unequally influence is spread across components (a hub-heavy graph is high).
+    Negatives are shifted up so closeness-style metrics remain well defined.
+    """
+    x = np.asarray(values, dtype=float)
+    x = np.sort(x[~np.isnan(x)])
+    if x.size == 0:
+        return 0.0
+    if x[0] < 0:
+        x = x - x[0]
+    total = x.sum()
+    if total == 0:
+        return 0.0
+    index = np.arange(1, x.size + 1)
+    return float((2 * np.sum(index * x) / (x.size * total)) - (x.size + 1) / x.size)
+
+
+def topk_share(values, k=5):
+    """Fraction of total centrality mass held by the top-k components; 0 when empty/all-zero."""
+    x = np.asarray(values, dtype=float)
+    x = x[~np.isnan(x)]
+    total = x.sum()
+    if x.size == 0 or total == 0:
+        return 0.0
+    return float(np.sort(x)[-min(k, x.size):].sum() / total)
+
+
+def elbow_index(values):
+    """Index of the 'elbow' in a descending curve: the point farthest from the chord joining
+    its first and last values (a parameter-free hub-size suggestion). None for < 3 points."""
+    y = np.sort(np.asarray(values, dtype=float))[::-1]
+    y = y[~np.isnan(y)]
+    if y.size < 3:
+        return None
+    x = np.arange(y.size)
+    x0, x1, y0, y1 = x[0], x[-1], y[0], y[-1]
+    denominator = math.hypot(y1 - y0, x1 - x0) or 1.0
+    distance = np.abs((y1 - y0) * x - (x1 - x0) * y + x1 * y0 - y1 * x0) / denominator
+    return int(np.argmax(distance))
+
+
+def role_dynamics_grid(components, quantiles=(.90, .95, .99)):
+    """Role dynamics stacked over several upper-tail quantiles for robustness views."""
+    return pd.concat([role_dynamics(components, q) for q in quantiles], ignore_index=True)
+
+
+def hub_composition(components, inventory, quantile=.95, type_column="site"):
+    """Per-step fraction of upper-tail hub members of each component type.
+
+    Answers "which kinds of components (attn.q/k/v/z, mlp, embed, logit) dominate the hubs,
+    and does that mix shift across training" independent of task/size.
+    """
+    types = inventory.drop_duplicates("component").set_index("component")[type_column]
+    rows, keys = [], ["run_id", "threshold", "resolution", "graph_version", "metric"]
+    for key, group in components.groupby(keys, dropna=False):
+        for step, chunk in group.groupby("step"):
+            members = upper_tail(chunk.set_index("component").value, quantile)
+            if not members:
+                continue
+            counts = types.reindex(sorted(members)).value_counts(dropna=False)
+            total = int(counts.sum())
+            for site, count in counts.items():
+                rows.append(dict(zip(keys, key)) | {"step": int(step), "quantile": quantile,
+                    "type": site, "count": int(count), "fraction": int(count) / total})
+    return pd.DataFrame(rows)
