@@ -286,10 +286,11 @@ def create_app(repository, config, job=None):
                     dcc.Graph(id="rq1-pairs")], className="tab-pad")]),
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
-                    html.Div([html.Label("Upper-tail quantile — defines the hub set"),
+                    html.Div([html.Label("Hub-set definition"),
                               dcc.RadioItems(id="rq2-quantile", inline=True, value=.95,
                                   options=[{"label": "q.90", "value": .90}, {"label": "q.95", "value": .95},
-                                           {"label": "q.99", "value": .99}]),
+                                           {"label": "q.99", "value": .99},
+                                           {"label": "elbow (top-k)", "value": rq.ELBOW_QUANTILE}]),
                               html.Label("Fixed k (scree comparison only)"),
                               dcc.Input(id="rq2-fixedk", type="number", min=1, step=1, value=10),
                               html.Label("Max lag (checkpoints)"),
@@ -300,9 +301,10 @@ def create_app(repository, config, job=None):
                                   options=[{"label": "group by task", "value": "task"},
                                            {"label": "group by model size", "value": "model"}])],
                              className="tab-pad", style={"width": "60%"}),
-                    html.P("The upper-tail quantile defines the hub set used in every RQ2 analysis "
-                           "(turnover, composition, overlap). Fixed k and auto-elbow appear only on the "
-                           "scree to show how sensitive hub size is to the definition.", className="note"),
+                    html.P("The hub-set definition (a quantile cut, or the parameter-free elbow top-k) "
+                           "drives every RQ2 analysis (turnover, composition, overlap). The elbow set is "
+                           "never empty while components exist, so its composition spans all of training. "
+                           "Fixed k is a scree comparison only.", className="note"),
                     _help("rq2_turnover"), dcc.Graph(id="rq2-turnover"),
                     html.Div(id="rq2-turnover-table", className="rq-table-wrap"),
                     html.Div(id="rq2-turnover-crosscorr"),

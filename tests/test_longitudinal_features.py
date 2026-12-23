@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 
 from nnets_transformer.analysis.longitudinal import (
-    gini, topk_share, role_dynamics_grid, hub_composition, elbow_index,
+    gini, topk_share, role_dynamics_grid, hub_composition, elbow_index, hub_set, ELBOW_QUANTILE,
 )
 
 
@@ -15,6 +15,21 @@ class Elbow(unittest.TestCase):
 
     def test_none_for_short_input(self):
         self.assertIsNone(elbow_index([1, 2]))
+
+
+class HubSet(unittest.TestCase):
+    def test_quantile_matches_upper_tail(self):
+        values = pd.Series({"a": 10.0, "b": 9.0, "c": 1.0, "d": 1.0, "e": 1.0})
+        self.assertEqual(hub_set(values, 0.9), {"a"})
+
+    def test_elbow_topk_never_empty_and_takes_the_knee(self):
+        values = pd.Series({"a": 10.0, "b": 9.0, "c": 8.0, "d": 1.0, "e": 1.0, "f": 1.0})
+        selected = hub_set(values, ELBOW_QUANTILE)
+        self.assertTrue(selected)  # elbow set is non-empty while components exist
+        self.assertTrue({"a", "b", "c"} & selected)
+
+    def test_elbow_on_tiny_input_keeps_at_least_one(self):
+        self.assertEqual(len(hub_set(pd.Series({"a": 1.0, "b": 2.0}), ELBOW_QUANTILE)), 1)
 
 
 class Concentration(unittest.TestCase):

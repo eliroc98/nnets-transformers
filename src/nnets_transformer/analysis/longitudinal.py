@@ -4,6 +4,10 @@ import numpy as np
 import pandas as pd
 
 
+# Sentinel "quantile" marking the parameter-free elbow top-k hub definition in the feature tables.
+ELBOW_QUANTILE = -1.0
+
+
 def upper_tail(values, quantile=.95):
     """Strictly above a linear quantile; ties at the threshold are excluded."""
     if not 0 <= quantile <= 1:
@@ -12,6 +16,23 @@ def upper_tail(values, quantile=.95):
     if series.empty:
         return set()
     return set(series.index[series > series.quantile(quantile, interpolation="linear")])
+
+
+def hub_set(values, quantile=.95):
+    """Upper-tail hub set under either definition.
+
+    A real quantile in [0,1] selects the components strictly above that linear quantile; the
+    `ELBOW_QUANTILE` sentinel instead takes the elbow top-k — the k components down to the scree
+    elbow (parameter-free). Unlike the quantile cut, the elbow set is never empty while any
+    component exists, so downstream series (composition, churn) span the whole trajectory."""
+    series = pd.Series(values, dtype=float).dropna()
+    if series.empty:
+        return set()
+    if quantile == ELBOW_QUANTILE:
+        order = series.sort_values(ascending=False)
+        knee = elbow_index(order.to_numpy())
+        return set(order.index[:max(1, (knee + 1) if knee is not None else 1)])
+    return upper_tail(series, quantile)
 
 
 def jaccard(first, second):
@@ -25,7 +46,8 @@ def role_dynamics(components, quantile=.95):
     keys = ["run_id", "threshold", "resolution", "graph_version", "metric"]
     for key, group in components.groupby(keys, dropna=False):
         steps = sorted(group.step.unique())
-        sets = {step: upper_tail(group[group.step == step].set_index("component").value, quantile) for step in steps}
+        sets = {step: hub_set(group[group.step == step].set_index("component").value, quantile) for step in steps}
+        tie_policy = "elbow_topk" if quantile == ELBOW_QUANTILE else "strict_above_linear_quantile"
         previous = None
         for step in steps:
             selected = sets[step]
@@ -33,7 +55,7 @@ def role_dynamics(components, quantile=.95):
                 "size": len(selected), "churn": None if previous is None else
                     (1-jaccard(previous, selected) if previous | selected else None),
                 "final_jaccard": jaccard(selected, sets[steps[-1]]), "quantile": quantile,
-                "tie_policy": "strict_above_linear_quantile"})
+                "tie_policy": tie_policy})
             previous = selected
     return pd.DataFrame(rows)
 
@@ -103,7 +125,7 @@ def hub_composition(components, inventory, quantile=.95, type_column="site"):
     rows, keys = [], ["run_id", "threshold", "resolution", "graph_version", "metric"]
     for key, group in components.groupby(keys, dropna=False):
         for step, chunk in group.groupby("step"):
-            members = upper_tail(chunk.set_index("component").value, quantile)
+            members = hub_set(chunk.set_index("component").value, quantile)
             if not members:
                 continue
             counts = types.reindex(sorted(members)).value_counts(dropna=False)

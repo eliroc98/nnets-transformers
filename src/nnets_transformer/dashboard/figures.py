@@ -575,16 +575,22 @@ def rq2_scree(values, quantile, fixed_k, elbow_k, step):
     y = sorted((v for v in values if v == v), reverse=True)
     figure = go.Figure(go.Scatter(x=list(range(1, len(y) + 1)), y=y, mode="lines+markers",
                                   line=dict(color=PALETTE[0]), marker=dict(size=4), name="centrality"))
-    quantile_k = int(round((1 - quantile) * len(y)))
-    for label, k, color in ((f"quantile cut q{quantile:g} → ACTIVE hub set", quantile_k, PALETTE[1]),
-                            ("fixed k (comparison only)", fixed_k, PALETTE[2]),
-                            (f"auto-elbow k={elbow_k} (comparison only)", (elbow_k + 1) if elbow_k is not None else None, PALETTE[3])):
+    elbow_active = quantile is not None and quantile < 0  # ELBOW_QUANTILE sentinel
+    quantile_k = int(round((1 - quantile) * len(y))) if not elbow_active else None
+    elbow_cut = (elbow_k + 1) if elbow_k is not None else None
+    cuts = (("quantile cut" + ("" if elbow_active else f" q{quantile:g}") +
+             (" (comparison only)" if elbow_active else " → ACTIVE hub set"), quantile_k, PALETTE[1]),
+            ("fixed k (comparison only)", fixed_k, PALETTE[2]),
+            (f"auto-elbow k={elbow_k}" + (" → ACTIVE hub set" if elbow_active else " (comparison only)"),
+             elbow_cut, PALETTE[3]))
+    for label, k, color in cuts:
         if k:
             figure.add_vline(x=k, line_dash="dash", line_color=color, annotation_text=label,
                              annotation_position="top", annotation_font_size=10)
     figure.update_xaxes(title_text="component rank (1 = highest centrality)")
     figure.update_yaxes(title_text="centrality value")
-    _theme(figure, f"RQ2 — centrality scree at step {step} (the quantile cut defines the hub set)")
+    definition = "the elbow top-k defines the hub set" if elbow_active else "the quantile cut defines the hub set"
+    _theme(figure, f"RQ2 — centrality scree at step {step} ({definition})")
     figure.update_layout(height=380)
     return figure
 
@@ -673,8 +679,11 @@ def rq2_turnover_table(grid, dark=False):
 
 
 def rq2_composition_grid(items, order="task", dark=False, log_x=True):
-    """RQ2: a vertical stack of hub component-type composition plots, one per (task, size), with the
-    training axis shared so steps line up. `order` fixes which label varies slowly down the stack."""
+    """RQ2: a single stacked figure of hub component-type composition, one thin row per (task, size).
+
+    Labels are row titles on the side (not between the plots), and every row shares one training axis
+    spanning the full step range, so the stacks line up and each occupies little vertical space.
+    `order` fixes which label varies slowly down the stack (set upstream in grid_composition)."""
     title = f"RQ2 — hub composition grid (ordered by {'task' if order == 'task' else 'model size'})"
     if not items:
         figure = _theme(go.Figure(), title)
@@ -682,28 +691,36 @@ def rq2_composition_grid(items, order="task", dark=False, log_x=True):
     palette = PALETTE_DARK if dark else PALETTE
     types = sorted({t for item in items for t in item["df"]["type"].unique()})
     colors = {kind: palette[i % len(palette)] for i, kind in enumerate(types)}
-    titles = [f"{item['task']} · {_size_label(item['model'])}" for item in items]
-    figure = make_subplots(rows=len(items), cols=1, shared_xaxes=True,
-                           vertical_spacing=min(.02, 1.2 / max(1, len(items))), subplot_titles=titles)
+    row_titles = [f"{item['task']} · {_size_label(item['model'])}" for item in items]
+    # One shared step axis across every row so stacks align and span the whole training range.
+    all_steps = sorted({int(s) for item in items for s in item["df"].step.unique()})
+    x_full, zero_at = axis_positions(all_steps, log_x)
+    position = dict(zip(all_steps, x_full))
+    figure = make_subplots(rows=len(items), cols=1, shared_xaxes=True, vertical_spacing=0,
+                           row_titles=row_titles)
     shown = set()
     for index, item in enumerate(items, 1):
         pivot = item["df"].pivot_table(index="step", columns="type", values="fraction",
                                        aggfunc="first").fillna(0).sort_index()
-        x, zero_at = axis_positions(pivot.index, log_x)
+        x = [position[int(s)] for s in pivot.index]
         for kind in types:
             if kind not in pivot:
                 continue
             figure.add_trace(go.Scatter(x=x, y=pivot[kind], mode="lines", name=str(kind),
                                         stackgroup=f"s{index}", legendgroup=str(kind),
                                         showlegend=kind not in shown,
-                                        line=dict(width=.5, color=colors[kind]),
+                                        line=dict(width=.4, color=colors[kind]),
                                         hovertemplate=f"{kind}: %{{y:.2f}}<extra></extra>"), row=index, col=1)
             shown.add(kind)
-        figure.update_yaxes(range=[0, 1], row=index, col=1)
-        figure.update_xaxes(type="log" if log_x else "linear", row=index, col=1)
+        figure.update_yaxes(range=[0, 1], showticklabels=False, row=index, col=1)
+        figure.update_xaxes(type="log" if log_x else "linear", range=[min(x_full), max(x_full)]
+                            if not log_x else [math.log10(min(x_full)), math.log10(max(x_full))], row=index, col=1)
     figure.update_xaxes(title_text="training step" + (" (log scale)" if log_x else ""), row=len(items), col=1)
+    # Right-side row titles: smaller and horizontal so the task·size labels stay readable.
+    figure.for_each_annotation(lambda a: a.update(font=dict(size=9), textangle=0) if a.text in row_titles else None)
     _theme(figure, title)
-    figure.update_layout(height=max(360, 150 * len(items)), legend=dict(orientation="h", y=-.02))
+    figure.update_layout(height=max(360, 60 * len(items) + 120), legend=dict(orientation="h", y=-.03),
+                         margin=dict(l=40, r=120, t=52, b=44))
     return apply_dark(figure) if dark else figure
 
 

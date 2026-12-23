@@ -22,7 +22,8 @@ import pandas as pd
 import pyarrow.dataset as ds
 
 from nnets_transformer.analysis.features import (
-    trajectory_features, metric_features, composition_features, QUANTILES)
+    trajectory_features, metric_features, composition_features, HUB_QUANTILES)
+from nnets_transformer.analysis.longitudinal import role_dynamics, ELBOW_QUANTILE
 from nnets_transformer.observability import atomic_json
 
 COMPONENT_COLUMNS = ["trajectory_id", "threshold", "resolution", "graph_version",
@@ -51,7 +52,28 @@ def _distinct(path, columns):
     return pd.DataFrame(sorted(seen), columns=columns)
 
 
-def backfill(directory, quantiles=QUANTILES, overwrite=False):
+def _augment_roles_with_elbow(directory, manifest, role_parts):
+    """Append the elbow top-k role dynamics (members) to the existing roles table, idempotently.
+
+    The roles table is produced by `normalize` (not here) and carries per-step hub members per
+    quantile; we add the ELBOW_QUANTILE rows so the dashboard's overlap/member views can use the
+    elbow definition too. Re-running first drops any prior elbow rows, so this is safe to repeat."""
+    path = directory / "roles.parquet"
+    if not path.exists() or not role_parts:
+        return None
+    existing = pd.read_parquet(path)
+    existing = existing[existing["quantile"] != ELBOW_QUANTILE]
+    elbow = pd.concat(role_parts, ignore_index=True).reindex(columns=existing.columns)
+    combined = pd.concat([existing, elbow], ignore_index=True)
+    temporary = path.with_suffix(".parquet.tmp")
+    combined.to_parquet(temporary, index=False)
+    temporary.replace(path)
+    manifest.setdefault("tables", {})["roles"] = path.name
+    manifest.setdefault("files", {})[path.name] = _sha(path)
+    return "roles(+elbow)"
+
+
+def backfill(directory, quantiles=HUB_QUANTILES, overwrite=False):
     """Write the three feature tables into `directory` and register them in its manifest."""
     directory = Path(directory)
     manifest_path = directory / "manifest.json"
@@ -63,13 +85,14 @@ def backfill(directory, quantiles=QUANTILES, overwrite=False):
 
     pairs = checkpoints[["trajectory_id", "threshold"]].drop_duplicates().itertuples(index=False)
     components = ds.dataset(directory / "components.parquet", format="parquet")
-    metric_parts, composition_parts = [], []
+    metric_parts, composition_parts, role_parts = [], [], []
     for trajectory_id, threshold in pairs:
         chunk = _slice(components, trajectory_id, threshold)
         if chunk.empty:
             continue
         metric_parts.append(metric_features(chunk, quantiles))
         composition_parts.append(composition_features(chunk, inventory, quantiles))
+        role_parts.append(role_dynamics(chunk.assign(run_id=chunk.trajectory_id), ELBOW_QUANTILE))
         del chunk
 
     outputs = {
@@ -88,6 +111,9 @@ def backfill(directory, quantiles=QUANTILES, overwrite=False):
         manifest.setdefault("tables", {})[name] = path.name
         manifest.setdefault("files", {})[path.name] = _sha(path)
         written.append(name)
+    roles_written = _augment_roles_with_elbow(directory, manifest, role_parts)
+    if roles_written:
+        written.append(roles_written)
     atomic_json(manifest_path, manifest)
     return written
 
@@ -117,7 +143,7 @@ def main():
             print(f"wrote {backfill(leaf, overwrite=arguments.overwrite)} -> {leaf}", flush=True)
         return
     with ProcessPoolExecutor(max_workers=arguments.jobs) as pool:
-        futures = {pool.submit(backfill, leaf, QUANTILES, arguments.overwrite): leaf for leaf in leaves}
+        futures = {pool.submit(backfill, leaf, HUB_QUANTILES, arguments.overwrite): leaf for leaf in leaves}
         for future in as_completed(futures):
             leaf = futures[future]
             print(f"wrote {future.result()} -> {leaf}", flush=True)

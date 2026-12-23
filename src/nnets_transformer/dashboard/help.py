@@ -68,22 +68,27 @@ HELP_TEXT = {
     },
     "rq2_scree": {
         "method": "Sorted centrality values at the selected checkpoint (a scree curve), with the quantile "
-                  "cut, a fixed-k cut, and an automatic elbow marked.",
+                  "cut, a fixed-k cut, and the automatic elbow marked.",
         "how": "The elbow is the point of maximum distance from the straight line joining the first and "
-               "last sorted values — a parameter-free hub-size suggestion.",
-        "read": "Only the quantile cut defines the hub set actually used in the turnover, composition and "
-                "overlap analyses — it is labelled ACTIVE. The fixed-k and auto-elbow lines are drawn for "
-                "comparison only: if all three cutoffs agree, the hub set is robust to how it is defined.",
+               "last sorted values — a parameter-free hub-size suggestion. Choosing 'elbow (top-k)' as "
+               "the hub-set definition uses exactly this k at every checkpoint.",
+        "read": "The ACTIVE label marks whichever cut defines the hub set actually used in the turnover, "
+                "composition and overlap analyses (the chosen quantile, or the elbow when 'elbow (top-k)' "
+                "is selected). The remaining lines are comparisons: if the cutoffs agree, the hub set is "
+                "robust to how it is defined.",
     },
     "rq2_composition": {
         "method": "Per-checkpoint fraction of hub members of each component type (attn q/k/v/z, mlp, "
-                  "embed, logit), shown as a vertical stack of plots — one per task × model size.",
+                  "embed, logit), shown as a single stacked figure with one thin row per task × model size.",
         "how": "Hub members are mapped to their component type via the inventory and counted at each step. "
-               "The grid shares one training axis so steps line up; the order toggle chooses whether task "
-               "or model size varies slowly down the stack.",
+               "Every row shares one training axis spanning the full step range (labels are row titles on "
+               "the side, not between the plots); the order toggle chooses whether task or model size "
+               "varies slowly down the stack. Under a quantile definition a row can start late when the "
+               "upper tail is empty early in training — switch to 'elbow (top-k)', which is never empty "
+               "while components exist, to make every row span all of training.",
         "read": "A band that grows means that component type takes over the hubs during training; stable "
-                "bands mean a fixed division of roles. Reading down an aligned column of plots shows how "
-                "the composition shifts across sizes (or tasks) at the same training step.",
+                "bands mean a fixed division of roles. Reading down the aligned rows shows how the "
+                "composition shifts across sizes (or tasks) at the same training step.",
     },
     "rq2_overlap": {
         "method": "Jaccard overlap of hub sets for every task pair at each checkpoint (one model size), "

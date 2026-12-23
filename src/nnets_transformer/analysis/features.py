@@ -7,7 +7,7 @@ inline during `normalize` or backfilled onto existing exports (see scripts/build
 """
 import pandas as pd
 
-from .longitudinal import role_dynamics_grid, gini, topk_share, hub_composition
+from .longitudinal import role_dynamics_grid, gini, topk_share, hub_composition, ELBOW_QUANTILE
 from nnets_transformer.metrics.orientation import orientation
 
 GRAPH_LEVEL = ["num_edges", "density", "active_nodes", "num_nodes",
@@ -15,6 +15,9 @@ GRAPH_LEVEL = ["num_edges", "density", "active_nodes", "num_nodes",
 GRAPH_KEYS = ["trajectory_id", "threshold", "resolution", "graph_version"]
 MIN_LIVE_EDGES = 1
 QUANTILES = (.90, .95, .99)
+# Hub-set definitions materialised in the feature tables: the linear quantiles plus the elbow top-k
+# (ELBOW_QUANTILE sentinel), which is never empty while components exist and so spans all training.
+HUB_QUANTILES = (*QUANTILES, ELBOW_QUANTILE)
 
 
 def _behavioral_metric(behavior):
@@ -37,7 +40,7 @@ def trajectory_features(checkpoints, behavior):
     return rows[[c for c in columns if c in rows.columns]].reset_index(drop=True)
 
 
-def metric_features(components, quantiles=QUANTILES):
+def metric_features(components, quantiles=HUB_QUANTILES):
     """Per (trajectory_id, threshold, centrality metric, step): concentration + hub dynamics.
 
     Centrality distribution is summarised by mean/median/max/gini/top5_share; hub size, churn and
@@ -54,7 +57,7 @@ def metric_features(components, quantiles=QUANTILES):
     return roles.merge(agg, on=keys, how="left")
 
 
-def composition_features(components, inventory, quantiles=QUANTILES):
+def composition_features(components, inventory, quantiles=HUB_QUANTILES):
     """Per (trajectory_id, threshold, metric, quantile, step, type): hub component-type fractions."""
     role_input = components.copy()
     role_input["run_id"] = role_input.trajectory_id
@@ -63,7 +66,7 @@ def composition_features(components, inventory, quantiles=QUANTILES):
     return out.rename(columns={"run_id": "trajectory_id"})
 
 
-def feature_tables(tables, quantiles=QUANTILES):
+def feature_tables(tables, quantiles=HUB_QUANTILES):
     """Build the three RQ feature tables from a normalized `tables` dict."""
     return {"trajectory_features": trajectory_features(tables["checkpoints"], tables["behavior"]),
             "trajectory_metric_features": metric_features(tables["components"], quantiles),

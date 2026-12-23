@@ -83,12 +83,23 @@ def main():
     items = rq.grid_composition(repository, threshold, repl, metric, 0.95, "task")
     print(f"RQ2 grid composition: {len(items)} plots (order=task)")
     _fig(figures.rq2_composition_grid(items, "task"))
+    elbow_items = rq.grid_composition(repository, threshold, repl, metric, rq.ELBOW_QUANTILE, "model")
+    elbow_steps = max((len(it["df"].step.unique()) for it in elbow_items), default=0)
+    print(f"RQ2 grid composition (elbow top-k): {len(elbow_items)} plots · max steps/plot {elbow_steps}")
+    _fig(figures.rq2_composition_grid(elbow_items, "model"))
+    _fig(figures.rq2_scree(values, rq.ELBOW_QUANTILE, 10, elbow, steps[len(steps) // 2]))
     allpairs = rq.hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, 0.95,
                                   step=steps[len(steps) // 2])
     print(f"RQ2 overlap-all: {len(allpairs['pairs'])} pairs · {len(allpairs['steps'])} steps · "
           f"members tasks {list(allpairs['members'])}")
     _fig(figures.rq2_overlap_heatmap(allpairs))
     assert figures.rq2_members_table(allpairs, metric, 0.95) is not None
+    elbow_overlap = rq.hub_overlap_all(repository, export_id, trajectory_id, threshold, metric,
+                                       rq.ELBOW_QUANTILE, step=steps[len(steps) // 2])
+    print(f"RQ2 overlap-all (elbow roles): {len(elbow_overlap['pairs'])} pairs · "
+          f"members tasks {list(elbow_overlap['members'])}")
+    _fig(figures.rq2_overlap_heatmap(elbow_overlap))
+    assert figures.rq2_members_table(elbow_overlap, metric, rq.ELBOW_QUANTILE) is not None
 
     for method in ("pelt_rbf", "pelt_l2", "pelt_rbf_log", "binseg", "hmm"):
         detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, "behavioral score", method, 3)

@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from nnets_transformer.analysis import timeseries as ts
-from nnets_transformer.analysis.longitudinal import jaccard, elbow_index
+from nnets_transformer.analysis.longitudinal import jaccard, elbow_index, ELBOW_QUANTILE
 
 GRAPH_FEATURES = ["active_nodes", "num_edges", "density", "admissible_density"]
 # Centrality summaries lifted into the topology design matrix (one regressor/series each).
