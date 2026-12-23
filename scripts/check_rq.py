@@ -90,11 +90,22 @@ def main():
     _fig(figures.rq2_overlap_heatmap(allpairs))
     assert figures.rq2_members_table(allpairs, metric, 0.95) is not None
 
-    phases = rq.phases(repository, export_id, trajectory_id, threshold, metric, "behavioral score")
-    print(f"RQ3 breaks={phases['breaks']} signals={list(phases['strip_breaks'])} states={len(set(phases['states']))}")
-    _fig(figures.rq3_changepoints(phases["steps"], phases["values"], phases["breaks"], "behavioral score"))
-    _fig(figures.rq3_strips(phases["strip_breaks"], phases["steps"]))
-    _fig(figures.rq3_regimes(phases["steps"], phases["values"], phases["states"], "behavioral score"))
+    for method in ("pelt_rbf", "pelt_l2", "pelt_rbf_log", "binseg", "hmm"):
+        detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, "behavioral score", method, 3)
+        assert len(detail["labels"]) == len(detail["steps"]), (method, len(detail["labels"]), len(detail["steps"]))
+        _fig(figures.rq3_phase_plot(detail["steps"], detail["values"], detail["labels"], detail["label"], method))
+    print("RQ3 phase_detail: all 5 detectors OK")
+    grid = rq.grid_phases(repository, threshold, repl, "pelt_rbf", 3)
+    nrows = sum(len(grid["per_task"][t]["rows"]) for t in grid["tasks"])
+    print(f"RQ3 grid (pelt_rbf): {len(grid['tasks'])} tasks · {nrows} rows")
+    for task in grid["tasks"]:
+        _fig(figures.rq3_phase_grid_task(task, grid["per_task"][task]["rows"],
+                                         grid["per_task"][task]["steps"], grid["method_label"]))
+    hmm_grid = rq.grid_phases(repository, threshold, repl, "hmm", 3)
+    print(f"RQ3 grid (hmm): {sum(len(hmm_grid['per_task'][t]['rows']) for t in hmm_grid['tasks'])} rows")
+    _fig(figures.rq3_phase_grid_task(hmm_grid["tasks"][0],
+                                     hmm_grid["per_task"][hmm_grid["tasks"][0]]["rows"],
+                                     hmm_grid["per_task"][hmm_grid["tasks"][0]]["steps"], hmm_grid["method_label"]))
     print("ALL RQ PATHS OK")
 
 

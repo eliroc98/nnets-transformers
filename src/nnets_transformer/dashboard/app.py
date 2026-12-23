@@ -312,16 +312,17 @@ def create_app(repository, config, job=None):
                     html.Div(id="rq2-overlap-members")], className="tab-pad")]),
             dcc.Tab(label="RQ3 · Phases", value="rq3_phases", children=[
                 html.Div([
-                    html.Div([html.Label("Signal"),
+                    html.Div([html.Label("Signal (first plot)"),
                               dcc.Dropdown(id="rq3-signal", clearable=False, value="behavioral score",
-                                           options=_options(list(rq.PHASE_SIGNALS)), style={"width": "220px"}),
-                              html.Label("HMM states"),
-                              dcc.Slider(id="rq3-states", min=2, max=5, step=1, value=3,
-                                         marks={2: "2", 3: "3", 4: "4", 5: "5"})],
-                             className="tab-pad", style={"width": "55%"}),
-                    _help("rq3_changepoints"), dcc.Graph(id="rq3-changepoints"),
-                    dcc.Graph(id="rq3-strips"),
-                    _help("rq3_regimes"), dcc.Graph(id="rq3-regimes")], className="tab-pad")]),
+                                           options=_options(list(rq.PHASE_SIGNAL_NAMES)), style={"width": "260px"}),
+                              html.Label("Detection method"),
+                              dcc.RadioItems(id="rq3-method", inline=True, value="pelt_rbf", options=rq.PHASE_METHODS),
+                              html.Label("k / HMM states (Binseg & HMM)"),
+                              dcc.Slider(id="rq3-states", min=2, max=6, step=1, value=3,
+                                         marks={2: "2", 3: "3", 4: "4", 5: "5", 6: "6"})],
+                             className="tab-pad", style={"width": "60%"}),
+                    _help("rq3_changepoints"), dcc.Graph(id="rq3-phase"),
+                    _help("rq3_grid"), html.Div(id="rq3-grid")], className="tab-pad")]),
             dcc.Tab(label="Run status / logs", value="status", children=[
                 dcc.Interval(id="status-interval", interval=int(config.get("status_refresh_seconds", 15)*1000)),
                 html.Div(dash_table.DataTable(id="status-table", row_selectable="single", page_size=15, style_cell={"fontSize": "12px", "textAlign": "left"},
@@ -810,29 +811,32 @@ def create_app(repository, config, job=None):
                 figures.apply_dark(figure)
         return turnover, turnover_table, turnover_cc, scree, composition, overlap_fig, members
 
-    @app.callback(Output("rq3-changepoints", "figure"), Output("rq3-strips", "figure"), Output("rq3-regimes", "figure"),
-                  *selection, Input("rq3-signal", "value"), Input("rq3-states", "value"),
-                  Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
+                  *selection, Input("rq3-signal", "value"), Input("rq3-method", "value"),
+                  Input("rq3-states", "value"), Input("log-x", "value"), Input("theme", "data"),
+                  Input("tabs", "value"))
     @logged("rq3")
-    def rq3_view(export_id, trajectory_id, threshold, metric, index, signal, n_states, log_x, theme, active_tab):
+    def rq3_view(export_id, trajectory_id, threshold, metric, index, signal, method, k, log_x, theme, active_tab):
         if active_tab != "rq3_phases":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         if not repository.available(export_id, "trajectory_features"):
-            note = figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py")
-            return note, note, note
+            return figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py"), []
+        dark = theme == "dark"
         log = bool(log_x and "log" in log_x)
-        data = rq.phases(repository, export_id, trajectory_id, threshold, metric, signal, int(n_states))
-        if data is None:
-            note = figures.empty("RQ3 — phases")
-            return note, note, note
-        changepoints = figures.rq3_changepoints(data["steps"], data["values"], data["breaks"], signal, log)
-        strips = figures.rq3_strips(data["strip_breaks"], data["steps"], log)
-        regimes = figures.rq3_regimes(data["steps"], data["values"], data["states"], signal, log)
-        if theme == "dark":
-            for figure in (changepoints, strips, regimes):
-                figures.apply_dark(figure)
-        return changepoints, strips, regimes
+        method_label = rq.PHASE_METHOD_LABELS.get(method, method)
+        detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, signal, method, int(k))
+        if detail is None:
+            return figures.empty("RQ3 — phases"), []
+        phase = figures.rq3_phase_plot(detail["steps"], detail["values"], detail["labels"],
+                                       detail["label"], method_label, log, dark)
+        meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
+        replacement = meta.get("replacement_condition") or meta.get("replacement")
+        grid = rq.grid_phases(repository, threshold, replacement, method, int(k))
+        grid_children = [dcc.Graph(figure=figures.rq3_phase_grid_task(
+            task, grid["per_task"][task]["rows"], grid["per_task"][task]["steps"],
+            grid["method_label"], dark=dark)) for task in grid["tasks"]]
+        return phase, grid_children
 
     @app.callback(Output("status-table", "data"), Input("status-interval", "n_intervals"), Input("refresh", "n_clicks"))
     @logged("status")

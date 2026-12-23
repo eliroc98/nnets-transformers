@@ -830,6 +830,81 @@ def rq3_regimes(steps, values, states, label, log_x=True):
     return figure
 
 
+def _runs(labels):
+    """Maximal runs of equal label -> list of (start, end_inclusive, label); None labels are skipped."""
+    spans, start = [], 0
+    for index in range(1, len(labels) + 1):
+        if index == len(labels) or labels[index] != labels[start]:
+            if labels[start] is not None:
+                spans.append((start, index - 1, labels[start]))
+            start = index
+    return spans
+
+
+def rq3_phase_plot(steps, values, labels, label, method_label, log_x=True, dark=False):
+    """RQ3 first plot: one selected signal with its detected phases/regimes shaded behind the line.
+
+    Works for any detector: change-point segments shade as distinct consecutive colours, HMM regimes
+    reuse a colour whenever a state recurs (so a late phase can match an early one)."""
+    x, zero_at = axis_positions(steps, log_x)
+    ink = INK_DARK if dark else INK
+    palette = PALETTE_DARK if dark else PALETTE
+    figure = go.Figure(go.Scatter(x=x, y=values, mode="lines", line=dict(color=ink, width=1.8),
+                                  name=label, customdata=steps,
+                                  hovertemplate="step %{customdata}<br>%{y}<extra></extra>"))
+    for start, end, lab in _runs(labels):
+        figure.add_vrect(x0=x[start], x1=x[end], line_width=0,
+                         fillcolor=_rgba(palette[int(lab) % len(palette)], .16), layer="below")
+        if end + 1 < len(x):
+            figure.add_vline(x=x[end], line_dash="dot", line_color=MUTED)
+    figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    figure.update_yaxes(title_text=label)
+    _theme(figure, f"RQ3 — phases in {label} ({method_label})")
+    figure.update_layout(height=430)
+    return apply_dark(figure) if dark else figure
+
+
+def _discrete_scale(n, dark):
+    """Step colorscale mapping integer phase ids 0..n-1 to distinct, recycled palette colours."""
+    palette = PALETTE_DARK if dark else PALETTE
+    n = max(1, n)
+    scale = []
+    for index in range(n):
+        color = palette[index % len(palette)]
+        scale += [[index / n, color], [(index + 1) / n, color]]
+    return scale
+
+
+def rq3_phase_grid_task(task, rows, steps, method_label, dark=False):
+    """RQ3 aligned-phase map for one task: rows = model×signal, x = step, colour = phase/regime id.
+
+    Colour changes along a row mark phase boundaries (change-point methods) or regime switches (HMM);
+    rows are grouped by model size so boundaries can be compared across signals and sizes at a glance."""
+    title = f"RQ3 — phase map · {task} ({method_label})"
+    figure = go.Figure()
+    if not rows or not steps:
+        figure.add_annotation(text="No signals for this selection", showarrow=False,
+                              x=.5, y=.5, xref="paper", yref="paper")
+        _theme(figure, title)
+        return apply_dark(figure) if dark else figure
+    z = [[math.nan if v is None else v for v in row["labels"]] for row in rows]
+    y = [f"{_size_label(row['model'])} · {row['signal']}" for row in rows]
+    top = max([v for row in z for v in row if v == v] + [0])
+    figure.add_trace(go.Heatmap(z=z, x=[str(s) for s in steps], y=y, zmin=-.5, zmax=top + .5,
+        colorscale=_discrete_scale(int(top) + 1, dark), showscale=False,
+        hovertemplate="%{y}<br>step %{x}: phase %{z}<extra></extra>"))
+    figure.update_xaxes(type="category", title_text="training step (recorded checkpoints)")
+    figure.update_yaxes(autorange="reversed")
+    for index in range(1, len(rows)):
+        if rows[index]["model"] != rows[index - 1]["model"]:
+            figure.add_hline(y=index - .5, line_color=MUTED, line_width=1, opacity=.5)
+    _theme(figure, title)
+    figure.update_layout(height=max(360, 13 * len(rows) + 150), margin=dict(l=230, r=20, t=50, b=60))
+    return apply_dark(figure) if dark else figure
+
+
 def edge_difference(first, second):
     """Edges at checkpoint A versus B, keyed by directed endpoint identity."""
     a = first.set_index(["source", "target"]).strength

@@ -97,13 +97,28 @@ HELP_TEXT = {
                 "tasks — these are the cross-task hubs the heatmap is summarising.",
     },
     "rq3_changepoints": {
-        "method": "Change-point detection (ruptures, PELT) on the selected prewhitened trajectory, which "
-                  "splits training into phases.",
-        "how": "PELT finds the fewest split points that minimize within-segment variability; pre-logging "
-               "keeps exponential growth from being chopped into false linear phases.",
-        "read": "Shaded regions are the detected phases and vertical lines are the boundaries. Compare the "
-                "strips across signals: boundaries that line up vertically are phases shared by "
-                "performance, topology and hubs.",
+        "method": "Phase detection on the selected signal for the current setting. Pick the signal and the "
+                  "detector: PELT (rbf) splits on distributional shifts, PELT (l2) on mean shifts, "
+                  "PELT (rbf, log) pre-logs the signal for multiplicative growth, Binseg cuts an exact "
+                  "number of breakpoints k, and HMM labels each step with one of k recurring regimes.",
+        "how": "PELT finds the fewest split points that minimize within-segment variability; Binseg takes "
+               "exactly k; the HMM instead fits recurring states on the first-differenced signal, so a "
+               "late phase can be the same 'kind' as an early one.",
+        "read": "Shaded regions are the detected phases and dotted lines are the boundaries. For HMM a "
+                "colour reused later means that regime recurred. Switch the detector (k/states slider "
+                "feeds Binseg and HMM) to see how robust the phases are to the method.",
+    },
+    "rq3_grid": {
+        "method": "The same phase detector applied to every signal (behavioral score + all graph-level and "
+                  "centrality coefficients) across every model size and task — one phase map per task, "
+                  "rows grouped by model size then signal, columns the training step.",
+        "how": "Each cell's colour is the phase id (change-point segment) or regime (HMM) at that step, so "
+               "a colour change along a row is a phase boundary. Rows share the training axis, so "
+               "boundaries can be compared across signals and sizes. HMM re-fits every signal in every "
+               "setting, so that method is noticeably slower than the change-point detectors.",
+        "read": "Vertically aligned colour changes within a model block are phases shared by performance, "
+                "topology and hubs. Reading down the stack shows whether larger models reorganize at the "
+                "same training step as smaller ones. Switch detectors to cross-check the boundaries.",
     },
     "rq3_regimes": {
         "method": "A Gaussian hidden Markov model (hmmlearn) over the prewhitened series, labeling each "

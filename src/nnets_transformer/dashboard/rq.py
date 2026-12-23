@@ -18,6 +18,20 @@ GRAPH_FEATURES = ["active_nodes", "num_edges", "density", "admissible_density"]
 # Centrality summaries lifted into the topology design matrix (one regressor/series each).
 CENTRALITY_STATS = ("mean", "median")
 PHASE_SIGNALS = ("behavioral score", "edges", "density", "hub turnover")
+# Centrality metrics produced by the influence-v2 pipeline (fixed set); used to enumerate signals.
+CENTRALITY_METRICS = ("betweenness", "closeness_in", "closeness_out", "in_strength", "out_strength", "pagerank")
+# Every signal the phase analysis can segment: behavioral + the same coefficients used elsewhere.
+PHASE_SIGNAL_NAMES = ["behavioral score", *GRAPH_FEATURES,
+                      *[f"{metric} ({stat})" for metric in CENTRALITY_METRICS for stat in CENTRALITY_STATS]]
+# Change-point / regime detectors the user can switch between in the RQ3 tab.
+PHASE_METHODS = [
+    {"label": "PELT (rbf)", "value": "pelt_rbf"},
+    {"label": "PELT (l2)", "value": "pelt_l2"},
+    {"label": "PELT (rbf, log)", "value": "pelt_rbf_log"},
+    {"label": "Binseg (k)", "value": "binseg"},
+    {"label": "HMM (k states)", "value": "hmm"},
+]
+PHASE_METHOD_LABELS = {method["value"]: method["label"] for method in PHASE_METHODS}
 # Canonical task order for the cross-model/task grids (fallback: alphabetical).
 TASK_ORDER = ("induction", "ioi", "greater_than", "sva", "gendered_pronoun")
 
@@ -434,3 +448,94 @@ def phases(repository, export_id, trajectory_id, threshold, metric, signal, n_st
     states = ts.hmm_regimes(chosen, n_states=n_states)["states"]
     return {"steps": steps, "values": chosen, "breaks": strip_breaks.get(signal, ts.change_points(chosen)),
             "strip_breaks": strip_breaks, "states": states, "label": signal}
+
+
+def _signal_order(name):
+    """behavioral first, then the predictor ordering used across the other tabs."""
+    return (-1, 0, "", 0) if name == "behavioral score" else predictor_key(name)
+
+
+def phase_labels(values, method="pelt_rbf", k=3):
+    """Per-step phase/regime label for one signal under one detector (length == len(values)).
+
+    Change-point methods label consecutive segments 0,1,2,…; HMM labels each step with a recurring
+    state that can repeat. A degenerate (near-constant) signal falls back to a single phase. The
+    unified label form lets the same strip/heatmap render boundaries and recurring regimes alike."""
+    values = np.asarray(values, dtype=float)
+    n = len(values)
+    if n < 4:
+        return [0] * n
+    try:
+        if method == "hmm":
+            states = [int(s) for s in ts.hmm_regimes(values, n_states=k)["states"]]
+            return ([states[0]] + states)[:n] if len(states) == n - 1 else states[:n]
+        if method == "binseg":
+            breaks = ts.change_points(values, n_bkps=k)
+        elif method == "pelt_l2":
+            breaks = ts.change_points(values, model="l2")
+        elif method == "pelt_rbf_log":
+            breaks = ts.change_points(values, model="rbf", log_transform=True)
+        else:
+            breaks = ts.change_points(values, model="rbf")
+    except Exception:
+        return [0] * n
+    boundaries = {b for b in breaks if 0 < b < n}
+    labels, segment = [], 0
+    for index in range(n):
+        labels.append(segment)
+        if (index + 1) in boundaries:
+            segment += 1
+    return labels
+
+
+def all_signals(repository, export_id, trajectory_id, threshold):
+    """(steps, {name: values}) for every RQ3 signal: behavioral score + the topology coefficients."""
+    data = _setting_columns(repository, export_id, trajectory_id, threshold)
+    if data is None:
+        return None, {}
+    signals = {"behavioral score": data["y"]}
+    signals.update(data["columns"])
+    return data["steps"], signals
+
+
+def phase_detail(repository, export_id, trajectory_id, threshold, signal, method="pelt_rbf", k=3):
+    """RQ3 first plot: the chosen signal for the selected setting with its per-step phase labels."""
+    steps, signals = all_signals(repository, export_id, trajectory_id, threshold)
+    if not signals:
+        return None
+    if signal not in signals:
+        signal = next(iter(signals))
+    chosen = np.nan_to_num(np.asarray(signals[signal], dtype=float))
+    return {"steps": steps, "values": chosen, "labels": phase_labels(chosen, method, k), "label": signal}
+
+
+def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3):
+    """RQ3 aligned-phase grid: per-step phase labels for every signal × model size, grouped by task.
+
+    One heatmap per task (rows = model×signal, columns = training step). HMM is just another method
+    here, so the chosen detector's result is shown across the whole grid. Change-point detectors are
+    fast; HMM re-fits every signal in every setting, so this is the slow method by design."""
+    frame = latest_full_exports(repository)
+    per_task = {}
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        steps, signals = all_signals(repository, row.export_id, tid, threshold)
+        if not signals:
+            continue
+        task = per_task.setdefault(row.task, {"steps": set(), "rows": []})
+        task["steps"].update(steps)
+        for name, values in signals.items():
+            labels = phase_labels(np.nan_to_num(np.asarray(values, dtype=float)), method, k)
+            task["rows"].append({"model": row.model, "signal": name, "by_step": dict(zip(steps, labels))})
+    out = {}
+    for task, data in per_task.items():
+        common = sorted(data["steps"])
+        rows = sorted(data["rows"], key=lambda r: (model_size_key(r["model"]), _signal_order(r["signal"])))
+        for row in rows:
+            row["labels"] = [row["by_step"].get(step) for step in common]
+            del row["by_step"]
+        out[task] = {"steps": common, "rows": rows}
+    return {"tasks": sorted(out, key=task_key), "per_task": out,
+            "method": method, "method_label": PHASE_METHOD_LABELS.get(method, method), "k": k}
