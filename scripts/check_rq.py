@@ -44,8 +44,19 @@ def main():
     print(f"RQ1 adj_r2={system['result']['adj_r2']:.3f} regressors={len(system['cc'])} live={system['live']:.2f}")
     _fig(figures.rq1_system(system["result"], system["steps"]))
     _fig(figures.rq1_crosscorr(system["cc"], system["band"]))
+
+    repl = replacement.get("replacement_condition") or replacement.get("replacement")
+    grid = rq.grid_system(repository, threshold, repl, "difference", 5)
+    reg = grid["regression"]
+    print(f"RQ1 grid regression: {reg['n_settings']} settings · {len(reg['tasks'])} tasks · "
+          f"{len(reg['models'])} sizes · {len(reg['predictors'])} predictors · live {reg['live']:.2f}")
+    assert figures.rq1_regression_table(reg) is not None
+    for task in grid["crosscorr"]["tasks"]:
+        _fig(figures.rq1_crosscorr_task(task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"]))
+    print("RQ1 crosscorr tasks:", grid["crosscorr"]["tasks"])
+
     pairs = rq.cross_setting(repository, export_id, trajectory_id, threshold, "task")
-    print("RQ1 cross-task cols:", pairs and pairs["cols"])
+    print("RQ1 cross-task cols:", pairs and pairs["cols"], "· rows:", pairs and len(pairs["rows"]))
     if pairs:
         _fig(figures.rq1_pairs(pairs["matrix"], pairs["rows"], pairs["cols"], pairs["band"], "x"))
 

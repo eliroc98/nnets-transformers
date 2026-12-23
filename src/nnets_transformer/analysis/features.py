@@ -40,12 +40,13 @@ def trajectory_features(checkpoints, behavior):
 def metric_features(components, quantiles=QUANTILES):
     """Per (trajectory_id, threshold, centrality metric, step): concentration + hub dynamics.
 
-    Centrality distribution is summarised by mean/max/gini/top5_share; hub size, churn and
+    Centrality distribution is summarised by mean/median/max/gini/top5_share; hub size, churn and
     final_jaccard come from the upper-tail role dynamics at each quantile.
     """
     keys = ["trajectory_id", "threshold", "resolution", "graph_version", "metric", "step"]
     agg = components.groupby(keys, dropna=False).value.agg(
-        mean="mean", max="max", gini=gini, top5_share=lambda v: topk_share(v, 5)).reset_index()
+        mean="mean", median="median", max="max", gini=gini,
+        top5_share=lambda v: topk_share(v, 5)).reset_index()
     role_input = components.copy()
     role_input["run_id"] = role_input.trajectory_id
     roles = role_dynamics_grid(role_input, quantiles).rename(columns={"run_id": "trajectory_id"})

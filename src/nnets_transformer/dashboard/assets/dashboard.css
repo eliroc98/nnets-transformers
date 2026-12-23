@@ -178,6 +178,14 @@ button.primary:hover, #cmp-add:hover, #refresh:hover { filter: brightness(1.08);
 }
 .help-note strong { color: var(--ink); }
 
+/* RQ1 regression table: horizontally scrollable, with the task column pinned left */
+.rq-table-wrap { margin: 8px 0 16px; }
+.rq-table-wrap table th, .rq-table-wrap table td { background-clip: padding-box; }
+.rq-table-wrap table thead th:first-child,
+.rq-table-wrap table tbody td:first-child {
+  position: sticky; left: 0; z-index: 2; background: var(--surface);
+}
+
 /* overview: the plot fills the width; checkpoint details are an on-demand overlay */
 .overview-wrap { position: relative; }
 .overview-wrap .plot { width: 100%; min-width: 0; }

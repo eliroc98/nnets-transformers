@@ -277,8 +277,8 @@ def create_app(repository, config, job=None):
                                            {"label": "AR(1) residual", "value": "ar1"},
                                            {"label": "raw levels", "value": "none"}])],
                              className="tab-pad", style={"width": "55%"}),
-                    _help("rq1_regression"), dcc.Graph(id="rq1-system"),
-                    _help("rq1_crosscorr"), dcc.Graph(id="rq1-crosscorr"),
+                    _help("rq1_regression"), html.Div(id="rq1-table", className="rq-table-wrap"),
+                    _help("rq1_crosscorr"), html.Div(id="rq1-crosscorr"),
                     _help("rq1_pairs"),
                     dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
                         options=[{"label": "across tasks (same size)", "value": "task"},
@@ -705,8 +705,8 @@ def create_app(repository, config, job=None):
         return elements, text, details
 
     # -- research-question tabs ----------------------------------------------
-    @app.callback(Output("rq1-liveness", "children"), Output("rq1-system", "figure"),
-                  Output("rq1-crosscorr", "figure"), Output("rq1-pairs", "figure"),
+    @app.callback(Output("rq1-liveness", "children"), Output("rq1-table", "children"),
+                  Output("rq1-crosscorr", "children"), Output("rq1-pairs", "figure"),
                   *selection, Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
                   Input("rq1-pairs-axis", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq1")
@@ -718,26 +718,31 @@ def create_app(repository, config, job=None):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
             return note, no_update, no_update, no_update
-        data = rq.topology_system(repository, export_id, trajectory_id, threshold, prewhiten, int(max_lag))
-        if data is None:
-            return "", no_update, no_update, no_update
-        live = data["live"]
-        banner = "" if live > .5 else html.Span(
-            f"⚠ Near-empty influence network on {(1-live)*100:.0f}% of checkpoints for this "
-            f"ablation/threshold — topology metrics are degenerate here; try zero/noising or "
-            f"mean/noising, or another threshold.", className="warn")
-        system = figures.rq1_system(data["result"], data["steps"])
-        crosscorr = figures.rq1_crosscorr(data["cc"], data["band"])
+        dark = theme == "dark"
+        current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
+        replacement = current.get("replacement_condition") or current.get("replacement")
+        grid = rq.grid_system(repository, threshold, replacement, prewhiten, int(max_lag))
+        regression = grid["regression"]
+        table = figures.rq1_regression_table(regression, dark=dark)
+        crosscorr = [dcc.Graph(figure=figures.rq1_crosscorr_task(
+            task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"], dark=dark))
+            for task in grid["crosscorr"]["tasks"]]
+        live = regression["live"]
+        banner = html.Span(
+            f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
+            f"live settings.", className="note") if live > .5 else html.Span(
+            f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
+            f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
+            f"or another threshold.", className="warn")
         pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten)
         label = "across tasks (same model size)" if pairs_axis == "task" else "across sizes (same task)"
         pairs = (figures.rq1_pairs(pairs_data["matrix"], pairs_data["rows"], pairs_data["cols"],
-                                   pairs_data["band"], f"RQ1 — same metric, {label}")
+                                   pairs_data["band"], f"RQ1 — all metrics, {label}")
                  if pairs_data and pairs_data["cols"] else figures.empty(
                      f"RQ1 — {label}", "No sibling exports with a matching ablation were found"))
-        if theme == "dark":
-            for figure in (system, crosscorr, pairs):
-                figures.apply_dark(figure)
-        return banner, system, crosscorr, pairs
+        if dark:
+            figures.apply_dark(pairs)
+        return banner, table, crosscorr, pairs
 
     @app.callback(Output("rq2-turnover", "figure"), Output("rq2-scree", "figure"),
                   Output("rq2-composition", "figure"), Output("rq2-overlap", "figure"),

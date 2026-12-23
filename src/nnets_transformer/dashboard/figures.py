@@ -9,6 +9,7 @@ import math
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from dash import html
 from plotly.subplots import make_subplots
 
 from nnets_transformer.analysis.longitudinal import checkpoint_similarity
@@ -435,6 +436,115 @@ def rq1_pairs(matrix, row_labels, col_labels, band, title):
     _theme(figure, title)
     figure.update_layout(height=max(300, 34 * len(row_labels) + 160), margin=dict(l=160, r=20, t=50, b=120))
     return figure
+
+
+def _size_label(model):
+    """Compact model label for grid headers/rows (pythia-160m -> 160m)."""
+    return str(model).split("/")[-1].replace("pythia-", "")
+
+
+def _heat_rgba(value, vmax, dark, kind="div"):
+    """(background, text) colour for a heatmap table cell. 'div' centres at 0, 'seq' runs 0..vmax."""
+    ink = INK_DARK if dark else INK
+    if value is None or (isinstance(value, float) and math.isnan(value)) or not vmax:
+        return "transparent", ink
+    palette = PALETTE_DARK if dark else PALETTE
+    if kind == "seq":
+        alpha, color = max(0.0, min(.85, value / vmax)), palette[2]
+    else:
+        alpha, color = min(.85, abs(value) / vmax), (palette[0] if value >= 0 else palette[3])
+    text = "#ffffff" if (not dark and alpha > .55) else ink
+    return _rgba(color, alpha), text
+
+
+def rq1_regression_table(regression, dark=False):
+    """RQ1 regression as a heatmap-coloured, horizontally scrollable table.
+
+    Rows are tasks; columns are grouped by coefficient type (each topology predictor, then adjusted
+    R²), with one sub-column per model size so coefficients of the same type sit together. A star and
+    bold mark |t| > 2. Returns Dash html so cells can be individually colour-mapped."""
+    cells, models = regression["cells"], regression["models"]
+    tasks, predictors = regression["tasks"], regression["predictors"]
+    if not cells or not models:
+        return html.Div("No settings with feature tables for this threshold / ablation.", className="note")
+    border = GRID_DARK if dark else GRID
+    muted = MUTED_DARK if dark else MUTED
+    coef_values = [cell["coef"].get(p) for cell in cells.values() for p in predictors]
+    vmax = max([abs(v) for v in coef_values if v is not None and not math.isnan(v)] + [.3])
+    groups = [(p, "div", p) for p in predictors] + [("adjusted R²", "seq", None)]
+
+    base_td = {"padding": "3px 7px", "fontSize": "11px", "textAlign": "center",
+               "whiteSpace": "nowrap", "border": f"1px solid {border}"}
+    head_group = {**base_td, "fontFamily": SANS, "fontWeight": "600", "color": muted,
+                  "borderBottom": f"2px solid {border}"}
+    head_sub = {**base_td, "fontFamily": SANS, "color": muted}
+    corner = {**base_td, "textAlign": "left", "fontWeight": "600", "color": muted}
+
+    head1 = [html.Th("Task", rowSpan=2, style=corner)]
+    head1 += [html.Th(label, colSpan=len(models), style=head_group) for label, _, _ in groups]
+    head2 = [html.Th(_size_label(m), style=head_sub) for _ in groups for m in models]
+
+    body = []
+    for task in tasks:
+        row = [html.Td(task, style={**base_td, "textAlign": "left", "fontWeight": "600"})]
+        for _, kind, predictor in groups:
+            for model in models:
+                cell = cells.get((task, model))
+                if cell is None:
+                    row.append(html.Td("", style={**base_td, "color": muted}))
+                    continue
+                if kind == "seq":
+                    value = cell["adj_r2"]
+                    background, text_color = _heat_rgba(value, 1.0, dark, "seq")
+                    row.append(html.Td(f"{value:.2f}", style={**base_td, "backgroundColor": background, "color": text_color}))
+                    continue
+                value, tstat = cell["coef"].get(predictor), cell["t"].get(predictor)
+                if value is None or math.isnan(value):
+                    row.append(html.Td("", style={**base_td, "color": muted}))
+                    continue
+                background, text_color = _heat_rgba(value, vmax, dark, "div")
+                significant = tstat is not None and abs(tstat) > 2
+                style = {**base_td, "backgroundColor": background, "color": text_color}
+                if significant:
+                    style["fontWeight"] = "700"
+                row.append(html.Td(f"{value:.2f}{STAR if significant else ''}", style=style))
+        body.append(html.Tr(row))
+
+    table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
+                       style={"borderCollapse": "collapse", "fontFamily": SANS})
+    caption = html.Div(f"{regression['n_settings']} settings · standardized coefficients "
+                       f"(first-differenced unless noted) · {STAR} = |t| > 2", className="note")
+    return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
+
+
+def _stars_by_row(z, bands):
+    """Per-row significance stars: each row's own ±1.96/√n_eff band (bands differ by setting)."""
+    return [[STAR if (v is not None and not math.isnan(v) and band == band and abs(v) > band) else ""
+             for v in row] for row, band in zip(z, bands)]
+
+
+def rq1_crosscorr_task(task, entries, lags, dark=False):
+    """Lead-lag cross-correlation heatmap for one task: rows are model×metric (grouped by model),
+    columns are lags. Positive lag = topology metric leads performance; a star beats the noise band."""
+    title = f"RQ1 — lead-lag cross-correlation · {task}"
+    figure = go.Figure()
+    if not entries or not lags:
+        _theme(figure, title)
+        return apply_dark(figure) if dark else figure
+    y = [f"{_size_label(entry['model'])} · {entry['metric']}" for entry in entries]
+    z = [entry["values"] for entry in entries]
+    figure.add_trace(go.Heatmap(z=z, x=[str(l) for l in lags], y=y, zmin=-1, zmax=1,
+        colorscale="RdBu", reversescale=True, colorbar=dict(title="corr"),
+        text=_stars_by_row(z, [entry["band"] for entry in entries]), texttemplate="%{text}",
+        hovertemplate="%{y}<br>lag %{x}: %{z:.2f}<extra></extra>"))
+    figure.update_xaxes(type="category", title_text="lag (checkpoints; &gt;0 = metric leads performance)")
+    figure.update_yaxes(autorange="reversed")
+    for index in range(1, len(entries)):
+        if entries[index]["model"] != entries[index - 1]["model"]:
+            figure.add_hline(y=index - .5, line_color=MUTED, line_width=1, opacity=.4)
+    _theme(figure, title)
+    figure.update_layout(height=max(320, 20 * len(entries) + 150), margin=dict(l=200, r=20, t=50, b=50))
+    return apply_dark(figure) if dark else figure
 
 
 def rq2_turnover(rows, log_x=True):

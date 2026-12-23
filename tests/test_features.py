@@ -41,7 +41,7 @@ class TrajectoryFeatures(unittest.TestCase):
 class MetricFeatures(unittest.TestCase):
     def test_concentration_rises_and_hub_columns_present(self):
         out = metric_features(_tables()["components"], quantiles=(.5, .9))
-        for column in ("mean", "max", "gini", "top5_share", "size", "churn", "final_jaccard"):
+        for column in ("mean", "median", "max", "gini", "top5_share", "size", "churn", "final_jaccard"):
             self.assertIn(column, out.columns)
         step1 = out[(out.step == 1) & (out["quantile"] == .5)].gini.iloc[0]
         step0 = out[(out.step == 0) & (out["quantile"] == .5)].gini.iloc[0]

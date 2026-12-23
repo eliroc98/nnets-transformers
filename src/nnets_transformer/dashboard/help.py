@@ -7,33 +7,49 @@ render HELP_TEXT[key] behind an ⓘ toggle (the pattern the Overview tab already
 
 HELP_TEXT = {
     "rq1_regression": {
-        "method": "One multivariate time-series model: y = behavioral score, X = the topology metrics "
-                  "from the Overview tab. Both are prewhitened (first difference) and X is z-scored, then "
-                  "fit by ordinary least squares.",
+        "method": "One multivariate time-series model per (task, model size): y = behavioral score, "
+                  "X = the topology metrics from the Overview tab (graph-level features plus each "
+                  "centrality metric's mean and median). X is z-scored and both sides are prewhitened, "
+                  "then fit by ordinary least squares. The table collects every setting at the selected "
+                  "threshold and ablation — one row per task, columns grouped by coefficient type and "
+                  "then model size, with adjusted R² at the right.",
         "how": "Prewhitening removes the shared training trend so a coefficient reflects genuine "
-               "co-movement rather than both quantities rising over time. Standardizing X makes the "
-               "coefficients directly comparable in size.",
-        "read": "Each bar is a standardized coefficient; a star marks |t| > 2 (roughly significant). "
-                "Adjusted R² is the joint share of behavioral change the topology explains. Topology "
-                "metrics are collinear (edges/density/active-nodes move together), so trust the joint R² "
-                "and the sign more than any single bar.",
+               "co-movement rather than both quantities rising over time. The 'first difference' option "
+               "subtracts each step from the next; 'AR(1) residual' instead removes each series' own "
+               "one-step-lag component (the residual of regressing xₜ on xₜ₋₁), stripping autocorrelation "
+               "as well as a linear trend; 'raw levels' applies no prewhitening, correlating the original "
+               "non-stationary series (shows overall association but is confounded by the training trend, "
+               "so coefficients are usually inflated). Standardizing X makes coefficients comparable.",
+        "read": "Each cell is a standardized coefficient, colour-mapped as a heatmap (blue negative, red "
+                "positive); bold and a star mark |t| > 2 (roughly significant). Adjusted R² is the joint "
+                "share of behavioral change the topology explains. Topology metrics are collinear "
+                "(edges/density/active-nodes, and a metric's mean and median, move together), so trust the "
+                "joint R² and the sign more than any single cell. Scroll horizontally for more sizes.",
     },
     "rq1_crosscorr": {
-        "method": "Prewhitened cross-correlation of each topology metric against the behavioral score "
-                  "across lags of ±L checkpoints.",
+        "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "
+                  "centrality metric's mean and median) against the behavioral score across lags of ±L "
+                  "checkpoints. One heatmap per task shows every model size, with rows grouped by model "
+                  "and then metric.",
         "how": "After removing the trend, we correlate the two series at each lag. A peak away from lag 0 "
-               "means one series systematically leads the other.",
-        "read": "A star marks |correlation| beyond the ±1.96/√n_eff noise band (n_eff is reduced for "
-                "autocorrelated series). A positive lag means the topology metric leads the behavioral "
-                "score; a negative lag means it follows.",
+               "means one series systematically leads the other. 'First difference', 'AR(1) residual' and "
+               "'raw levels' control the prewhitening exactly as in the regression above.",
+        "read": "A star marks |correlation| beyond that setting's ±1.96/√n_eff noise band (n_eff is "
+                "reduced for autocorrelated series, and differs by model so the band is per row). A "
+                "positive lag means the topology metric leads the behavioral score; a negative lag means "
+                "it follows.",
     },
     "rq1_pairs": {
-        "method": "Prewhitened cross-correlation of the same topology metric between two settings "
-                  "(two tasks at one model size, or two sizes on one task).",
+        "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "
+                  "centrality metric's mean and median) between the selected setting and its siblings — "
+                  "the other tasks at this model size, or the other sizes on this task. Siblings are "
+                  "deduplicated to the most recent export per model, so a regenerated model is not listed "
+                  "twice.",
         "how": "If a metric evolves the same way in both settings, their prewhitened trajectories "
                "correlate; if the network organizes differently, they do not.",
         "read": "Warm cells with a star are settings whose structural evolution matches; near-zero cells "
-                "indicate different organizational strategies.",
+                "indicate different organizational strategies. Rows span every metric, so centrality "
+                "metrics can agree across settings even when raw graph size does not.",
     },
     "rq2_turnover": {
         "method": "Hub turnover (churn = 1 − Jaccard between consecutive upper-tail sets) plotted against "

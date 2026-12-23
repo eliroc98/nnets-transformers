@@ -4,6 +4,10 @@ Kept out of app.py so the orchestration is testable and the callbacks stay thin.
 through the bounded Repository.select; the heavy per-step aggregation was done offline by
 scripts/build_features.py, so these functions only touch compact trajectories.
 """
+import os
+import re
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -11,7 +15,39 @@ from nnets_transformer.analysis import timeseries as ts
 from nnets_transformer.analysis.longitudinal import jaccard, elbow_index
 
 GRAPH_FEATURES = ["active_nodes", "num_edges", "density", "admissible_density"]
+# Centrality summaries lifted into the topology design matrix (one regressor/series each).
+CENTRALITY_STATS = ("mean", "median")
 PHASE_SIGNALS = ("behavioral score", "edges", "density", "hub turnover")
+# Canonical task order for the cross-model/task grids (fallback: alphabetical).
+TASK_ORDER = ("induction", "ioi", "greater_than", "sva", "gendered_pronoun")
+
+
+def model_size_key(model):
+    """Order Pythia-style ids by parameter count (14m < 1.4b < 12b), not lexically."""
+    short = str(model).split("/")[-1].lower()
+    match = re.search(r"([\d.]+)\s*([mb])", short)
+    if not match:
+        return (1, 0.0, short)
+    return (0, float(match.group(1)) * (1000 if match.group(2) == "b" else 1), short)
+
+
+def task_key(task):
+    task = str(task)
+    return (TASK_ORDER.index(task) if task in TASK_ORDER else len(TASK_ORDER), task)
+
+
+def predictor_key(name):
+    """Group topology predictors so each coefficient type is adjacent: graph features first (in
+    their canonical order), then centrality metrics with mean and median of a metric side by side."""
+    if name in GRAPH_FEATURES:
+        return (0, GRAPH_FEATURES.index(name), "", 0)
+    base, _, rest = name.partition(" (")
+    stat = rest.rstrip(")")
+    return (1, 0, base, {"mean": 0, "median": 1}.get(stat, 2))
+
+
+def order_predictors(names):
+    return sorted(dict.fromkeys(names), key=predictor_key)
 
 
 def _features(repository, export_id, trajectory_id, threshold):
@@ -30,16 +66,113 @@ def _match_trajectory(repository, export_id, replacement, graph_version, resolut
     return match.trajectory_id.iloc[0] if not match.empty else None
 
 
-def topology_columns(tf, mf):
-    """Graph-level features + per-centrality-metric mean, each reindexed onto the behavioral steps."""
+def topology_columns(tf, mf, stats=CENTRALITY_STATS):
+    """Graph-level features + per-centrality-metric mean and median, each reindexed onto the
+    behavioral steps. `median` is only present once the feature tables have been rebuilt; it is
+    skipped gracefully on older exports that predate the column."""
     steps = tf.step.tolist()
     base = tf.set_index("step")
     columns = {name: base[name].reindex(steps).to_numpy(float) for name in GRAPH_FEATURES if name in base}
     if not mf.empty:
-        means = mf.pivot_table(index="step", columns="metric", values="mean", aggfunc="first")
-        for metric in means.columns:
-            columns[f"{metric} (mean)"] = means[metric].reindex(steps).to_numpy(float)
+        for stat in stats:
+            if stat not in mf.columns:
+                continue
+            pivot = mf.pivot_table(index="step", columns="metric", values=stat, aggfunc="first")
+            for metric in pivot.columns:
+                columns[f"{metric} ({stat})"] = pivot[metric].reindex(steps).to_numpy(float)
     return steps, columns
+
+
+def latest_full_exports(repository, collection="full"):
+    """One export per (model, task), keeping the most recently written one.
+
+    The grid tabs would otherwise list a model twice when an export was regenerated (two export
+    ids resolve to the same model/task). Manifests carry no timestamp, so recency is the manifest
+    file's mtime. Falls back to every export if the `full` collection is empty.
+    """
+    frame = repository.exports_frame()
+    subset = frame[frame.collection == collection].copy()
+    if subset.empty:
+        subset = frame.copy()
+
+    def mtime(export_id):
+        try:
+            return os.path.getmtime(Path(repository.entry(export_id)["path"]) / "manifest.json")
+        except OSError:
+            return 0.0
+
+    subset["_mtime"] = subset.export_id.map(mtime)
+    subset = subset.sort_values("_mtime").drop_duplicates(["model", "task"], keep="last")
+    return subset.drop(columns="_mtime").reset_index(drop=True)
+
+
+def _representative_trajectory(repository, export_id, replacement):
+    """The trajectory in `export_id` for the globally-selected ablation (any match, else the first)."""
+    traj = repository.trajectories(export_id)
+    if traj.empty:
+        return None
+    key = "replacement_condition" if "replacement_condition" in traj else "replacement"
+    match = traj[traj[key] == replacement]
+    return (match if not match.empty else traj).trajectory_id.iloc[0]
+
+
+def _setting_columns(repository, export_id, trajectory_id, threshold):
+    """(steps, oriented score, topology columns) for one setting, or None when unavailable."""
+    tf = _features(repository, export_id, trajectory_id, threshold)
+    if tf.empty:
+        return None
+    mf = repository.select(export_id, "trajectory_metric_features", trajectory_id,
+                           threshold=threshold, quantile=.95)
+    steps, columns = topology_columns(tf, mf)
+    if not columns:
+        return None
+    y = tf.set_index("step").oriented_clean_score.reindex(steps).to_numpy(float)
+    live = float(tf.is_live.mean()) if "is_live" in tf else 1.0
+    return {"steps": steps, "y": y, "columns": columns, "live": live}
+
+
+def grid_system(repository, threshold, replacement, method="difference", max_lag=5):
+    """RQ1 across the whole grid at one threshold/ablation.
+
+    Runs the single topology→performance regression and the per-metric lead-lag cross-correlation
+    for every (model, task) setting, so the dashboard can show one joint regression table (tasks ×
+    sizes) and one lead-lag heatmap per task (sizes × metrics). Reads only the compact feature
+    tables through the bounded Repository.select.
+    """
+    frame = latest_full_exports(repository)
+    cells, names, lives = {}, [], []
+    per_task, lags = {}, None
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        data = _setting_columns(repository, row.export_id, tid, threshold)
+        if data is None:
+            continue
+        lives.append(data["live"])
+        result = ts.standardized_ols(data["y"], data["columns"], method)
+        cells[(row.task, row.model)] = {
+            "coef": dict(zip(result["names"], (float(c) for c in result["coef"]))),
+            "t": dict(zip(result["names"], (float(t) for t in result["t"]))),
+            "adj_r2": result["adj_r2"], "n": result["n"]}
+        names.extend(result["names"])
+        entries = per_task.setdefault(row.task, [])
+        for name, series in data["columns"].items():
+            cc = ts.cross_correlation(series, data["y"], max_lag, method)
+            lags = cc["lags"]
+            entries.append({"model": row.model, "metric": name,
+                            "values": cc["values"], "band": cc["band"]})
+    predictors = order_predictors(names)
+    models = sorted({model for _, model in cells}, key=model_size_key)
+    tasks = sorted(per_task, key=task_key)
+    for task in tasks:
+        per_task[task] = sorted(per_task[task],
+                                key=lambda e: (model_size_key(e["model"]), predictor_key(e["metric"])))
+    regression = {"cells": cells, "models": models, "tasks": sorted({t for t, _ in cells}, key=task_key),
+                  "predictors": predictors, "n_settings": len(cells),
+                  "live": float(np.mean(lives)) if lives else 1.0}
+    crosscorr = {"tasks": tasks, "lags": lags or [], "per_task": per_task}
+    return {"regression": regression, "crosscorr": crosscorr}
 
 
 def topology_system(repository, export_id, trajectory_id, threshold, method="difference", max_lag=5):
@@ -56,47 +189,62 @@ def topology_system(repository, export_id, trajectory_id, threshold, method="dif
             "live": float(tf.is_live.mean()) if "is_live" in tf else 1.0}
 
 
-def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", method="difference"):
-    """RQ1: cross-correlate the same graph feature between this setting and its siblings.
+def _step_series(data):
+    """{metric: {step: value}} for intersect-by-step cross-correlation across settings."""
+    return {name: dict(zip(data["steps"], series)) for name, series in data["columns"].items()}
 
-    axis='task' holds the model fixed and varies task; axis='model' holds the task fixed.
+
+def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", method="difference"):
+    """RQ1: cross-correlate every topology metric between this setting and its siblings.
+
+    axis='task' holds the model fixed and varies task; axis='model' holds the task fixed. Siblings
+    are deduplicated to the most recent export per model/task (so a regenerated model is not listed
+    twice), and the rows span all graph-level and centrality metrics, not just the graph features.
     """
     _, model, task = repository.identify(export_id)
-    frame = repository.exports_frame()
+    frame = latest_full_exports(repository)
     current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
     replacement = current.get("replacement_condition") or current.get("replacement")
-    graph_version, resolution = current.get("graph_version"), current.get("resolution")
-    tf0 = _features(repository, export_id, trajectory_id, threshold)
-    if tf0.empty:
+    base = _setting_columns(repository, export_id, trajectory_id, threshold)
+    if base is None:
         return None
-    others = frame[(frame.model == model) & (frame.task != task)] if axis == "task" \
-        else frame[(frame.task == task) & (frame.model != model)]
-    column = "task" if axis == "task" else "model"
-    base0, cols, columns = tf0.set_index("step"), [], {}
-    for _, other in others.iterrows():
-        tid = _match_trajectory(repository, other.export_id, replacement, graph_version, resolution)
+    base_series = _step_series(base)
+    if axis == "task":
+        others = frame[(frame.model == model) & (frame.task != task)].sort_values("task", key=lambda s: s.map(task_key))
+        column = "task"
+    else:
+        others = frame[(frame.task == task) & (frame.model != model)].sort_values("model", key=lambda s: s.map(model_size_key))
+        column = "model"
+    cols, columns, names = [], {}, list(base_series)
+    for other in others.itertuples():
+        tid = _representative_trajectory(repository, other.export_id, replacement)
         if tid is None:
             continue
-        tfo = _features(repository, other.export_id, tid, threshold)
-        if not tfo.empty:
-            cols.append(str(other[column]))
-            columns[str(other[column])] = tfo.set_index("step")
-    features = [f for f in GRAPH_FEATURES if f in base0]
-    matrix, band = [], 0.2
-    for feature in features:
+        data = _setting_columns(repository, other.export_id, tid, threshold)
+        if data is None:
+            continue
+        label = str(getattr(other, column))
+        cols.append(label)
+        columns[label] = _step_series(data)
+        names.extend(columns[label])
+    rows, matrix, band = order_predictors(names), [], 0.2
+    for feature in rows:
         row = []
         for label in cols:
             other = columns[label]
-            if feature not in other:
+            if feature not in base_series or feature not in other:
                 row.append(float("nan"))
                 continue
-            steps = sorted(set(base0.index) & set(other.index))
-            out = ts.cross_correlation(base0[feature].reindex(steps).to_numpy(float),
-                                       other[feature].reindex(steps).to_numpy(float), 0, method)
+            steps = sorted(set(base_series[feature]) & set(other[feature]))
+            if len(steps) < 4:
+                row.append(float("nan"))
+                continue
+            out = ts.cross_correlation(np.array([base_series[feature][s] for s in steps], float),
+                                       np.array([other[feature][s] for s in steps], float), 0, method)
             band = out["band"]
             row.append(out["lag0"])
         matrix.append(row)
-    return {"matrix": matrix, "rows": features, "cols": cols, "band": band}
+    return {"matrix": matrix, "rows": rows, "cols": cols, "band": band}
 
 
 def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference"):
