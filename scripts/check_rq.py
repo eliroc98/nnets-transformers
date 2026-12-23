@@ -73,6 +73,23 @@ def main():
     print("RQ2 overlap pairs:", list(overlap))
     _fig(figures.rq2_overlap(overlap))
 
+    tgrid = rq.grid_turnover(repository, threshold, repl, 0.95, "difference", 5)
+    print(f"RQ2 grid turnover: {len(tgrid['cells'])} cells · {len(tgrid['tasks'])} tasks · "
+          f"{len(tgrid['models'])} sizes · metrics {tgrid['metrics']}")
+    assert figures.rq2_turnover_table(tgrid) is not None
+    for task in tgrid["crosscorr"]["tasks"]:
+        _fig(figures.rq1_crosscorr_task(task, tgrid["crosscorr"]["per_task"][task],
+                                        tgrid["crosscorr"]["lags"], title=f"RQ2 turnover · {task}"))
+    items = rq.grid_composition(repository, threshold, repl, metric, 0.95, "task")
+    print(f"RQ2 grid composition: {len(items)} plots (order=task)")
+    _fig(figures.rq2_composition_grid(items, "task"))
+    allpairs = rq.hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, 0.95,
+                                  step=steps[len(steps) // 2])
+    print(f"RQ2 overlap-all: {len(allpairs['pairs'])} pairs · {len(allpairs['steps'])} steps · "
+          f"members tasks {list(allpairs['members'])}")
+    _fig(figures.rq2_overlap_heatmap(allpairs))
+    assert figures.rq2_members_table(allpairs, metric, 0.95) is not None
+
     phases = rq.phases(repository, export_id, trajectory_id, threshold, metric, "behavioral score")
     print(f"RQ3 breaks={phases['breaks']} signals={list(phases['strip_breaks'])} states={len(set(phases['states']))}")
     _fig(figures.rq3_changepoints(phases["steps"], phases["values"], phases["breaks"], "behavioral score"))

@@ -286,16 +286,30 @@ def create_app(repository, config, job=None):
                     dcc.Graph(id="rq1-pairs")], className="tab-pad")]),
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
-                    html.Div([html.Label("Upper-tail quantile"),
-                              dcc.Slider(id="rq2-quantile", min=.9, max=.99, step=.04, value=.95,
-                                         marks={.9: ".90", .95: ".95", .99: ".99"}),
-                              html.Label("Fixed k (for the scree comparison)"),
-                              dcc.Input(id="rq2-fixedk", type="number", min=1, step=1, value=10)],
-                             className="tab-pad", style={"width": "55%"}),
+                    html.Div([html.Label("Upper-tail quantile — defines the hub set"),
+                              dcc.RadioItems(id="rq2-quantile", inline=True, value=.95,
+                                  options=[{"label": "q.90", "value": .90}, {"label": "q.95", "value": .95},
+                                           {"label": "q.99", "value": .99}]),
+                              html.Label("Fixed k (scree comparison only)"),
+                              dcc.Input(id="rq2-fixedk", type="number", min=1, step=1, value=10),
+                              html.Label("Max lag (checkpoints)"),
+                              dcc.Slider(id="rq2-maxlag", min=1, max=10, step=1, value=5,
+                                         marks={1: "1", 5: "5", 10: "10"}),
+                              html.Label("Composition grid order"),
+                              dcc.RadioItems(id="rq2-composition-order", inline=True, value="task",
+                                  options=[{"label": "group by task", "value": "task"},
+                                           {"label": "group by model size", "value": "model"}])],
+                             className="tab-pad", style={"width": "60%"}),
+                    html.P("The upper-tail quantile defines the hub set used in every RQ2 analysis "
+                           "(turnover, composition, overlap). Fixed k and auto-elbow appear only on the "
+                           "scree to show how sensitive hub size is to the definition.", className="note"),
                     _help("rq2_turnover"), dcc.Graph(id="rq2-turnover"),
+                    html.Div(id="rq2-turnover-table", className="rq-table-wrap"),
+                    html.Div(id="rq2-turnover-crosscorr"),
                     _help("rq2_scree"), dcc.Graph(id="rq2-scree"),
                     _help("rq2_composition"), dcc.Graph(id="rq2-composition"),
-                    _help("rq2_overlap"), dcc.Graph(id="rq2-overlap")], className="tab-pad")]),
+                    _help("rq2_overlap"), dcc.Graph(id="rq2-overlap"),
+                    html.Div(id="rq2-overlap-members")], className="tab-pad")]),
             dcc.Tab(label="RQ3 · Phases", value="rq3_phases", children=[
                 html.Div([
                     html.Div([html.Label("Signal"),
@@ -744,35 +758,57 @@ def create_app(repository, config, job=None):
             figures.apply_dark(pairs)
         return banner, table, crosscorr, pairs
 
-    @app.callback(Output("rq2-turnover", "figure"), Output("rq2-scree", "figure"),
+    @app.callback(Output("rq2-turnover", "figure"), Output("rq2-turnover-table", "children"),
+                  Output("rq2-turnover-crosscorr", "children"), Output("rq2-scree", "figure"),
                   Output("rq2-composition", "figure"), Output("rq2-overlap", "figure"),
+                  Output("rq2-overlap-members", "children"),
                   *selection, Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
+                  Input("rq2-maxlag", "value"), Input("rq2-composition-order", "value"),
                   Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq2")
-    def rq2_view(export_id, trajectory_id, threshold, metric, index, quantile, fixed_k, log_x, theme, active_tab):
+    def rq2_view(export_id, trajectory_id, threshold, metric, index, quantile, fixed_k, max_lag,
+                 comp_order, log_x, theme, active_tab):
         if active_tab != "rq2_hubs":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         if not repository.available(export_id, "trajectory_metric_features"):
             note = figures.empty("RQ2 — hubs", "Feature tables not built; run scripts/build_features.py")
-            return note, note, note, note
+            empty_note = html.Span("Feature tables not built.", className="warn")
+            return note, empty_note, [], note, note, note, empty_note
+        dark = theme == "dark"
+        quantile = float(quantile)
         state = current(export_id, trajectory_id, threshold, metric, index, log_x=log_x, quantile=quantile)
-        rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, float(quantile))
+        meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
+        replacement = meta.get("replacement_condition") or meta.get("replacement")
+
+        # Per-setting series (intuition) + the grid cross-correlation (the actual result, like RQ1).
+        rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile)
         turnover = figures.rq2_turnover(rows, state.log_x) if not rows.empty else figures.empty("RQ2 — hub turnover")
         if cc is not None:
-            turnover.add_annotation(text=f"churn ↔ score — lag-0 {cc['lag0']:.2f}, peak lag {cc['peak_lag']} "
-                                    f"({cc['peak_value']:.2f}; band ±{cc['band']:.2f})", showarrow=False,
-                                    x=0, y=1.1, xref="paper", yref="paper", font_size=11)
+            turnover.add_annotation(text=f"selected setting — churn ↔ score lag-0 {cc['lag0']:.2f}, peak lag "
+                                    f"{cc['peak_lag']} ({cc['peak_value']:.2f}; band ±{cc['band']:.2f})",
+                                    showarrow=False, x=0, y=1.1, xref="paper", yref="paper", font_size=11)
+        grid = rq.grid_turnover(repository, threshold, replacement, quantile, "difference", int(max_lag))
+        turnover_table = figures.rq2_turnover_table(grid, dark=dark)
+        turnover_cc = [dcc.Graph(figure=figures.rq1_crosscorr_task(
+            task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"], dark=dark,
+            title=f"RQ2 — hub turnover ↔ score lead-lag · {task}")) for task in grid["crosscorr"]["tasks"]]
+
         values, elbow = rq.scree(repository, export_id, trajectory_id, threshold, metric, state.step)
-        scree = (figures.rq2_scree(values, float(quantile), int(fixed_k) if fixed_k else None, elbow, state.step)
+        scree = (figures.rq2_scree(values, quantile, int(fixed_k) if fixed_k else None, elbow, state.step)
                  if values else figures.empty("RQ2 — scree", "No components at this checkpoint"))
-        comp = rq.composition(repository, export_id, trajectory_id, threshold, metric, float(quantile))
-        composition = figures.rq2_composition(comp, state.log_x) if not comp.empty else figures.empty("RQ2 — composition")
-        overlap = figures.rq2_overlap(rq.hub_overlap(repository, export_id, trajectory_id, threshold, metric), state.log_x)
-        if theme == "dark":
-            for figure in (turnover, scree, composition, overlap):
+
+        items = rq.grid_composition(repository, threshold, replacement, metric, quantile, comp_order)
+        composition = figures.rq2_composition_grid(items, comp_order, dark=dark, log_x=state.log_x)
+
+        overlap = rq.hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, quantile, step=state.step)
+        overlap_fig = figures.rq2_overlap_heatmap(overlap, dark=dark)
+        members = figures.rq2_members_table(overlap, metric, quantile, dark=dark)
+
+        if dark:
+            for figure in (turnover, scree):
                 figures.apply_dark(figure)
-        return turnover, scree, composition, overlap
+        return turnover, turnover_table, turnover_cc, scree, composition, overlap_fig, members
 
     @app.callback(Output("rq3-changepoints", "figure"), Output("rq3-strips", "figure"), Output("rq3-regimes", "figure"),
                   *selection, Input("rq3-signal", "value"), Input("rq3-states", "value"),

@@ -278,8 +278,8 @@ def composition(repository, export_id, trajectory_id, threshold, metric, quantil
                              threshold=threshold, metric=metric, quantile=quantile)
 
 
-def _members_by_step(repository, export_id, trajectory_id, threshold, metric):
-    roles = repository.select(export_id, "roles", trajectory_id, threshold=threshold, metric=metric)
+def _members_by_step(repository, export_id, trajectory_id, threshold, metric, quantile=.95):
+    roles = repository.select(export_id, "roles", trajectory_id, threshold=threshold, metric=metric, quantile=quantile)
     return {int(r.step): set(r.members) for r in roles.itertuples()} if not roles.empty else {}
 
 
@@ -302,6 +302,108 @@ def hub_overlap(repository, export_id, trajectory_id, threshold, metric):
         if rows:
             series[f"{task} ∩ {other.task}"] = pd.DataFrame(rows)
     return series
+
+
+def grid_turnover(repository, threshold, replacement, quantile=.95, method="difference", max_lag=5):
+    """RQ2 across the grid: churn ↔ behavioral-score cross-correlation for every (task, size, metric).
+
+    Mirrors the RQ1 lead-lag analysis so the actual result (the correlation and its lead-lag profile)
+    is explicit: a lag-0 summary per setting plus the full lag curve per model×metric, grouped by task.
+    """
+    frame = latest_full_exports(repository)
+    cells, metrics_seen, per_task, lags = {}, [], {}, None
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        tf = _features(repository, row.export_id, tid, threshold)
+        if tf.empty:
+            continue
+        score = tf.set_index("step").oriented_clean_score
+        mf = repository.select(row.export_id, "trajectory_metric_features", tid,
+                               threshold=threshold, quantile=quantile)
+        if mf.empty:
+            continue
+        entries = per_task.setdefault(row.task, [])
+        for metric, group in mf.groupby("metric"):
+            group = group.sort_values("step")
+            steps = [s for s in group.step.tolist() if s in score.index]
+            if len(steps) < 5:
+                continue
+            churn = np.nan_to_num(group.set_index("step").churn.reindex(steps).to_numpy(float))
+            cc = ts.cross_correlation(churn, score.reindex(steps).to_numpy(float), max_lag, method)
+            lags = cc["lags"]
+            cells[(row.task, row.model, metric)] = {"lag0": cc["lag0"], "band": cc["band"],
+                                                    "peak_lag": cc["peak_lag"], "peak_value": cc["peak_value"]}
+            entries.append({"model": row.model, "metric": metric, "values": cc["values"], "band": cc["band"]})
+            if metric not in metrics_seen:
+                metrics_seen.append(metric)
+    tasks = sorted(per_task, key=task_key)
+    for task in tasks:
+        per_task[task] = sorted(per_task[task], key=lambda e: (model_size_key(e["model"]), e["metric"]))
+    return {"cells": cells, "metrics": sorted(metrics_seen),
+            "models": sorted({m for _, m, _ in cells}, key=model_size_key),
+            "tasks": sorted({t for t, _, _ in cells}, key=task_key),
+            "crosscorr": {"tasks": tasks, "lags": lags or [], "per_task": per_task}}
+
+
+def grid_composition(repository, threshold, replacement, metric, quantile=.95, order="task"):
+    """RQ2: hub component-type composition for every (task, size), ordered for a stacked grid.
+
+    `order='task'` groups plots by task (then size); `order='model'` groups by size (then task) —
+    the user picks which varies slowly down the vertical stack so the training axis stays aligned.
+    """
+    frame = latest_full_exports(repository)
+    items = []
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        df = repository.select(row.export_id, "hub_composition", tid,
+                               threshold=threshold, metric=metric, quantile=quantile)
+        if not df.empty:
+            items.append({"task": row.task, "model": row.model, "df": df})
+    key = ((lambda it: (task_key(it["task"]), model_size_key(it["model"]))) if order == "task"
+           else (lambda it: (model_size_key(it["model"]), task_key(it["task"]))))
+    items.sort(key=key)
+    return items
+
+
+def hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, quantile=.95, step=None):
+    """RQ2: hub-set Jaccard for EVERY task pair at this model size, over training.
+
+    Returns a pairs×step matrix (for the heatmap), plus — when `step` is given — each task's hub
+    member set at that checkpoint and how many tasks share each node (to show which the hubs are).
+    """
+    _, model, _ = repository.identify(export_id)
+    frame = latest_full_exports(repository)
+    meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
+    replacement = meta.get("replacement_condition") or meta.get("replacement")
+    members = {}
+    for row in frame[frame.model == model].itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        by_step = _members_by_step(repository, row.export_id, tid, threshold, metric, quantile)
+        if by_step:
+            members[row.task] = by_step
+    tasks = sorted(members, key=task_key)
+    steps = sorted(set().union(*[set(m) for m in members.values()])) if members else []
+    pairs, matrix = [], []
+    for i, a in enumerate(tasks):
+        for b in tasks[i + 1:]:
+            pairs.append(f"{a} ∩ {b}")
+            matrix.append([jaccard(members[a].get(s, set()), members[b].get(s, set()))
+                           if (s in members[a] and s in members[b]) else None for s in steps])
+    matrix = [[float("nan") if v is None else v for v in row] for row in matrix]
+    members_at, shared = {}, {}
+    if step is not None and members:
+        for task in tasks:
+            members_at[task] = sorted(members[task].get(int(step), set()))
+            for node in members_at[task]:
+                shared[node] = shared.get(node, 0) + 1
+    return {"model": model, "tasks": tasks, "pairs": pairs, "steps": steps, "matrix": matrix,
+            "members": members_at, "shared": shared, "step": step}
 
 
 def phase_signals(repository, export_id, trajectory_id, threshold, metric):

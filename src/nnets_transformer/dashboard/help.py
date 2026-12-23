@@ -52,33 +52,49 @@ HELP_TEXT = {
                 "metrics can agree across settings even when raw graph size does not.",
     },
     "rq2_turnover": {
-        "method": "Hub turnover (churn = 1 − Jaccard between consecutive upper-tail sets) plotted against "
-                  "the behavioral score, with their prewhitened cross-correlation.",
-        "how": "Churn measures how much the hub set is reshuffled between checkpoints; we test whether "
-               "that reshuffling co-moves with performance change.",
-        "read": "High churn = the hubs are being replaced; a significant lag-0 or lead-lag correlation "
-                "links hub reorganization to performance change.",
+        "method": "Hub turnover (churn = 1 − Jaccard between consecutive upper-tail sets) vs the "
+                  "behavioral score. The line plot shows the two series for the selected setting; the "
+                  "table and per-task heatmaps below are the actual result — the prewhitened "
+                  "cross-correlation of churn against score for every task, model size and centrality "
+                  "metric (first-differenced).",
+        "how": "Churn measures how much the hub set is reshuffled between checkpoints; we correlate that "
+               "reshuffling with performance change at each lag. The quantile selector sets the hub set; "
+               "the table collapses the relationship to the lag-0 correlation, the heatmaps show the "
+               "whole lead-lag profile.",
+        "read": "In the table, each cell is the lag-0 churn↔score correlation (heatmap-coloured; a star "
+                "beats the ±1.96/√n_eff band). In the heatmaps, a positive lag means hub reorganization "
+                "leads performance change; a negative lag means it follows. High churn = the hubs are "
+                "being replaced.",
     },
     "rq2_scree": {
         "method": "Sorted centrality values at the selected checkpoint (a scree curve), with the quantile "
-                  "cut, a fixed-k cut, and an automatic elbow all marked.",
+                  "cut, a fixed-k cut, and an automatic elbow marked.",
         "how": "The elbow is the point of maximum distance from the straight line joining the first and "
                "last sorted values — a parameter-free hub-size suggestion.",
-        "read": "Compare the three cutoffs: if the quantile, fixed-k and elbow agree, the hub set is "
-                "robust to how it is defined. The auto-elbow k is annotated on the curve.",
+        "read": "Only the quantile cut defines the hub set actually used in the turnover, composition and "
+                "overlap analyses — it is labelled ACTIVE. The fixed-k and auto-elbow lines are drawn for "
+                "comparison only: if all three cutoffs agree, the hub set is robust to how it is defined.",
     },
     "rq2_composition": {
         "method": "Per-checkpoint fraction of hub members of each component type (attn q/k/v/z, mlp, "
-                  "embed, logit).",
-        "how": "Hub members are mapped to their component type via the inventory and counted at each step.",
+                  "embed, logit), shown as a vertical stack of plots — one per task × model size.",
+        "how": "Hub members are mapped to their component type via the inventory and counted at each step. "
+               "The grid shares one training axis so steps line up; the order toggle chooses whether task "
+               "or model size varies slowly down the stack.",
         "read": "A band that grows means that component type takes over the hubs during training; stable "
-                "bands mean a fixed division of roles.",
+                "bands mean a fixed division of roles. Reading down an aligned column of plots shows how "
+                "the composition shifts across sizes (or tasks) at the same training step.",
     },
     "rq2_overlap": {
-        "method": "Jaccard overlap of hub sets between task pairs at each checkpoint (same model size).",
-        "how": "For each step we intersect the two tasks' hub sets; identical hubs give 1, disjoint give 0.",
-        "read": "High lines are hubs shared across tasks (general-purpose components); low lines indicate "
-                "task-specific hubs.",
+        "method": "Jaccard overlap of hub sets for every task pair at each checkpoint (one model size), "
+                  "as a pairs×step heatmap. The table beneath lists each task's hub nodes at the selected "
+                  "checkpoint.",
+        "how": "For each step we intersect each pair of tasks' hub sets; identical hubs give 1, disjoint "
+               "give 0. A per-checkpoint square matrix would need one grid per step, so pairs are laid "
+               "out as rows and training steps as columns instead.",
+        "read": "Warm cells are task pairs that share hubs at that step (general-purpose components); cool "
+                "cells indicate task-specific hubs. In the node table, a star marks nodes shared by ≥2 "
+                "tasks — these are the cross-task hubs the heatmap is summarising.",
     },
     "rq3_changepoints": {
         "method": "Change-point detection (ruptures, PELT) on the selected prewhitened trajectory, which "

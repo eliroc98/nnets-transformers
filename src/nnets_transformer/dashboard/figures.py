@@ -523,10 +523,11 @@ def _stars_by_row(z, bands):
              for v in row] for row, band in zip(z, bands)]
 
 
-def rq1_crosscorr_task(task, entries, lags, dark=False):
+def rq1_crosscorr_task(task, entries, lags, dark=False, title=None):
     """Lead-lag cross-correlation heatmap for one task: rows are model×metric (grouped by model),
-    columns are lags. Positive lag = topology metric leads performance; a star beats the noise band."""
-    title = f"RQ1 — lead-lag cross-correlation · {task}"
+    columns are lags. Positive lag = metric leads performance; a star beats the noise band. Reused
+    by RQ2 (hub turnover ↔ score) via the `title` override."""
+    title = title or f"RQ1 — lead-lag cross-correlation · {task}"
     figure = go.Figure()
     if not entries or not lags:
         _theme(figure, title)
@@ -575,14 +576,15 @@ def rq2_scree(values, quantile, fixed_k, elbow_k, step):
     figure = go.Figure(go.Scatter(x=list(range(1, len(y) + 1)), y=y, mode="lines+markers",
                                   line=dict(color=PALETTE[0]), marker=dict(size=4), name="centrality"))
     quantile_k = int(round((1 - quantile) * len(y)))
-    for label, k, color in (("quantile cut", quantile_k, PALETTE[1]), ("fixed k", fixed_k, PALETTE[2]),
-                            (f"auto-elbow (k={elbow_k})", (elbow_k + 1) if elbow_k is not None else None, PALETTE[3])):
+    for label, k, color in ((f"quantile cut q{quantile:g} → ACTIVE hub set", quantile_k, PALETTE[1]),
+                            ("fixed k (comparison only)", fixed_k, PALETTE[2]),
+                            (f"auto-elbow k={elbow_k} (comparison only)", (elbow_k + 1) if elbow_k is not None else None, PALETTE[3])):
         if k:
             figure.add_vline(x=k, line_dash="dash", line_color=color, annotation_text=label,
                              annotation_position="top", annotation_font_size=10)
     figure.update_xaxes(title_text="component rank (1 = highest centrality)")
     figure.update_yaxes(title_text="centrality value")
-    _theme(figure, f"RQ2 — centrality scree at step {step} (hub-size definitions)")
+    _theme(figure, f"RQ2 — centrality scree at step {step} (the quantile cut defines the hub set)")
     figure.update_layout(height=380)
     return figure
 
@@ -626,6 +628,132 @@ def rq2_overlap(series_by_pair, log_x=True):
     _theme(figure, "RQ2 — hub overlap across tasks (same model size)")
     figure.update_layout(height=400, legend=dict(orientation="h", y=-.2))
     return figure
+
+
+def rq2_turnover_table(grid, dark=False):
+    """RQ2: the headline churn↔score result as a heatmap-coloured, scrollable table — one row per
+    task, columns grouped by centrality metric then model size, cell = lag-0 cross-correlation."""
+    cells, metrics = grid["cells"], grid["metrics"]
+    models, tasks = grid["models"], grid["tasks"]
+    if not cells or not models or not metrics:
+        return html.Div("No settings with hub data for this threshold / ablation / quantile.", className="note")
+    border = GRID_DARK if dark else GRID
+    muted = MUTED_DARK if dark else MUTED
+    vmax = max([abs(c["lag0"]) for c in cells.values()] + [.3])
+    base_td = {"padding": "3px 7px", "fontSize": "11px", "textAlign": "center",
+               "whiteSpace": "nowrap", "border": f"1px solid {border}"}
+    head_group = {**base_td, "fontFamily": SANS, "fontWeight": "600", "color": muted, "borderBottom": f"2px solid {border}"}
+    head_sub = {**base_td, "fontFamily": SANS, "color": muted}
+    corner = {**base_td, "textAlign": "left", "fontWeight": "600", "color": muted}
+    head1 = [html.Th("Task", rowSpan=2, style=corner)]
+    head1 += [html.Th(metric, colSpan=len(models), style=head_group) for metric in metrics]
+    head2 = [html.Th(_size_label(m), style=head_sub) for _ in metrics for m in models]
+    body = []
+    for task in tasks:
+        row = [html.Td(task, style={**base_td, "textAlign": "left", "fontWeight": "600"})]
+        for metric in metrics:
+            for model in models:
+                cell = cells.get((task, model, metric))
+                if cell is None:
+                    row.append(html.Td("", style={**base_td, "color": muted}))
+                    continue
+                value, band = cell["lag0"], cell["band"]
+                background, text_color = _heat_rgba(value, vmax, dark, "div")
+                significant = band == band and abs(value) > band
+                style = {**base_td, "backgroundColor": background, "color": text_color}
+                if significant:
+                    style["fontWeight"] = "700"
+                row.append(html.Td(f"{value:.2f}{STAR if significant else ''}", style=style))
+        body.append(html.Tr(row))
+    table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
+                       style={"borderCollapse": "collapse", "fontFamily": SANS})
+    caption = html.Div(f"lag-0 churn ↔ behavioral-score correlation · {STAR} = beyond the ±1.96/√n_eff "
+                       f"band · see the per-task heatmaps below for the full lead-lag profile", className="note")
+    return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
+
+
+def rq2_composition_grid(items, order="task", dark=False, log_x=True):
+    """RQ2: a vertical stack of hub component-type composition plots, one per (task, size), with the
+    training axis shared so steps line up. `order` fixes which label varies slowly down the stack."""
+    title = f"RQ2 — hub composition grid (ordered by {'task' if order == 'task' else 'model size'})"
+    if not items:
+        figure = _theme(go.Figure(), title)
+        return apply_dark(figure) if dark else figure
+    palette = PALETTE_DARK if dark else PALETTE
+    types = sorted({t for item in items for t in item["df"]["type"].unique()})
+    colors = {kind: palette[i % len(palette)] for i, kind in enumerate(types)}
+    titles = [f"{item['task']} · {_size_label(item['model'])}" for item in items]
+    figure = make_subplots(rows=len(items), cols=1, shared_xaxes=True,
+                           vertical_spacing=min(.02, 1.2 / max(1, len(items))), subplot_titles=titles)
+    shown = set()
+    for index, item in enumerate(items, 1):
+        pivot = item["df"].pivot_table(index="step", columns="type", values="fraction",
+                                       aggfunc="first").fillna(0).sort_index()
+        x, zero_at = axis_positions(pivot.index, log_x)
+        for kind in types:
+            if kind not in pivot:
+                continue
+            figure.add_trace(go.Scatter(x=x, y=pivot[kind], mode="lines", name=str(kind),
+                                        stackgroup=f"s{index}", legendgroup=str(kind),
+                                        showlegend=kind not in shown,
+                                        line=dict(width=.5, color=colors[kind]),
+                                        hovertemplate=f"{kind}: %{{y:.2f}}<extra></extra>"), row=index, col=1)
+            shown.add(kind)
+        figure.update_yaxes(range=[0, 1], row=index, col=1)
+        figure.update_xaxes(type="log" if log_x else "linear", row=index, col=1)
+    figure.update_xaxes(title_text="training step" + (" (log scale)" if log_x else ""), row=len(items), col=1)
+    _theme(figure, title)
+    figure.update_layout(height=max(360, 150 * len(items)), legend=dict(orientation="h", y=-.02))
+    return apply_dark(figure) if dark else figure
+
+
+def rq2_overlap_heatmap(overlap, dark=False):
+    """RQ2: all task-pair hub-set Jaccard over training as a pairs×step heatmap (one model size)."""
+    title = f"RQ2 — hub overlap across all task pairs · {overlap.get('model', '')}"
+    pairs, steps, matrix = overlap["pairs"], overlap["steps"], overlap["matrix"]
+    if not pairs or not steps:
+        figure = _theme(go.Figure(), title)
+        figure.add_annotation(text="No sibling-task hub sets for this model size", showarrow=False,
+                              x=.5, y=.5, xref="paper", yref="paper")
+        return apply_dark(figure) if dark else figure
+    z = [[math.nan if v is None else v for v in row] for row in matrix]
+    figure = go.Figure(go.Heatmap(z=z, x=[str(s) for s in steps], y=pairs, zmin=0, zmax=1,
+        colorscale="Blues", colorbar=dict(title="Jaccard"),
+        hovertemplate="%{y}<br>step %{x}: %{z:.2f}<extra></extra>"))
+    figure.update_xaxes(type="category", title_text="training step (recorded checkpoints)")
+    figure.update_yaxes(autorange="reversed")
+    _theme(figure, title)
+    figure.update_layout(height=max(280, 30 * len(pairs) + 160), margin=dict(l=170, r=20, t=50, b=60))
+    return apply_dark(figure) if dark else figure
+
+
+def rq2_members_table(overlap, metric, quantile, dark=False):
+    """RQ2: each task's hub nodes at the selected checkpoint, with nodes shared by ≥2 tasks starred."""
+    members, shared, step = overlap["members"], overlap["shared"], overlap["step"]
+    if not members:
+        return html.Div("Select a checkpoint to list the hub nodes per task.", className="note")
+    border = GRID_DARK if dark else GRID
+    muted = MUTED_DARK if dark else MUTED
+    accent = PALETTE_DARK[1] if dark else PALETTE[1]
+    base_td = {"padding": "4px 8px", "fontSize": "11.5px", "border": f"1px solid {border}",
+               "verticalAlign": "top", "textAlign": "left"}
+    rows = []
+    for task in overlap["tasks"]:
+        nodes = members.get(task, [])
+        chips = []
+        for node in nodes:
+            is_shared = shared.get(node, 0) >= 2
+            chips.append(html.Span((node + (STAR if is_shared else "")) + "  ",
+                                   style={"color": accent if is_shared else (INK_DARK if dark else INK),
+                                          "fontWeight": "600" if is_shared else "400"}))
+        rows.append(html.Tr([html.Td(task, style={**base_td, "fontWeight": "600", "whiteSpace": "nowrap"}),
+                             html.Td(chips or "—", style=base_td)]))
+    header = html.Tr([html.Th("Task", style={**base_td, "color": muted}),
+                      html.Th(f"Hub nodes at step {step} ({STAR} = shared by ≥2 tasks)", style={**base_td, "color": muted})])
+    table = html.Table([html.Thead(header), html.Tbody(rows)],
+                       style={"borderCollapse": "collapse", "fontFamily": SANS, "width": "100%"})
+    caption = html.Div(f"Upper-tail hub sets · metric {metric} · quantile q{quantile:g}", className="note")
+    return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
 
 
 def _segments(breaks):
