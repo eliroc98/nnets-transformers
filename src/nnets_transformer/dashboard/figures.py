@@ -518,10 +518,13 @@ def rq1_regression_table(regression, dark=False):
 
     table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
                        style={"borderCollapse": "collapse", "fontFamily": SANS})
+    survived = [c["rank"] for c in cells.values() if c.get("rank")]
+    rank_note = (f" · typically {int(np.median(survived))}/{len(predictors)} predictors survive "
+                 f"collinearity pruning" if survived else "")
     caption = html.Div(f"{regression['n_settings']} settings · standardized coefficients "
                        f"(first-differenced unless noted) · {STAR} = |t| > 2 · blank = constant or "
-                       f"aliased (collinear) in that setting · “—” adj R² = constant behavioral score",
-                       className="note")
+                       f"aliased (collinear) in that setting · “—” adj R² = constant behavioral score"
+                       f"{rank_note}", className="note")
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
 
 
