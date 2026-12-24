@@ -487,33 +487,39 @@ def rq1_regression_table(regression, dark=False):
     head1 += [html.Th(label, colSpan=len(models), style=head_group) for label, _, _ in groups]
     head2 = [html.Th(_size_label(m), style=head_sub) for _ in groups for m in models]
 
+    missing_bg = _rgba(muted, .14)  # distinct tint for "no regression at all for this setting"
+    dropped = {"aliased": ("·", "aliased — collinear with a kept predictor; read its effect from that one"),
+               "constant": ("×", "constant (no variation) in this setting")}
     body = []
     for task in tasks:
         row = [html.Td(task, style={**base_td, "textAlign": "left", "fontWeight": "600"})]
         for _, kind, predictor in groups:
             for model in models:
                 cell = cells.get((task, model))
-                if cell is None:
-                    row.append(html.Td("", style={**base_td, "color": muted}))
+                if cell is None:  # no data for this (task, size) at all
+                    row.append(html.Td("", title="no data for this setting",
+                                       style={**base_td, "backgroundColor": missing_bg}))
                     continue
                 if kind == "seq":
                     value = cell["adj_r2"]
                     if value is None or math.isnan(value):  # constant response -> nothing to explain
-                        row.append(html.Td("—", style={**base_td, "color": muted}))
+                        row.append(html.Td("—", title="constant behavioral score — adj R² undefined",
+                                           style={**base_td, "color": muted}))
                         continue
                     background, text_color = _heat_rgba(value, 1.0, dark, "seq")
                     row.append(html.Td(f"{value:.2f}", style={**base_td, "backgroundColor": background, "color": text_color}))
                     continue
                 value, tstat = cell["coef"].get(predictor), cell["t"].get(predictor)
-                if value is None or math.isnan(value):
-                    row.append(html.Td("", style={**base_td, "color": muted}))
+                if value is None or math.isnan(value):  # predictor dropped from this setting's fit
+                    glyph, tip = dropped.get(cell.get("status", {}).get(predictor), ("", "not in this fit"))
+                    row.append(html.Td(glyph, title=tip, style={**base_td, "color": muted}))
                     continue
                 background, text_color = _heat_rgba(value, vmax, dark, "div")
                 significant = tstat is not None and abs(tstat) > 2
                 style = {**base_td, "backgroundColor": background, "color": text_color}
                 if significant:
                     style["fontWeight"] = "700"
-                row.append(html.Td(f"{value:.2f}{STAR if significant else ''}", style=style))
+                row.append(html.Td(f"{value:.2f}{STAR if significant else ''}", title=f"t = {tstat:.1f}" if tstat is not None else None, style=style))
         body.append(html.Tr(row))
 
     table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
@@ -521,10 +527,15 @@ def rq1_regression_table(regression, dark=False):
     survived = [c["rank"] for c in cells.values() if c.get("rank")]
     rank_note = (f" · typically {int(np.median(survived))}/{len(predictors)} predictors survive "
                  f"collinearity pruning" if survived else "")
-    caption = html.Div(f"{regression['n_settings']} settings · standardized coefficients "
-                       f"(first-differenced unless noted) · {STAR} = |t| > 2 · blank = constant or "
-                       f"aliased (collinear) in that setting · “—” adj R² = constant behavioral score"
-                       f"{rank_note}", className="note")
+    caption = html.Div([
+        f"{regression['n_settings']} settings · standardized coefficients (first-differenced unless "
+        f"noted){rank_note}. ",
+        html.Span(f"{STAR} = |t|>2", title="significant"), " · ",
+        html.Span("· = aliased", title="collinear with a kept predictor — read its effect from that one"), " · ",
+        html.Span("× = constant", title="no variation in this setting"), " · ",
+        html.Span("shaded = no data", title="no regression for this setting"), " · ",
+        html.Span("— adj R² = constant behavioral score", title="nothing to explain"),
+    ], className="note")
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
 
 

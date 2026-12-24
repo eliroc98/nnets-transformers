@@ -20,11 +20,14 @@ HELP_TEXT = {
                "as well as a linear trend; 'raw levels' applies no prewhitening, correlating the original "
                "non-stationary series (shows overall association but is confounded by the training trend, "
                "so coefficients are usually inflated). Standardizing X makes coefficients comparable.",
-        "read": "Each cell is a standardized coefficient, colour-mapped as a heatmap (blue negative, red "
-                "positive); bold and a star mark |t| > 2 (roughly significant). Adjusted R² is the joint "
-                "share of behavioral change the topology explains. Topology metrics are collinear "
-                "(edges/density/active-nodes, and a metric's mean and median, move together), so trust the "
-                "joint R² and the sign more than any single cell. Scroll horizontally for more sizes.",
+        "read": "Each coloured cell is a standardized coefficient (blue negative, red positive); bold and "
+                "a star mark |t| > 2. Empty cells are read by their marker: “·” = aliased (that predictor "
+                "is collinear with a kept one, so read its effect from the kept group-mate — e.g. density "
+                "via num_edges, out_strength via in_strength, pagerank via active_nodes); “×” = constant "
+                "(no variation in that setting); a shaded-grey cell = no data for that size/task; and “—” "
+                "in the adjusted-R² column = a constant behavioral score (nothing to explain, e.g. a "
+                "frozen run). Hover any cell for the detail. Trust the joint adjusted R² and the sign more "
+                "than any single coefficient. Scroll horizontally for more sizes.",
     },
     "rq1_crosscorr": {
         "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "

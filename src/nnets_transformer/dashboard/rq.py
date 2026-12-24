@@ -168,6 +168,7 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
         cells[(row.task, row.model)] = {
             "coef": dict(zip(result["names"], (float(c) for c in result["coef"]))),
             "t": dict(zip(result["names"], (float(t) for t in result["t"]))),
+            "status": dict(zip(result["names"], result.get("status", []))),
             "adj_r2": result["adj_r2"], "n": result["n"], "rank": result.get("rank")}
         names.extend(result["names"])
         entries = per_task.setdefault(row.task, [])

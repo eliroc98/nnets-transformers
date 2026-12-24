@@ -105,6 +105,16 @@ class StandardizedOls(unittest.TestCase):
         self.assertFalse(np.isnan(out["coef"][0]))              # x kept
         self.assertTrue(np.isnan(out["coef"][1]))               # constant predictor dropped
 
+    def test_status_distinguishes_constant_from_aliased(self):
+        rng = np.random.default_rng(9)
+        x = np.cumsum(rng.normal(size=130))
+        y = x * 2 + rng.normal(0, 0.01, 130)
+        out = ts.standardized_ols(y, {"x": x, "dup": x.copy(), "frozen": np.full(130, 7.0)})
+        status = dict(zip(out["names"], out["status"]))
+        self.assertEqual(status["x"], "kept")
+        self.assertEqual(status["dup"], "aliased")              # collinear with x
+        self.assertEqual(status["frozen"], "constant")          # no variation
+
 
 @unittest.skipUnless(__import__("importlib").util.find_spec("ruptures"), "ruptures not installed")
 class ChangePoints(unittest.TestCase):

@@ -123,7 +123,8 @@ def standardized_ols(y, columns, method="difference"):
     cancelling coefficients. We therefore drop constant and aliased (near-duplicate) columns before
     fitting and return NaN for them, so every reported coefficient and t-statistic comes from a
     full-rank fit. A constant response yields NaN adjusted R² (nothing to explain) rather than a
-    spurious 1.0. `rank`/`kept` report how many predictors survived.
+    spurious 1.0. `rank`/`kept` report how many predictors survived, and `status` maps each predictor
+    to 'kept', 'constant' (no variation), 'aliased' (collinear with a kept one) or 'degenerate'.
     """
     names = list(columns)
     yv = _standardize(prewhiten(y, method))
@@ -132,7 +133,8 @@ def standardized_ols(y, columns, method="difference"):
     yv = yv[:n]
     nan = np.full(len(names), np.nan)
     degenerate = {"names": names, "coef": nan, "t": nan, "adj_r2": float("nan"),
-                  "fitted": np.zeros(n), "y": yv, "n": int(n), "dof": 0, "rank": 0, "kept": []}
+                  "fitted": np.zeros(n), "y": yv, "n": int(n), "dof": 0, "rank": 0, "kept": [],
+                  "status": ["degenerate"] * len(names)}
     # Nothing to explain: a constant (prewhitened) response, no regressors, or too few points.
     if not names or n < 3 or np.allclose(yv, 0.0):
         return degenerate
@@ -140,6 +142,10 @@ def standardized_ols(y, columns, method="difference"):
     kept = _independent_columns(standardized)
     if not kept:
         return degenerate
+    # Why each predictor was (not) used: kept, constant (zero-variance column), or aliased (collinear).
+    keptset = set(kept)
+    status = ["kept" if j in keptset else ("constant" if not standardized[:, j].any() else "aliased")
+              for j in range(len(names))]
     design = np.column_stack([np.ones(n)] + [standardized[:, j] for j in kept])
     beta, *_ = np.linalg.lstsq(design, yv, rcond=None)
     residual = yv - design @ beta
@@ -155,7 +161,7 @@ def standardized_ols(y, columns, method="difference"):
         coef[j], tfull[j] = beta[slot], t[slot]
     return {"names": names, "coef": coef, "t": tfull, "adj_r2": float(adjusted),
             "fitted": design @ beta, "y": yv, "n": int(n), "dof": int(dof),
-            "rank": len(kept), "kept": [names[j] for j in kept]}
+            "rank": len(kept), "kept": [names[j] for j in kept], "status": status}
 
 
 def change_points(series, model="rbf", penalty=None, n_bkps=None, log_transform=False, min_size=3):
