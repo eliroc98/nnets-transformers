@@ -119,8 +119,9 @@ HELP_TEXT = {
                   "rows grouped by model size then signal, columns the training step.",
         "how": "Each cell's colour is the phase id (change-point segment) or regime (HMM) at that step, so "
                "a colour change along a row is a phase boundary. Rows share the training axis, so "
-               "boundaries can be compared across signals and sizes. HMM re-fits every signal in every "
-               "setting, so that method is noticeably slower than the change-point detectors.",
+               "boundaries can be compared across signals and sizes. HMM regime paths are precomputed "
+               "offline (they are the one expensive detector), so this reads them instead of refitting; "
+               "the change-point detectors run on demand.",
         "read": "Vertically aligned colour changes within a model block are phases shared by performance, "
                 "topology and hubs. Reading down the stack shows whether larger models reorganize at the "
                 "same training step as smaller ones. Switch detectors to cross-check the boundaries.",

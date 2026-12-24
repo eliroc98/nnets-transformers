@@ -79,6 +79,31 @@ class StandardizedOls(unittest.TestCase):
         self.assertEqual(out["names"], ["x1", "x2"])
         self.assertGreater(abs(out["t"][0]), abs(out["t"][1]))   # x1 more significant than x2
         self.assertGreater(out["adj_r2"], 0.8)
+        self.assertEqual(out["rank"], 2)                         # both independent -> both kept
+
+    def test_aliased_column_dropped_without_blowup(self):
+        rng = np.random.default_rng(5)
+        x1 = np.cumsum(rng.normal(size=150))
+        dup = x1.copy()                                          # exact duplicate -> aliased
+        y = x1 * 3 + rng.normal(0, 0.01, 150)
+        out = ts.standardized_ols(y, {"x1": x1, "dup": dup})
+        self.assertEqual(out["rank"], 1)
+        self.assertEqual(int(np.sum(~np.isnan(out["coef"]))), 1)  # exactly one of the pair kept
+        self.assertLess(np.nanmax(np.abs(out["coef"])), 50)      # no rank-deficient mega-coefficients
+
+    def test_constant_response_is_not_a_perfect_fit(self):
+        x = np.cumsum(np.random.default_rng(6).normal(size=100))
+        out = ts.standardized_ols(np.ones(100), {"x": x})
+        self.assertTrue(np.isnan(out["adj_r2"]))                 # nothing to explain, not adj_R2 = 1
+        self.assertTrue(np.all(np.isnan(out["coef"])))
+
+    def test_constant_predictor_is_aliased(self):
+        rng = np.random.default_rng(8)
+        x = np.cumsum(rng.normal(size=120))
+        y = x * 2 + rng.normal(0, 0.01, 120)
+        out = ts.standardized_ols(y, {"x": x, "frozen": np.full(120, 2.0)})
+        self.assertFalse(np.isnan(out["coef"][0]))              # x kept
+        self.assertTrue(np.isnan(out["coef"][1]))               # constant predictor dropped
 
 
 @unittest.skipUnless(__import__("importlib").util.find_spec("ruptures"), "ruptures not installed")

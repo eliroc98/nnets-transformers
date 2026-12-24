@@ -112,8 +112,14 @@ def main():
     for task in grid["tasks"]:
         _fig(figures.rq3_phase_grid_task(task, grid["per_task"][task]["rows"],
                                          grid["per_task"][task]["steps"], grid["method_label"]))
+    lookup = rq.hmm_regime_lookup(repository, export_id, trajectory_id, threshold, 3)
+    print(f"RQ3 HMM precompute table available: {repository.available(export_id, 'hmm_regimes')} · "
+          f"signals in lookup: {None if lookup is None else len(lookup)}")
+    import time as _t
+    _start = _t.perf_counter()
     hmm_grid = rq.grid_phases(repository, threshold, repl, "hmm", 3)
-    print(f"RQ3 grid (hmm): {sum(len(hmm_grid['per_task'][t]['rows']) for t in hmm_grid['tasks'])} rows")
+    print(f"RQ3 grid (hmm): {sum(len(hmm_grid['per_task'][t]['rows']) for t in hmm_grid['tasks'])} rows "
+          f"in {_t.perf_counter()-_start:.1f}s (reads precompute when present)")
     _fig(figures.rq3_phase_grid_task(hmm_grid["tasks"][0],
                                      hmm_grid["per_task"][hmm_grid["tasks"][0]]["rows"],
                                      hmm_grid["per_task"][hmm_grid["tasks"][0]]["steps"], hmm_grid["method_label"]))

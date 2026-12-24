@@ -469,8 +469,11 @@ def rq1_regression_table(regression, dark=False):
         return html.Div("No settings with feature tables for this threshold / ablation.", className="note")
     border = GRID_DARK if dark else GRID
     muted = MUTED_DARK if dark else MUTED
-    coef_values = [cell["coef"].get(p) for cell in cells.values() for p in predictors]
-    vmax = max([abs(v) for v in coef_values if v is not None and not math.isnan(v)] + [.3])
+    coef_values = [abs(v) for cell in cells.values() for v in (cell["coef"].get(p) for p in predictors)
+                   if v is not None and not math.isnan(v)]
+    # Robust colour scale: a single ill-conditioned cell shouldn't wash every other cell to white,
+    # so clamp the heatmap range to a high percentile rather than the raw maximum.
+    vmax = max(float(np.percentile(coef_values, 98)) if coef_values else .3, .3)
     groups = [(p, "div", p) for p in predictors] + [("adjusted R²", "seq", None)]
 
     base_td = {"padding": "3px 7px", "fontSize": "11px", "textAlign": "center",
@@ -495,6 +498,9 @@ def rq1_regression_table(regression, dark=False):
                     continue
                 if kind == "seq":
                     value = cell["adj_r2"]
+                    if value is None or math.isnan(value):  # constant response -> nothing to explain
+                        row.append(html.Td("—", style={**base_td, "color": muted}))
+                        continue
                     background, text_color = _heat_rgba(value, 1.0, dark, "seq")
                     row.append(html.Td(f"{value:.2f}", style={**base_td, "backgroundColor": background, "color": text_color}))
                     continue
@@ -513,7 +519,9 @@ def rq1_regression_table(regression, dark=False):
     table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
                        style={"borderCollapse": "collapse", "fontFamily": SANS})
     caption = html.Div(f"{regression['n_settings']} settings · standardized coefficients "
-                       f"(first-differenced unless noted) · {STAR} = |t| > 2", className="note")
+                       f"(first-differenced unless noted) · {STAR} = |t| > 2 · blank = constant or "
+                       f"aliased (collinear) in that setting · “—” adj R² = constant behavioral score",
+                       className="note")
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
 
 

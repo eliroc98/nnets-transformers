@@ -19,7 +19,7 @@ from .index import group_id, plot_directory, read_index
 
 SCHEMA = "normalized-experiment-v1"
 TABLES = ("checkpoints", "components", "edges", "behavior", "inventory", "roles",
-          "trajectory_features", "trajectory_metric_features", "hub_composition")
+          "trajectory_features", "trajectory_metric_features", "hub_composition", "hmm_regimes")
 # Trajectory identity: the condition keys that define one training-progression series.
 TRAJECTORY_FIELDS = ("trajectory_id", "model_id", "training_seed", "task", "replacement", "replacement_condition",
                      "scoring_version", "evaluation_sha256", "dtype", "graph_version", "resolution")

@@ -53,9 +53,40 @@ def prewhiten(series, method="difference"):
 
 
 def _standardize(x):
+    """Z-score, treating floating-point-noise-level variation as constant.
+
+    A near-frozen metric has an SD of ~1e-18 (rounding noise); dividing by it would rescale that
+    noise to unit variance and smuggle it into a regression as a spurious predictor. We therefore
+    require the SD to exceed a relative floor before standardizing, else return a constant (zero).
+    """
     x = x[~np.isnan(x)]
-    sd = x.std()
-    return (x - x.mean()) / sd if sd else x * 0.0
+    mean, sd = float(x.mean()), float(x.std())
+    if sd <= 1e-9 * (abs(mean) + 1.0):
+        return np.zeros_like(x)
+    return (x - mean) / sd
+
+
+def _independent_columns(matrix, tol=0.02):
+    """Indices of a maximal well-conditioned column subset (greedy, order-preserving).
+
+    A column is kept only if, after removing its projection onto the already-kept columns, more than
+    a fraction `tol` of its norm remains — i.e. it contributes a genuinely new direction. Constant
+    (zero) columns and near-duplicates that are collinear by construction (density ≈ edges/const,
+    in-strength ≡ out-strength, pagerank ∝ 1/N ∝ active-nodes) are dropped as aliased, so the fit
+    stays full-rank and finite instead of producing huge cancelling coefficients.
+    """
+    kept, basis = [], []
+    for j in range(matrix.shape[1]):
+        v = matrix[:, j].astype(float).copy()
+        norm0 = float(np.linalg.norm(v))
+        if norm0 == 0:
+            continue
+        for b in basis:
+            v = v - (v @ b) * b
+        if float(np.linalg.norm(v)) > tol * norm0:
+            basis.append(v / np.linalg.norm(v))
+            kept.append(j)
+    return kept
 
 
 def cross_correlation(x, y, max_lag=5, method="difference"):
@@ -87,24 +118,44 @@ def standardized_ols(y, columns, method="difference"):
     are z-scored so coefficients are directly comparable. Returns standardized coefficients with
     t-statistics, adjusted R², and the fitted series (in prewhitened space).
 
-    Topology metrics are mutually collinear (edges/density/active-nodes move together), so read
-    individual coefficients with care; adjusted R² still reports joint explanatory power.
+    Topology metrics are mutually collinear (edges/density/active-nodes move together, and some are
+    equal by construction), which would otherwise make the design rank-deficient and produce huge
+    cancelling coefficients. We therefore drop constant and aliased (near-duplicate) columns before
+    fitting and return NaN for them, so every reported coefficient and t-statistic comes from a
+    full-rank fit. A constant response yields NaN adjusted R² (nothing to explain) rather than a
+    spurious 1.0. `rank`/`kept` report how many predictors survived.
     """
     names = list(columns)
     yv = _standardize(prewhiten(y, method))
     whitened = [prewhiten(columns[name], method) for name in names]
     n = min([len(yv)] + [len(c) for c in whitened]) if whitened else len(yv)
     yv = yv[:n]
-    design = np.column_stack([np.ones(n)] + [_standardize(c[:n]) for c in whitened]) if names else np.ones((n, 1))
+    nan = np.full(len(names), np.nan)
+    degenerate = {"names": names, "coef": nan, "t": nan, "adj_r2": float("nan"),
+                  "fitted": np.zeros(n), "y": yv, "n": int(n), "dof": 0, "rank": 0, "kept": []}
+    # Nothing to explain: a constant (prewhitened) response, no regressors, or too few points.
+    if not names or n < 3 or np.allclose(yv, 0.0):
+        return degenerate
+    standardized = np.column_stack([_standardize(c[:n]) for c in whitened])
+    kept = _independent_columns(standardized)
+    if not kept:
+        return degenerate
+    design = np.column_stack([np.ones(n)] + [standardized[:, j] for j in kept])
     beta, *_ = np.linalg.lstsq(design, yv, rcond=None)
     residual = yv - design @ beta
     dof = max(1, n - design.shape[1])
     covariance = np.linalg.pinv(design.T @ design) * (residual @ residual) / dof
     se = np.sqrt(np.maximum(np.diag(covariance), 0))
+    t = beta / (se + 1e-12)
     r2 = 1 - (residual @ residual) / ((yv @ yv) + 1e-12)
     adjusted = 1 - (1 - r2) * (n - 1) / dof
-    return {"names": names, "coef": beta[1:], "t": (beta / (se + 1e-12))[1:],
-            "adj_r2": float(adjusted), "fitted": design @ beta, "y": yv, "n": int(n), "dof": int(dof)}
+    # Scatter the full-rank fit back onto the original predictor list; aliased/constant -> NaN.
+    coef, tfull = np.full(len(names), np.nan), np.full(len(names), np.nan)
+    for slot, j in enumerate(kept, start=1):
+        coef[j], tfull[j] = beta[slot], t[slot]
+    return {"names": names, "coef": coef, "t": tfull, "adj_r2": float(adjusted),
+            "fitted": design @ beta, "y": yv, "n": int(n), "dof": int(dof),
+            "rank": len(kept), "kept": [names[j] for j in kept]}
 
 
 def change_points(series, model="rbf", penalty=None, n_bkps=None, log_transform=False, min_size=3):
@@ -140,3 +191,15 @@ def hmm_regimes(series, n_states=3, method="difference", n_iter=100, seed=0):
     model.fit(x)
     return {"states": model.predict(x), "posteriors": model.predict_proba(x),
             "means": model.means_.ravel(), "method": method}
+
+
+def regime_path(series, n_states=3, method="difference", n_iter=100, seed=0):
+    """Per-step HMM regime label aligned to the input length (prewhitening drops one point, so the
+    first label is duplicated). Shared by the live RQ3 path and the offline hmm_regimes feature
+    table so stored and on-the-fly labels agree exactly. Deterministic given the fixed seed."""
+    n = int(np.asarray(series, dtype=float).size)
+    if n < 3:
+        return [0] * n
+    states = [int(s) for s in hmm_regimes(series, n_states=n_states, method=method,
+                                          n_iter=n_iter, seed=seed)["states"]]
+    return ([states[0]] + states)[:n] if len(states) == n - 1 else states[:n]

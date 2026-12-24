@@ -22,7 +22,7 @@ import pandas as pd
 import pyarrow.dataset as ds
 
 from nnets_transformer.analysis.features import (
-    trajectory_features, metric_features, composition_features, HUB_QUANTILES)
+    trajectory_features, metric_features, composition_features, hmm_regime_features, HUB_QUANTILES)
 from nnets_transformer.analysis.longitudinal import role_dynamics, ELBOW_QUANTILE
 from nnets_transformer.observability import atomic_json
 
@@ -95,10 +95,14 @@ def backfill(directory, quantiles=HUB_QUANTILES, overwrite=False):
         role_parts.append(role_dynamics(chunk.assign(run_id=chunk.trajectory_id), ELBOW_QUANTILE))
         del chunk
 
+    tf_table = trajectory_features(checkpoints, behavior)
+    mf_table = pd.concat(metric_parts, ignore_index=True) if metric_parts else pd.DataFrame()
     outputs = {
-        "trajectory_features": trajectory_features(checkpoints, behavior),
-        "trajectory_metric_features": pd.concat(metric_parts, ignore_index=True) if metric_parts else pd.DataFrame(),
+        "trajectory_features": tf_table,
+        "trajectory_metric_features": mf_table,
         "hub_composition": pd.concat(composition_parts, ignore_index=True) if composition_parts else pd.DataFrame(),
+        # Heavy (one HMM fit per signal/n_states), so precomputed here rather than on dashboard render.
+        "hmm_regimes": hmm_regime_features(tf_table, mf_table) if not mf_table.empty else pd.DataFrame(),
     }
     written = []
     for name, frame in outputs.items():

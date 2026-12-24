@@ -467,8 +467,7 @@ def phase_labels(values, method="pelt_rbf", k=3):
         return [0] * n
     try:
         if method == "hmm":
-            states = [int(s) for s in ts.hmm_regimes(values, n_states=k)["states"]]
-            return ([states[0]] + states)[:n] if len(states) == n - 1 else states[:n]
+            return ts.regime_path(values, n_states=k)
         if method == "binseg":
             breaks = ts.change_points(values, n_bkps=k)
         elif method == "pelt_l2":
@@ -498,6 +497,26 @@ def all_signals(repository, export_id, trajectory_id, threshold):
     return data["steps"], signals
 
 
+def hmm_regime_lookup(repository, export_id, trajectory_id, threshold, n_states):
+    """Precomputed HMM regime paths for a setting: {signal: {step: state}}, or None if the table
+    isn't built yet (callers then fall back to fitting live). HMM is the only expensive detector,
+    so it is materialised offline by build_features; the others stay cheap enough to run on render."""
+    if not repository.available(export_id, "hmm_regimes"):
+        return None
+    df = repository.select(export_id, "hmm_regimes", trajectory_id,
+                           threshold=threshold, n_states=int(n_states))
+    if df.empty:
+        return None
+    return {row.signal: dict(zip(list(row.steps), list(row.states))) for row in df.itertuples()}
+
+
+def _labels_for(signal, values, steps, method, k, precomputed):
+    """Phase labels for one signal: read precomputed HMM regimes when available, else fit/segment."""
+    if precomputed is not None and signal in precomputed:
+        return [precomputed[signal].get(int(s)) for s in steps]
+    return phase_labels(np.nan_to_num(np.asarray(values, dtype=float)), method, k)
+
+
 def phase_detail(repository, export_id, trajectory_id, threshold, signal, method="pelt_rbf", k=3):
     """RQ3 first plot: the chosen signal for the selected setting with its per-step phase labels."""
     steps, signals = all_signals(repository, export_id, trajectory_id, threshold)
@@ -505,8 +524,10 @@ def phase_detail(repository, export_id, trajectory_id, threshold, signal, method
         return None
     if signal not in signals:
         signal = next(iter(signals))
+    precomputed = hmm_regime_lookup(repository, export_id, trajectory_id, threshold, k) if method == "hmm" else None
     chosen = np.nan_to_num(np.asarray(signals[signal], dtype=float))
-    return {"steps": steps, "values": chosen, "labels": phase_labels(chosen, method, k), "label": signal}
+    labels = _labels_for(signal, signals[signal], steps, method, k, precomputed)
+    return {"steps": steps, "values": chosen, "labels": labels, "label": signal}
 
 
 def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3):
@@ -524,10 +545,11 @@ def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3):
         steps, signals = all_signals(repository, row.export_id, tid, threshold)
         if not signals:
             continue
+        precomputed = hmm_regime_lookup(repository, row.export_id, tid, threshold, k) if method == "hmm" else None
         task = per_task.setdefault(row.task, {"steps": set(), "rows": []})
         task["steps"].update(steps)
         for name, values in signals.items():
-            labels = phase_labels(np.nan_to_num(np.asarray(values, dtype=float)), method, k)
+            labels = _labels_for(name, values, steps, method, k, precomputed)
             task["rows"].append({"model": row.model, "signal": name, "by_step": dict(zip(steps, labels))})
     out = {}
     for task, data in per_task.items():

@@ -5,9 +5,11 @@ cheaply (bounded Repository.select) instead of re-scanning the large component/e
 Everything here is a pure function of the already-normalized tables, so it can be produced
 inline during `normalize` or backfilled onto existing exports (see scripts/build_features.py).
 """
+import numpy as np
 import pandas as pd
 
 from .longitudinal import role_dynamics_grid, gini, topk_share, hub_composition, ELBOW_QUANTILE
+from .timeseries import regime_path
 from nnets_transformer.metrics.orientation import orientation
 
 GRAPH_LEVEL = ["num_edges", "density", "active_nodes", "num_nodes",
@@ -64,6 +66,59 @@ def composition_features(components, inventory, quantiles=HUB_QUANTILES):
     parts = [hub_composition(role_input, inventory, q) for q in quantiles]
     out = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
     return out.rename(columns={"run_id": "trajectory_id"})
+
+
+PHASE_GRAPH_SIGNALS = ["active_nodes", "num_edges", "density", "admissible_density"]
+PHASE_HMM_STATES = (2, 3, 4, 5, 6)
+SIGNAL_QUANTILE = 0.95  # mean/median are quantile-independent; pick one to deduplicate
+
+
+def phase_signal_series(trajectory_features, metric_features):
+    """Per (trajectory_id, threshold): {signal_name: (steps, values)} for RQ3 phase detection.
+
+    Matches the dashboard's `all_signals`: behavioral score + graph-level features + each centrality
+    metric's mean and median, so precomputed and on-the-fly phase labels use identical inputs.
+    """
+    graph = [c for c in PHASE_GRAPH_SIGNALS if c in trajectory_features.columns]
+    metric = metric_features[metric_features["quantile"] == SIGNAL_QUANTILE] \
+        if "quantile" in metric_features.columns else metric_features
+    out = {}
+    for (tid, threshold), group in trajectory_features.groupby(["trajectory_id", "threshold"]):
+        group = group.sort_values("step")
+        steps = group.step.astype(int).tolist()
+        signals = {"behavioral score": group.oriented_clean_score.to_numpy(float)}
+        for column in graph:
+            signals[column] = group[column].to_numpy(float)
+        rows = metric[(metric.trajectory_id == tid) & (metric.threshold == threshold)]
+        for stat in ("mean", "median"):
+            if not rows.empty and stat in rows.columns:
+                pivot = rows.pivot_table(index="step", columns="metric", values=stat, aggfunc="first").reindex(steps)
+                for name in pivot.columns:
+                    signals[f"{name} ({stat})"] = pivot[name].to_numpy(float)
+        out[(tid, threshold)] = (steps, signals)
+    return out
+
+
+def hmm_regime_features(trajectory_features, metric_features, states=PHASE_HMM_STATES):
+    """Precompute HMM regime paths per (trajectory_id, threshold, signal, n_states).
+
+    HMM is the only phase detector too slow to run on render (~0.3 s per fit); materialising it here
+    lets the RQ3 grid read instead of refit. Deterministic (fixed seed), so stored paths equal the
+    live fit. The change-point detectors stay cheap and are left to run on demand.
+    """
+    rows = []
+    for (tid, threshold), (steps, signals) in phase_signal_series(trajectory_features, metric_features).items():
+        for name, values in signals.items():
+            clean = np.nan_to_num(np.asarray(values, dtype=float))
+            for n_states in states:
+                try:
+                    labels = regime_path(clean, n_states=n_states)
+                except Exception:
+                    labels = [0] * len(clean)
+                rows.append({"trajectory_id": tid, "threshold": float(threshold), "signal": name,
+                             "n_states": int(n_states), "steps": list(map(int, steps)),
+                             "states": list(map(int, labels))})
+    return pd.DataFrame(rows, columns=["trajectory_id", "threshold", "signal", "n_states", "steps", "states"])
 
 
 def feature_tables(tables, quantiles=HUB_QUANTILES):
