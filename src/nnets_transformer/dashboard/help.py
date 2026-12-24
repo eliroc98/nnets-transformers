@@ -129,6 +129,23 @@ HELP_TEXT = {
                 "topology and hubs. Reading down the stack shows whether larger models reorganize at the "
                 "same training step as smaller ones. Switch detectors to cross-check the boundaries.",
     },
+    "rq3_joint": {
+        "method": "The same detector, but fit ONCE across all model sizes at once — per task and "
+                  "signal — instead of once per model. For each task+signal, every size's trajectory is "
+                  "stacked into an (step × size) matrix and a single multivariate segmentation (PELT / "
+                  "Binseg) or Gaussian HMM is fit, giving one consensus set of boundaries/regimes. One "
+                  "phase map per task, rows = signal (model-free), columns the training step.",
+        "how": "Sizes are aligned on the steps common to all of them (the intersection, so coverage is "
+               "bounded by the shortest run — the subtitle reports how many sizes and common steps, and "
+               "any longer runs that were truncated). Each size's column is z-scored so differing scales "
+               "contribute equally, and the change-point penalty is scaled by the number of sizes so the "
+               "fit neither under- nor over-segments as dimensions grow. The k/states slider feeds Binseg "
+               "and the HMM exactly as above.",
+        "read": "A colour change along a row is a boundary the sizes transition through *together*. "
+                "Contrast this with the per-model map above: where the joint fit shows one clean boundary "
+                "but the per-model rows disagree, the sizes diverge; where both agree, the transition is "
+                "genuinely shared across scale.",
+    },
     "rq3_regimes": {
         "method": "A Gaussian hidden Markov model (hmmlearn) over the prewhitened series, labeling each "
                   "checkpoint with a recurring regime.",

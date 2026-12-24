@@ -324,7 +324,8 @@ def create_app(repository, config, job=None):
                                          marks={2: "2", 3: "3", 4: "4", 5: "5", 6: "6"})],
                              className="tab-pad", style={"width": "60%"}),
                     _help("rq3_changepoints"), dcc.Graph(id="rq3-phase"),
-                    _help("rq3_grid"), html.Div(id="rq3-grid")], className="tab-pad")]),
+                    _help("rq3_grid"), html.Div(id="rq3-grid"),
+                    _help("rq3_joint"), html.Div(id="rq3-joint-grid")], className="tab-pad")]),
             dcc.Tab(label="Run status / logs", value="status", children=[
                 dcc.Interval(id="status-interval", interval=int(config.get("status_refresh_seconds", 15)*1000)),
                 html.Div(dash_table.DataTable(id="status-table", row_selectable="single", page_size=15, style_cell={"fontSize": "12px", "textAlign": "left"},
@@ -814,6 +815,7 @@ def create_app(repository, config, job=None):
         return turnover, turnover_table, turnover_cc, scree, composition, overlap_fig, members
 
     @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
+                  Output("rq3-joint-grid", "children"),
                   *selection, Input("rq3-signal", "value"), Input("rq3-method", "value"),
                   Input("rq3-states", "value"), Input("log-x", "value"), Input("theme", "data"),
                   Input("tabs", "value"))
@@ -823,13 +825,13 @@ def create_app(repository, config, job=None):
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
         if not repository.available(export_id, "trajectory_features"):
-            return figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py"), []
+            return figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py"), [], []
         dark = theme == "dark"
         log = bool(log_x and "log" in log_x)
         method_label = rq.PHASE_METHOD_LABELS.get(method, method)
         detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, signal, method, int(k))
         if detail is None:
-            return figures.empty("RQ3 — phases"), []
+            return figures.empty("RQ3 — phases"), [], []
         phase = figures.rq3_phase_plot(detail["steps"], detail["values"], detail["labels"],
                                        detail["label"], method_label, log, dark)
         meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
@@ -838,7 +840,12 @@ def create_app(repository, config, job=None):
         grid_children = [dcc.Graph(figure=figures.rq3_phase_grid_task(
             task, grid["per_task"][task]["rows"], grid["per_task"][task]["steps"],
             grid["method_label"], dark=dark)) for task in grid["tasks"]]
-        return phase, grid_children
+        joint = rq.grid_phases_joint(repository, threshold, replacement, method, int(k))
+        joint_children = [dcc.Graph(figure=figures.rq3_joint_grid_task(
+            task, joint["per_task"][task]["rows"], joint["per_task"][task]["steps"],
+            joint["method_label"], dark=dark, coverage=joint["per_task"][task]["coverage"]))
+            for task in joint["tasks"]]
+        return phase, grid_children, joint_children
 
     @app.callback(Output("status-table", "data"), Input("status-interval", "n_intervals"), Input("refresh", "n_clicks"))
     @logged("status")

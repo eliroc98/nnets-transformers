@@ -456,6 +456,17 @@ def _signal_order(name):
     return (-1, 0, "", 0) if name == "behavioral score" else predictor_key(name)
 
 
+def _segment_labels(breaks, n):
+    """ruptures breakpoints (segment ends) -> per-step segment id 0,1,2,… of length n."""
+    boundaries = {b for b in breaks if 0 < b < n}
+    labels, segment = [], 0
+    for index in range(n):
+        labels.append(segment)
+        if (index + 1) in boundaries:
+            segment += 1
+    return labels
+
+
 def phase_labels(values, method="pelt_rbf", k=3):
     """Per-step phase/regime label for one signal under one detector (length == len(values)).
 
@@ -479,13 +490,34 @@ def phase_labels(values, method="pelt_rbf", k=3):
             breaks = ts.change_points(values, model="rbf")
     except Exception:
         return [0] * n
-    boundaries = {b for b in breaks if 0 < b < n}
-    labels, segment = [], 0
-    for index in range(n):
-        labels.append(segment)
-        if (index + 1) in boundaries:
-            segment += 1
-    return labels
+    return _segment_labels(breaks, n)
+
+
+def joint_phase_labels(matrix, method="pelt_rbf", k=3):
+    """Per-step *shared* phase/regime label for a multivariate matrix (n_steps × n_series), one per
+    step. Multivariate analogue of phase_labels: change-point methods label consecutive segments that
+    are shared across all columns; HMM labels each step with a shared recurring state. Falls back to a
+    single phase on a degenerate matrix or detector failure."""
+    matrix = np.asarray(matrix, dtype=float)
+    if matrix.ndim == 1:
+        matrix = matrix.reshape(-1, 1)
+    n = matrix.shape[0]
+    if n < 4 or matrix.shape[1] == 0:
+        return [0] * n
+    try:
+        if method == "hmm":
+            return ts.joint_regime_path(matrix, n_states=k)
+        if method == "binseg":
+            breaks = ts.joint_change_points(matrix, n_bkps=k)
+        elif method == "pelt_l2":
+            breaks = ts.joint_change_points(matrix, model="l2")
+        elif method == "pelt_rbf_log":
+            breaks = ts.joint_change_points(matrix, model="rbf", log_transform=True)
+        else:
+            breaks = ts.joint_change_points(matrix, model="rbf")
+    except Exception:
+        return [0] * n
+    return _segment_labels(breaks, n)
 
 
 def all_signals(repository, export_id, trajectory_id, threshold):
@@ -560,5 +592,57 @@ def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3):
             row["labels"] = [row["by_step"].get(step) for step in common]
             del row["by_step"]
         out[task] = {"steps": common, "rows": rows}
+    return {"tasks": sorted(out, key=task_key), "per_task": out,
+            "method": method, "method_label": PHASE_METHOD_LABELS.get(method, method), "k": k}
+
+
+def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3):
+    """RQ3 joint-phase grid: ONE shared segmentation fit across all model sizes at once, per (task,
+    signal) — the consensus counterpart to grid_phases (which segments each model independently).
+
+    For each task+signal, every model's representative-trajectory series is stacked onto a common step
+    axis (the intersection of steps across models, so coverage is limited by the shortest run) into an
+    (n_steps × n_models) matrix; each model column is z-scored so differing scales contribute equally,
+    then a single multivariate detector is fit. A boundary here is therefore a transition shared across
+    sizes — contrast with the per-model grid to see which sizes diverge. One row per signal (≈17), much
+    smaller than the per-model grid (≈170 rows), and cheap enough (~5 tasks × 17 signals) to run live.
+
+    Each per-task entry carries `coverage` (models included, common-step count, and any longer runs that
+    were truncated to the intersection) so the honest limits of the joint view are visible."""
+    frame = latest_full_exports(repository)
+    gathered = {}
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        steps, signals = all_signals(repository, row.export_id, tid, threshold)
+        if not signals:
+            continue
+        gathered.setdefault(row.task, []).append({"model": row.model, "steps": list(steps), "signals": signals})
+    out = {}
+    for task, settings in gathered.items():
+        settings = sorted(settings, key=lambda s: model_size_key(s["model"]))
+        common = sorted(set.intersection(*[set(s["steps"]) for s in settings])) if settings else []
+        names = sorted({name for s in settings for name in s["signals"]}, key=_signal_order)
+        rows = []
+        for name in names:
+            columns = []
+            for s in settings:
+                if name not in s["signals"]:
+                    continue
+                by_step = dict(zip(s["steps"], s["signals"][name]))
+                column = np.nan_to_num(np.asarray([by_step.get(step) for step in common], dtype=float))
+                columns.append(ts._standardize(column))  # z-score (constant columns -> zeros)
+            matrix = np.column_stack(columns) if columns else np.empty((len(common), 0))
+            rows.append({"signal": name, "labels": joint_phase_labels(matrix, method, int(k))})
+        # Coverage: the intersection is bounded by the shortest runs, so surface how many of the
+        # longest run's steps are actually shared and which short runs limit it (honest, not all 10).
+        step_counts = {s["model"]: len(set(s["steps"])) for s in settings}
+        max_steps = max(step_counts.values()) if step_counts else 0
+        limiting = sorted((m for m, c in step_counts.items() if c < max_steps),
+                          key=lambda m: step_counts[m])[:3]
+        out[task] = {"steps": common, "rows": rows,
+                     "coverage": {"models": [s["model"] for s in settings], "n_common": len(common),
+                                  "max_steps": max_steps, "step_counts": step_counts, "limiting": limiting}}
     return {"tasks": sorted(out, key=task_key), "per_task": out,
             "method": method, "method_label": PHASE_METHOD_LABELS.get(method, method), "k": k}

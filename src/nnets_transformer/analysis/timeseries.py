@@ -209,3 +209,57 @@ def regime_path(series, n_states=3, method="difference", n_iter=100, seed=0):
     states = [int(s) for s in hmm_regimes(series, n_states=n_states, method=method,
                                           n_iter=n_iter, seed=seed)["states"]]
     return ([states[0]] + states)[:n] if len(states) == n - 1 else states[:n]
+
+
+def _as_matrix(matrix):
+    x = np.asarray(matrix, dtype=float)
+    return x.reshape(-1, 1) if x.ndim == 1 else x
+
+
+# Kernel cost models pool all columns into one Gram matrix, so their cost magnitude does NOT grow
+# with the number of columns; additive costs (l1/l2/normal/…) sum per-column residuals and so do.
+_POOLED_COST_MODELS = {"rbf", "cosine"}
+
+
+def joint_change_points(matrix, model="rbf", n_bkps=None, log_transform=False, min_size=3):
+    """Segment a multivariate trajectory (n_steps × n_series) into *shared* phases (ruptures).
+
+    Unlike change_points (one column), this fits a single segmentation over all columns at once, so a
+    breakpoint is a step where the series shift together. With n_bkps set, uses Binseg for an exact
+    count; otherwise Pelt with a penalty of (factor)·log(n)·(mean column variance). The factor must
+    match how the cost model scales with dimensionality: additive costs (l2, l1, normal, …) sum the
+    per-column residuals, so their cost grows with d and the penalty is multiplied by d; kernel costs
+    (rbf, cosine) pool all columns into one Gram matrix whose magnitude is independent of d, so their
+    penalty keeps factor 1 — multiplying rbf by d would suppress every real break at realistic sizes.
+    Pre-log each column when it grows multiplicatively. Returns segment end indices (last == n_steps)."""
+    import ruptures
+
+    x = _as_matrix(matrix)
+    if log_transform:
+        x = np.log(x - np.nanmin(x, axis=0) + 1e-6)
+    n, d = x.shape
+    if n_bkps is not None:
+        return ruptures.Binseg(model=model, min_size=min_size).fit(x).predict(n_bkps=n_bkps)
+    factor = 1 if model in _POOLED_COST_MODELS else d
+    pen = float(factor * np.log(n) * np.nanmean(np.nanvar(x, axis=0)) + 1e-9)
+    return ruptures.Pelt(model=model, min_size=min_size).fit(x).predict(pen=pen)
+
+
+def joint_regime_path(matrix, n_states=3, method="difference", n_iter=100, seed=0):
+    """Per-step *shared* HMM regime label for a multivariate trajectory (n_steps × n_series).
+
+    Multivariate analogue of regime_path: prewhitens each column, fits one Gaussian HMM (diagonal
+    covariance) over all columns jointly, and returns one state per step aligned to the input length
+    (prewhitening drops one point, so the first label is duplicated). Deterministic given the seed."""
+    from hmmlearn import hmm
+
+    x = _as_matrix(matrix)
+    n = x.shape[0]
+    if n < 3:
+        return [0] * n
+    whitened = np.column_stack([prewhiten(x[:, j], method) for j in range(x.shape[1])])
+    model = hmm.GaussianHMM(n_components=n_states, covariance_type="diag",
+                            n_iter=n_iter, random_state=seed)
+    model.fit(whitened)
+    states = [int(s) for s in model.predict(whitened)]
+    return ([states[0]] + states)[:n] if len(states) == n - 1 else states[:n]

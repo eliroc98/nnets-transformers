@@ -198,6 +198,25 @@ def main():
               f"· single-phase {int((n <= 1).sum())} ({pct((n <= 1).mean())})")
         if method == "pelt_rbf" and np.median(n) > 12:
             warn(f"pelt_rbf over-segments (median {int(np.median(n))} phases) — penalty too weak; prefer pelt_rbf_log")
+    print("  joint fit across all sizes (#distinct shared phases per signal):")
+    for method in ["pelt_rbf", "hmm"]:
+        gj = rq.grid_phases_joint(repo, threshold, repl, method, 3)
+        rows = [r for t in gj["tasks"] for r in gj["per_task"][t]["rows"]]
+        n = np.array([len({x for x in r["labels"] if x is not None}) for r in rows])
+        empty = sum(1 for r in rows if not any(x is not None for x in r["labels"]))
+        if not len(n):
+            warn(f"joint {method}: no signal-rows produced")
+            continue
+        covs = [gj["per_task"][t]["coverage"] for t in gj["tasks"]]
+        common = [c["n_common"] for c in covs] or [0]
+        limiting = sorted({m for c in covs for m in c["limiting"]}, key=rq.model_size_key)
+        print(f"    {method:9s}: {len(gj['tasks'])} tasks · {len(rows)} signal-rows · common steps/task "
+              f"min {min(common)} max {max(common)} · #phases median {int(np.median(n))} max {int(n.max())} "
+              f"· single-phase {int((n <= 1).sum())} · failed/empty {empty}")
+        if limiting:
+            print(f"      intersection limited by short runs: {', '.join(limiting)}")
+        if empty:
+            warn(f"joint {method}: {empty} signal-rows produced no phases (degenerate fit)")
     print("  HMM precompute vs live fit (spot check):")
     if not repo.available(frame.export_id.iloc[0], "hmm_regimes"):
         print("    hmm_regimes table not built (dashboard falls back to live fit)")

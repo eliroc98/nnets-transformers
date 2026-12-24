@@ -944,6 +944,42 @@ def rq3_phase_grid_task(task, rows, steps, method_label, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+def rq3_joint_grid_task(task, rows, steps, method_label, dark=False, coverage=None):
+    """RQ3 joint-phase map for one task: ONE shared segmentation fit across all model sizes at once,
+    rows = signal (model-free), x = step, colour = shared phase/regime id.
+
+    A colour change along a row marks a boundary shared across sizes — contrast with the per-model map
+    above to see which sizes diverge. `coverage` (models included, common-step count, truncated runs)
+    is surfaced as a subtitle so the intersection-limited step axis is read honestly."""
+    title = f"RQ3 — joint phase map (all sizes) · {task} ({method_label})"
+    figure = go.Figure()
+    if not rows or not steps:
+        figure.add_annotation(text="No overlapping steps across sizes for this selection", showarrow=False,
+                              x=.5, y=.5, xref="paper", yref="paper")
+        _theme(figure, title)
+        return apply_dark(figure) if dark else figure
+    z = [[math.nan if v is None else v for v in row["labels"]] for row in rows]
+    y = [row["signal"] for row in rows]
+    top = max([v for row in z for v in row if v == v] + [0])
+    figure.add_trace(go.Heatmap(z=z, x=[str(s) for s in steps], y=y, zmin=-.5, zmax=top + .5,
+        colorscale=_discrete_scale(int(top) + 1, dark), showscale=False,
+        hovertemplate="%{y}<br>step %{x}: phase %{z}<extra></extra>"))
+    figure.update_xaxes(type="category", title_text="training step (steps common to all sizes)")
+    figure.update_yaxes(autorange="reversed")
+    _theme(figure, title)
+    if coverage:
+        note = (f"joint fit over {len(coverage['models'])} sizes · {coverage['n_common']} of "
+                f"{coverage.get('max_steps', coverage['n_common'])} steps shared (intersection)")
+        if coverage.get("limiting"):
+            counts = coverage.get("step_counts", {})
+            note += " · limited by short runs: " + ", ".join(
+                f"{_size_label(m)} ({counts.get(m, '?')})" for m in coverage["limiting"])
+        figure.add_annotation(text=note, showarrow=False, xref="paper", yref="paper", x=0, y=1.02,
+                              xanchor="left", yanchor="bottom", font=dict(size=10, color=MUTED_DARK if dark else MUTED))
+    figure.update_layout(height=max(300, 18 * len(rows) + 160), margin=dict(l=230, r=20, t=64, b=60))
+    return apply_dark(figure) if dark else figure
+
+
 def edge_difference(first, second):
     """Edges at checkpoint A versus B, keyed by directed endpoint identity."""
     a = first.set_index(["source", "target"]).strength

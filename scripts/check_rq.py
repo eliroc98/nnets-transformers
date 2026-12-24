@@ -123,6 +123,19 @@ def main():
     _fig(figures.rq3_phase_grid_task(hmm_grid["tasks"][0],
                                      hmm_grid["per_task"][hmm_grid["tasks"][0]]["rows"],
                                      hmm_grid["per_task"][hmm_grid["tasks"][0]]["steps"], hmm_grid["method_label"]))
+    for method in ("pelt_rbf", "hmm"):
+        joint = rq.grid_phases_joint(repository, threshold, repl, method, 3)
+        njrows = sum(len(joint["per_task"][t]["rows"]) for t in joint["tasks"])
+        coverage = []
+        for task in joint["tasks"]:
+            cov = joint["per_task"][task]["coverage"]
+            coverage.append(f"{task}:{cov['n_common']}steps/{len(cov['models'])}sizes")
+        print(f"RQ3 joint grid ({method}): {len(joint['tasks'])} tasks · {njrows} signal-rows · "
+              + ", ".join(coverage))
+        for task in joint["tasks"]:
+            _fig(figures.rq3_joint_grid_task(task, joint["per_task"][task]["rows"],
+                                             joint["per_task"][task]["steps"], joint["method_label"],
+                                             coverage=joint["per_task"][task]["coverage"]))
     print("ALL RQ PATHS OK")
 
 

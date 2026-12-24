@@ -135,5 +135,56 @@ class HmmRegimes(unittest.TestCase):
         self.assertEqual(out["posteriors"].shape[1], 2)
 
 
+@unittest.skipUnless(__import__("importlib").util.find_spec("ruptures"), "ruptures not installed")
+class JointChangePoints(unittest.TestCase):
+    def test_shared_jump_gives_one_breakpoint(self):
+        # Two columns that both jump at the same step -> one shared breakpoint there.
+        step = np.concatenate([np.zeros(30), np.ones(30) * 5])
+        matrix = np.column_stack([step, step * 0.5 + 1])
+        bkps = ts.joint_change_points(matrix, n_bkps=1)
+        self.assertEqual(bkps[-1], 60)
+        self.assertTrue(28 <= bkps[0] <= 32)
+
+    def test_1d_input_is_accepted(self):
+        signal = np.concatenate([np.zeros(30), np.ones(30) * 5])
+        self.assertEqual(ts.joint_change_points(signal, n_bkps=1)[-1], 60)
+
+    def test_rbf_detects_shared_jump_at_many_columns(self):
+        # Kernel cost is dimension-pooled: the penalty must NOT scale with d or it misses real breaks.
+        rng = np.random.default_rng(20)
+        cols = [np.concatenate([np.zeros(60), np.ones(60) * 5]) + rng.normal(0, 0.3, 120)
+                for _ in range(10)]
+        bkps = ts.joint_change_points(np.column_stack(cols), model="rbf")
+        self.assertTrue(any(55 <= b <= 65 for b in bkps[:-1]), bkps)
+
+    def test_l2_penalty_scales_with_dimension_so_noise_is_not_shredded(self):
+        # Additive cost grows with d; the d-scaled penalty must keep pure noise from over-segmenting.
+        rng = np.random.default_rng(21)
+        matrix = rng.normal(0, 1.0, size=(120, 10))
+        bkps = ts.joint_change_points(matrix, model="l2")
+        self.assertLessEqual(len(bkps) - 1, 3, bkps)  # a few spurious cuts at most, not shredded
+
+
+@unittest.skipUnless(__import__("importlib").util.find_spec("hmmlearn"), "hmmlearn not installed")
+class JointRegimePath(unittest.TestCase):
+    def test_path_length_matches_input(self):
+        rng = np.random.default_rng(12)
+        calm = rng.normal(0, 0.1, size=(40, 3))
+        wild = rng.normal(0, 2.0, size=(40, 3))
+        matrix = np.concatenate([calm, wild])
+        path = ts.joint_regime_path(matrix, n_states=2)
+        self.assertEqual(len(path), len(matrix))
+        self.assertTrue(all(isinstance(s, int) for s in path))
+
+    def test_short_input_returns_single_phase(self):
+        self.assertEqual(ts.joint_regime_path(np.zeros((2, 3)), n_states=2), [0, 0])
+
+    def test_independent_columns_still_label_every_step(self):
+        rng = np.random.default_rng(13)
+        matrix = np.column_stack([np.cumsum(rng.normal(size=60)) for _ in range(3)])
+        path = ts.joint_regime_path(matrix, n_states=3)
+        self.assertEqual(len(path), 60)
+
+
 if __name__ == "__main__":
     unittest.main()
