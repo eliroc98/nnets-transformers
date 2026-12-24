@@ -178,9 +178,9 @@ def change_points(series, model="rbf", penalty=None, n_bkps=None, log_transform=
         x = np.log(x - np.nanmin(x) + 1e-6)
     signal = x.reshape(-1, 1)
     if n_bkps is not None:
-        return ruptures.Binseg(model=model, min_size=min_size).fit(signal).predict(n_bkps=n_bkps)
+        return ruptures.Binseg(model=model, min_size=min_size, jump=1).fit(signal).predict(n_bkps=n_bkps)
     pen = penalty if penalty is not None else float(np.log(len(x)) * np.nanvar(x) + 1e-9)
-    return ruptures.Pelt(model=model, min_size=min_size).fit(signal).predict(pen=pen)
+    return ruptures.Pelt(model=model, min_size=min_size, jump=1).fit(signal).predict(pen=pen)
 
 
 def hmm_regimes(series, n_states=3, method="difference", n_iter=100, seed=0):
@@ -239,10 +239,10 @@ def joint_change_points(matrix, model="rbf", n_bkps=None, log_transform=False, m
         x = np.log(x - np.nanmin(x, axis=0) + 1e-6)
     n, d = x.shape
     if n_bkps is not None:
-        return ruptures.Binseg(model=model, min_size=min_size).fit(x).predict(n_bkps=n_bkps)
+        return ruptures.Binseg(model=model, min_size=min_size, jump=1).fit(x).predict(n_bkps=n_bkps)
     factor = 1 if model in _POOLED_COST_MODELS else d
     pen = float(factor * np.log(n) * np.nanmean(np.nanvar(x, axis=0)) + 1e-9)
-    return ruptures.Pelt(model=model, min_size=min_size).fit(x).predict(pen=pen)
+    return ruptures.Pelt(model=model, min_size=min_size, jump=1).fit(x).predict(pen=pen)
 
 
 def joint_regime_path(matrix, n_states=3, method="difference", n_iter=100, seed=0):
