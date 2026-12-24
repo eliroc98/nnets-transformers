@@ -23,14 +23,22 @@ def hub_set(values, quantile=.95):
 
     A real quantile in [0,1] selects the components strictly above that linear quantile; the
     `ELBOW_QUANTILE` sentinel instead takes the elbow top-k — the k components down to the scree
-    elbow (parameter-free). Unlike the quantile cut, the elbow set is never empty while any
-    component exists, so downstream series (composition, churn) span the whole trajectory."""
+    elbow (parameter-free). The elbow set spans the whole trajectory while a genuine hub tail exists,
+    but a flat distribution has no hub structure: when every value is (near-)identical — e.g.
+    betweenness is 0 for all components under mean-pos ablation — the elbow is undefined, and the
+    scree curve's farthest-from-chord point degenerates to index 0, which would otherwise report the
+    first-sorting component (usually hook_embed) as a spurious hub. We return an empty set there, as
+    the quantile cut already does for ties, so no node is invented from a tie."""
     series = pd.Series(values, dtype=float).dropna()
     if series.empty:
         return set()
     if quantile == ELBOW_QUANTILE:
         order = series.sort_values(ascending=False)
-        knee = elbow_index(order.to_numpy())
+        arr = order.to_numpy()
+        spread = float(arr[0] - arr[-1])
+        if spread <= 1e-12 * (abs(float(arr[0])) + 1.0):  # no variation -> no hub tail
+            return set()
+        knee = elbow_index(arr)
         return set(order.index[:max(1, (knee + 1) if knee is not None else 1)])
     return upper_tail(series, quantile)
 

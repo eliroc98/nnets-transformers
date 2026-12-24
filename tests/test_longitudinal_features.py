@@ -31,6 +31,21 @@ class HubSet(unittest.TestCase):
     def test_elbow_on_tiny_input_keeps_at_least_one(self):
         self.assertEqual(len(hub_set(pd.Series({"a": 1.0, "b": 2.0}), ELBOW_QUANTILE)), 1)
 
+    def test_elbow_empty_when_all_values_zero(self):
+        # betweenness is 0 for every component under mean-pos: no hub tail, so invent nothing
+        # (previously returned the first-sorting component, usually hook_embed).
+        values = pd.Series({"hook_embed": 0.0, "a": 0.0, "b": 0.0, "c": 0.0})
+        self.assertEqual(hub_set(values, ELBOW_QUANTILE), set())
+
+    def test_elbow_empty_when_all_values_equal_nonzero(self):
+        values = pd.Series({"a": 3.0, "b": 3.0, "c": 3.0, "d": 3.0})
+        self.assertEqual(hub_set(values, ELBOW_QUANTILE), set())
+
+    def test_elbow_nonempty_with_a_single_dominant_node(self):
+        # A genuine tail (one node clearly above a flat floor) must still yield a hub.
+        values = pd.Series({"a": 10.0, "b": 0.0, "c": 0.0, "d": 0.0})
+        self.assertTrue(hub_set(values, ELBOW_QUANTILE))
+
 
 class Concentration(unittest.TestCase):
     def test_gini_zero_for_uniform(self):
