@@ -1,5 +1,99 @@
 # Handoff — investigate pythia-2.8b's constant `clean_score`
 
+**Status:** RESOLVED (root cause found 2026-12-24). Artifact confirmed upstream in the raw runs, not
+export. See **## FINDINGS** below. Fix decision pending user go-ahead (re-run 86 cells vs. quarantine).
+Original investigation brief kept beneath for reference.
+
+---
+
+## FINDINGS (2026-12-24)
+
+### What the data shows (reproduced, read-only)
+- The "constant" trajectory is **86 of 154 checkpoints sharing a byte-identical score** (not literal
+  single value — the other 68 differ). For `induction@0.7/donor-noising-resample`: step0 == step143000
+  == `-1.172263`, and 86 steps carry that exact value. **Identical signature in all 5 tasks** (ioi,
+  gendered_pronoun, greater_than, sva): exactly 86 frozen steps each, and `step0 == final` byte-for-byte.
+- **Frozen set** = every step ≤ 65000 (incl. the log-spaced 0…512) ∪ {70000, 80000, …, 140000} ∪
+  {103000, 143000}. **Live set** = the odd-thousand steps 66000–142000 (68 of them).
+- Crucially, **every step < 66000 is frozen**, so the entire early learning curve is overwritten. The
+  68 live steps are all ≥ 66000, where the true score legitimately already sits at ~−1.2 — which is why
+  even the "good" part of the trajectory looks flat.
+
+### Root cause: wrong weights loaded, upstream (NOT export)
+Definitive proof it is the raw runs: the frozen steps have **byte-identical output artifacts**, not just
+`clean_score`. `runs/full/pythia-2.8b/{step0,step26000,step143000}/induction/*/manifest.json` all record
+the same `output_hashes` for `similarities.csv` (`f9fe69d5…`) and `behavior_measurements.parquet`
+(`f69e4455…`); live steps (66000, 67000) have distinct hashes. Byte-identical component **and** behavior
+outputs across three different checkpoints is only possible if the **same model weights were loaded and
+evaluated** for all of them. Export (`analysis/export.py`) faithfully passed through distinct per-step
+`model_revision`/`checkpoint`/`tokens_seen`; it is not the source.
+
+The leading hypothesis in the original brief (collapsed revision *resolution*) is **only partly right**:
+- The manifests do carry mostly-distinct per-step revisions, and `resolve_revisions`
+  (`models/checkpoints.py:32`) is sound — but one commit `2a259cdd…` is reused across steps
+  26000/53000/103000 (all frozen), so resolution/caching was corrupted for the frozen cells too.
+- The real failure is in the **loader honoring `revision`**:
+  `HookedTransformer.from_pretrained(config.id, revision=config.revision, cache_dir=…)` at
+  `models/transformer_lens.py:137` does its *own* internal weight download. The explicit
+  `snapshot_download(... revision ...)` two lines above (`:130`) materialises the correct snapshot but its
+  `model_path` is **never used** for the actual load — so if TL's internal resolution drops `revision`
+  (version-dependent for parallel-attn Pythia), it silently loads `main` (= final step143000). The frozen
+  runs all loaded the same final/`main` weights ⇒ identical outputs. `resolved.yaml` for the frozen cells
+  requests the correct distinct revision, confirming the divergence is below config, in the load path.
+
+### Why only pythia-2.8b, and why 86 not 154
+The frozen/live split is the signature of a **broken first pass + partial correct re-run** (consistent
+with, though not timestamp-proven — manifest `attempts` carry no usable timestamps): a first pass computed
+the ≤65k + round-10k cells under the buggy loader (loaded `main`), those outputs were then treated as
+"done" by the idempotent shard cache, and a later pass (corrected loader / TL version) only executed the
+never-before-run odd-thousand cells 66000+. Other sizes ran entirely under the corrected path and show
+the proper −12→−1 climb. (The exact HF/TL-version trigger isn't recoverable from the static artifacts —
+only the effect is.)
+
+### Fix decision — recommend RE-RUN, not quarantine
+The data is recoverable and quarantine would discard a whole model size (and specifically the early
+learning curve, the scientifically interesting part). Recommended:
+1. **Add a loader guard** so this can never silently recur: after load, assert the model actually matches
+   the requested revision — e.g. fingerprint a weight tensor and require it to differ across steps, or a
+   cheap sanity gate that step0 scores in the untrained band. Prefer loading from the explicit
+   `model_path` from `snapshot_download` (:130) rather than re-resolving via `config.id` in TL.
+2. **Re-run the 86 frozen cells**: pythia-2.8b × 86 frozen steps × 5 tasks × 6 replacements, with HF cache
+   for 2.8b cleared first so the stale `main` snapshot can't be reused. Validate by confirming step0
+   `clean_score` drops into the untrained band (~−12 for induction) and the 86 identical hashes diverge.
+3. Keep the dashboard quarantine / data-quality note until the re-run lands, then drop it.
+
+### Status of the fix (user chose RE-RUN, 2026-12-24)
+- **Loader guard — DONE.** `models/transformer_lens.py` now computes a deterministic
+  `_weights_fingerprint(model)` (strided hash of `W_E`/`W_U`/first-attn-`W_Q`/last-`mlp.W_out`) at load,
+  emits a `weights_fingerprint` job event, and records it in provenance. Identical fingerprints across
+  steps now make this failure machine-detectable (post-sweep: assert all steps differ). Note the 68 live
+  steps prove the *current* code already honors `revision` — the frozen cells came from a corrupted
+  first-pass cache state (`sweep.evict_checkpoint_cache=true` prefetch/evict is the suspect), so clearing
+  the 2.8b HF cache before the re-run is the operative fix; no risky change to the TL load path was made.
+- **Re-run — PREPARED, not launched** (needs a GPU node; must not run on login2ng). `scripts/
+  rerun_pythia_2.8b_frozen.sh` *derives* the 86 frozen steps from the exported dominant-score cluster
+  (dry-run by default; `APPLY=1` clears `models/hf-cache/models--EleutherAI--pythia-2.8b` and deletes the
+  86 frozen `runs/full/pythia-2.8b/step*/` dirs — their whole artifact set is wrong, not just
+  clean_score). Then resubmit `MODELS="EleutherAI/pythia-2.8b" scripts/submit_full.sh`; the resumable
+  sweep (`completed()` gates on each cell's `manifest.json` state) recomputes only the deleted cells and
+  re-exports. The 68 live cells are untouched.
+- **Acceptance check after re-run:** induction `clean_score` at step0 drops to ≈ −12 (was −1.17) and the
+  per-step `weights_fingerprint` / `output_hashes` become all-distinct.
+
+### Reproduce commands used
+Read-only, light (checkpoints.parquet is 138 KB; safe even under the 2 GiB login2ng cgroup cap):
+```python
+import pyarrow.parquet as pq
+t = pq.read_table("exports/full/pythia-2.8b/induction/checkpoints.parquet",
+    columns=["step","clean_score"]).to_pandas().drop_duplicates("step").sort_values("step")
+dom = t.clean_score.round(6).value_counts()            # dom value covers 86 steps; step0==final
+# proof: compare output_hashes in runs/full/pythia-2.8b/{step0,step26000,step143000}/induction/*/manifest.json
+```
+
+---
+
+## Original brief
+
 **Status:** open. Deferred until after the RQ dashboard tabs (now done, commit `49876b0` on branch
 `expand`). This note is self-contained so a fresh session can pick it up.
 

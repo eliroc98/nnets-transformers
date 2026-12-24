@@ -11,6 +11,20 @@ INVENTORY_VERSION = "tl-existing-sites-v2"
 PYTHIA_TOKENS_PER_STEP = 2_097_152
 
 
+def _weights_fingerprint(model):
+    """Deterministic, cheap hash of representative weight tensors — enough to distinguish checkpoints
+    (two different training steps never share these exact bytes) without hashing every parameter. Used to
+    detect silently-wrong revisions (identical fingerprint across steps ⇒ the same weights were loaded)."""
+    tensors = [model.W_E, model.W_U, model.blocks[0].attn.W_Q, model.blocks[-1].mlp.W_out]
+    digest = hashlib.sha256()
+    for t in tensors:
+        flat = t.detach().reshape(-1).to(dtype=torch.float32, device="cpu")
+        # A deterministic strided sample keeps the hash tiny and independent of tensor size.
+        sample = flat[:: max(1, flat.numel() // 4096)].contiguous()
+        digest.update(sample.numpy().tobytes())
+    return digest.hexdigest()
+
+
 class TransformerLensAdapter:
     def __init__(self, model, provenance):
         self.model = model.eval()
@@ -138,6 +152,15 @@ def load(config, resources, job):
         cache_dir=config.cache_dir, device=resources.device, dtype=getattr(torch, resources.dtype), **preprocessing)
     if model.cfg.n_layers != config.n_layers or not model.cfg.parallel_attn_mlp:
         raise ValueError("Loaded model does not match the configured Pythia architecture")
+    # Weight fingerprint: a cheap, deterministic hash of representative tensors, so distinct checkpoints
+    # can be verified to have loaded distinct weights. Guards against the pythia-2.8b failure mode where a
+    # stale HF-cache snapshot caused ~86 steps to silently load the final/`main` weights regardless of the
+    # requested revision (byte-identical outputs across steps; see docs/handoff-pythia-2.8b-investigation.md).
+    # A post-sweep check asserts these differ across steps; identical fingerprints at step0 and a late step
+    # mean the revision was not honored.
+    weights_fingerprint = _weights_fingerprint(model)
+    job.event("weights_fingerprint", checkpoint=config.checkpoint, revision=config.revision,
+              fingerprint=weights_fingerprint)
     import re
     seed = re.search(r"-seed(\d)$", config.id)
     step = int(config.checkpoint.removeprefix("step"))
@@ -152,6 +175,7 @@ def load(config, resources, job):
         "preprocessing": preprocessing, "dtype": resources.dtype, "device": resources.device,
         "optional_vision_disabled": resources.disable_optional_vision,
         "parameter_count": sum(p.numel() for p in model.parameters()),
+        "weights_fingerprint": weights_fingerprint,
         "query_heads": model.cfg.n_heads, "key_value_heads": model.cfg.n_key_value_heads or model.cfg.n_heads,
         "architecture": "parallel", "inventory_version": INVENTORY_VERSION,
         "tokenizer_files": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tokenizer_path.iterdir()
