@@ -658,9 +658,10 @@ def rq2_overlap(series_by_pair, log_x=True):
     return figure
 
 
-def rq2_turnover_table(grid, dark=False):
-    """RQ2: the headline churn↔score result as a heatmap-coloured, scrollable table — one row per
-    task, columns grouped by centrality metric then model size, cell = lag-0 cross-correlation."""
+def rq2_turnover_table(grid, dark=False, quantity="churn"):
+    """RQ2: a headline lag-0 ↔ score result as a heatmap-coloured, scrollable table — one row per
+    task, columns grouped (by centrality metric, or by hub component type) then model size, cell =
+    lag-0 cross-correlation. `quantity` names the correlated series in the caption (churn / composition)."""
     cells, metrics = grid["cells"], grid["metrics"]
     models, tasks = grid["models"], grid["tasks"]
     if not cells or not models or not metrics:
@@ -695,7 +696,7 @@ def rq2_turnover_table(grid, dark=False):
         body.append(html.Tr(row))
     table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
                        style={"borderCollapse": "collapse", "fontFamily": SANS})
-    caption = html.Div(f"lag-0 churn ↔ behavioral-score correlation · {STAR} = beyond the ±1.96/√n_eff "
+    caption = html.Div(f"lag-0 {quantity} ↔ behavioral-score correlation · {STAR} = beyond the ±1.96/√n_eff "
                        f"band · see the per-task heatmaps below for the full lead-lag profile", className="note")
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
 

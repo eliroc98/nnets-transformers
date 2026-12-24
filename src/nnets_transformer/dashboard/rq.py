@@ -362,6 +362,53 @@ def grid_turnover(repository, threshold, replacement, quantile=.95, method="diff
             "crosscorr": {"tasks": tasks, "lags": lags or [], "per_task": per_task}}
 
 
+def grid_composition_dynamics(repository, threshold, replacement, metric, quantile=.95,
+                              method="difference", max_lag=5):
+    """RQ2: prewhitened cross-correlation of each hub component-TYPE fraction against the behavioral
+    score, for every (task, size) — the time-series analysis of the composition panel.
+
+    Answers "when the hubs shift toward a component type (attn q/k/v/z, mlp, embed, logit), does that
+    lead or lag performance change?". Mirrors grid_turnover exactly (same return shape), so the same
+    table and per-task lead-lag heatmaps render it: a lag-0 summary per (task, size, type) plus the
+    full lag curve per model×type, grouped by task. The fractions are compositional (they sum to 1 per
+    step), so a type's rise is another's fall — read the signs as relative shifts, not independent."""
+    frame = latest_full_exports(repository)
+    cells, types_seen, per_task, lags = {}, [], {}, None
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        tf = _features(repository, row.export_id, tid, threshold)
+        if tf.empty:
+            continue
+        score = tf.set_index("step").oriented_clean_score
+        comp = repository.select(row.export_id, "hub_composition", tid,
+                                 threshold=threshold, metric=metric, quantile=quantile)
+        if comp.empty:
+            continue
+        pivot = comp.pivot_table(index="step", columns="type", values="fraction", aggfunc="first").fillna(0)
+        entries = per_task.setdefault(row.task, [])
+        for ctype in pivot.columns:
+            steps = [s for s in pivot.index.tolist() if s in score.index]
+            if len(steps) < 5:
+                continue
+            frac = np.nan_to_num(pivot[ctype].reindex(steps).to_numpy(float))
+            cc = ts.cross_correlation(frac, score.reindex(steps).to_numpy(float), max_lag, method)
+            lags = cc["lags"]
+            cells[(row.task, row.model, ctype)] = {"lag0": cc["lag0"], "band": cc["band"],
+                                                   "peak_lag": cc["peak_lag"], "peak_value": cc["peak_value"]}
+            entries.append({"model": row.model, "metric": ctype, "values": cc["values"], "band": cc["band"]})
+            if ctype not in types_seen:
+                types_seen.append(ctype)
+    tasks = sorted(per_task, key=task_key)
+    for task in tasks:
+        per_task[task] = sorted(per_task[task], key=lambda e: (model_size_key(e["model"]), e["metric"]))
+    return {"cells": cells, "metrics": sorted(types_seen),
+            "models": sorted({m for _, m, _ in cells}, key=model_size_key),
+            "tasks": sorted({t for t, _, _ in cells}, key=task_key),
+            "crosscorr": {"tasks": tasks, "lags": lags or [], "per_task": per_task}}
+
+
 def grid_composition(repository, threshold, replacement, metric, quantile=.95, order="task"):
     """RQ2: hub component-type composition for every (task, size), ordered for a stacked grid.
 

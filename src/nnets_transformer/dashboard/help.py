@@ -93,6 +93,23 @@ HELP_TEXT = {
                 "bands mean a fixed division of roles. Reading down the aligned rows shows how the "
                 "composition shifts across sizes (or tasks) at the same training step.",
     },
+    "rq2_composition_cc": {
+        "method": "Prewhitened cross-correlation of each hub component-type fraction (the shares in the "
+                  "composition panel above — attn q/k/v/z, mlp, embed, logit) against the behavioral "
+                  "score, across lags of ±L checkpoints, for every task and model size. A heatmap-coloured "
+                  "table gives the lag-0 correlation per (task, size, type); the per-task heatmaps below "
+                  "show the full lead-lag profile, rows grouped by model size then component type.",
+        "how": "The composition fractions are first-differenced (or AR(1)/levels, per the prewhitening "
+               "toggle) to strip the shared training trend, then correlated with the differenced score at "
+               "each lag — the same lead-lag machinery as the turnover and RQ1 analyses. Because the "
+               "fractions sum to 1 at every step, a type's rise is mechanically another's fall, so read "
+               "the signs as relative shifts in the hub mix, not as independent effects.",
+        "read": "A positive lag means the hubs shifting toward that component type leads performance "
+                "change; a negative lag means it follows. A star marks |correlation| beyond that setting's "
+                "±1.96/√n_eff band. A warm lag-0 cell for, say, mlp means checkpoints where the hubs tilt "
+                "toward MLPs coincide with performance gains. Switch the hub-set definition (quantile vs "
+                "elbow) to check the pattern is not an artefact of the cut.",
+    },
     "rq2_overlap": {
         "method": "Jaccard overlap of hub sets for every task pair at each checkpoint (one model size), "
                   "as a pairs×step heatmap. The table beneath lists each task's hub nodes at the selected "

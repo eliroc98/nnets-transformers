@@ -83,6 +83,13 @@ def main():
     items = rq.grid_composition(repository, threshold, repl, metric, 0.95, "task")
     print(f"RQ2 grid composition: {len(items)} plots (order=task)")
     _fig(figures.rq2_composition_grid(items, "task"))
+    cgrid = rq.grid_composition_dynamics(repository, threshold, repl, metric, 0.95, "difference", 5)
+    print(f"RQ2 composition dynamics: {len(cgrid['cells'])} cells · {len(cgrid['tasks'])} tasks · "
+          f"types {cgrid['metrics']}")
+    assert figures.rq2_turnover_table(cgrid, quantity="hub composition fraction") is not None
+    for task in cgrid["crosscorr"]["tasks"]:
+        _fig(figures.rq1_crosscorr_task(task, cgrid["crosscorr"]["per_task"][task],
+                                        cgrid["crosscorr"]["lags"], title=f"RQ2 composition ↔ score · {task}"))
     elbow_items = rq.grid_composition(repository, threshold, repl, metric, rq.ELBOW_QUANTILE, "model")
     elbow_steps = max((len(it["df"].step.unique()) for it in elbow_items), default=0)
     print(f"RQ2 grid composition (elbow top-k): {len(elbow_items)} plots · max steps/plot {elbow_steps}")
