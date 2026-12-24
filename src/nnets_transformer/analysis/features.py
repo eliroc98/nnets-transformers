@@ -18,7 +18,8 @@ GRAPH_KEYS = ["trajectory_id", "threshold", "resolution", "graph_version"]
 MIN_LIVE_EDGES = 1
 QUANTILES = (.90, .95, .99)
 # Hub-set definitions materialised in the feature tables: the linear quantiles plus the elbow top-k
-# (ELBOW_QUANTILE sentinel), which is never empty while components exist and so spans all training.
+# (ELBOW_QUANTILE sentinel), which spans all training wherever a hub tail exists but is empty on a
+# flat distribution (e.g. a centrality that is 0 for every component).
 HUB_QUANTILES = (*QUANTILES, ELBOW_QUANTILE)
 
 
