@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import math
 import os
 import pandas as pd
 import networkx as nx
@@ -22,6 +23,29 @@ def parquet(path, frame):
 
 KEYS = ["run_id", "trajectory_id", "checkpoint", "step", "tokens_seen"]
 GRAPH_KEYS = ["threshold", "resolution", "graph_version"]
+
+
+def capability_scores(scores, metric):
+    """Bounded 'higher = more capable' summaries from per-example clean scores (metric-aware).
+
+    Returns (accuracy, normp):
+      accuracy = fraction preferring the correct answer (sign of the margin). Undefined for
+                 target_log_probability (no argmax stored), so returned as None there.
+      normp    = mean normalized P(correct): sigmoid (logit_difference) / (x+1)/2 clamped
+                 (probability_group_difference) / exp (target_log_probability). Bounded [0,1].
+    """
+    scores = list(scores)
+    if not scores:
+        return None, None
+    n = len(scores)
+    if metric == "target_log_probability":
+        return None, sum(math.exp(min(v, 0.0)) for v in scores) / n
+    if metric == "probability_group_difference":
+        return (sum(v > 0 for v in scores) / n,
+                sum(min(max((v + 1) / 2, 0.0), 1.0) for v in scores) / n)
+    # logit_difference (and any unbounded margin): sigmoid is P(correct vs foil) for the 2-way softmax
+    return (sum(v > 0 for v in scores) / n,
+            sum(1.0 / (1.0 + math.exp(-v)) for v in scores) / n)
 
 
 def behavior_summary(rows, epsilon):
@@ -102,18 +126,21 @@ def normalize(roots, output, graph_config, job, thresholds=None, quantile=.95, i
         summaries, components, edges, behaviors, activations, inventories = [], [], [], [], [], []
         keys = {k: common[k] for k in KEYS} if slim else common
         sample_scores = {}
+        metric_name = None
         if manifest.get("compaction"):
             # Per-record activations were removed; behavior rows are kept in Parquet.
             rows = pd.read_parquet(root / "behavior_measurements.parquet").to_dict("records")
             for row in rows:
                 behaviors.append(row)
                 sample_scores[row["example_id"]] = row["clean_score"]
+                metric_name = row.get("metric", metric_name)
             records = ()
         else:
             records = iter_records(root, manifest)
         for record in records:
             behaviors.append({"example_id": record["example_id"], "intervention_id": record["intervention_id"], **record["behavior"]})
             sample_scores[record["example_id"]] = record["behavior"]["clean_score"]
+            metric_name = record["behavior"].get("metric", metric_name)
             for observation in (record["activations"] if include_activations else ()):
                 activations.append(keys | {"example_id": record["example_id"], "source": record["intervention_id"],
                                              "target": observation["observation_id"], **observation})
@@ -121,6 +148,9 @@ def normalize(roots, output, graph_config, job, thresholds=None, quantile=.95, i
         for component in fresh["inventory"]:
             inventories.append(keys | {"component": component.id, "layer": component.layer,
                                           "head": component.head, "site": component.site})
+        clean_values = list(sample_scores.values())
+        clean_mean = sum(clean_values) / len(clean_values) if clean_values else None
+        clean_accuracy, clean_normp = capability_scores(clean_values, metric_name)
         for threshold in thresholds:
             graph = build_graph(frame, inventory=fresh["inventory"], threshold=threshold, version=graph_config.version,
                 architecture=fresh["architecture"], resolution=graph_config.resolution, epsilon=graph_config.epsilon)
@@ -131,7 +161,7 @@ def normalize(roots, output, graph_config, job, thresholds=None, quantile=.95, i
             summaries.append(full | {"num_nodes": len(graph), "active_nodes": graph.graph["active_nodes"],
                 "num_edges": graph.number_of_edges(), "density": nx.density(graph),
                 "admissible_density": graph.graph["admissible_density"],
-                "clean_score": sum(sample_scores.values())/len(sample_scores) if sample_scores else None,
+                "clean_score": clean_mean, "clean_accuracy": clean_accuracy, "clean_normp": clean_normp,
                 "sample_count": len(sample_scores)})
             for metric, values in centralities(graph).items():
                 for component, value in values.items():

@@ -38,8 +38,9 @@ def trajectory_features(checkpoints, behavior):
     rows = checkpoints.copy()
     rows["oriented_clean_score"] = rows.clean_score * rows.trajectory_id.map(metric).map(orientation)
     rows["is_live"] = (rows.active_nodes > 0) & (rows.num_edges >= MIN_LIVE_EDGES)
+    # clean_accuracy / clean_normp are already "higher = more capable" (bounded), so no orientation.
     columns = ["trajectory_id", "threshold", "step", "task", "replacement_condition",
-               "clean_score", "oriented_clean_score", "is_live", *GRAPH_LEVEL]
+               "clean_score", "oriented_clean_score", "clean_accuracy", "clean_normp", "is_live", *GRAPH_LEVEL]
     return rows[[c for c in columns if c in rows.columns]].reset_index(drop=True)
 
 
@@ -88,6 +89,12 @@ def phase_signal_series(trajectory_features, metric_features):
         group = group.sort_values("step")
         steps = group.step.astype(int).tolist()
         signals = {"behavioral score": group.oriented_clean_score.to_numpy(float)}
+        # Capability variants as their own signals so the precomputed regimes (and RQ3 phase detection)
+        # cover whichever score type the user selects. Guarded so older exports without them still work.
+        if "clean_normp" in group.columns:
+            signals["capability: P(correct)"] = group.clean_normp.to_numpy(float)
+        if "clean_accuracy" in group.columns and group.clean_accuracy.notna().any():
+            signals["capability: accuracy"] = group.clean_accuracy.to_numpy(float)
         for column in graph:
             signals[column] = group[column].to_numpy(float)
         rows = metric[(metric.trajectory_id == tid) & (metric.threshold == threshold)]
