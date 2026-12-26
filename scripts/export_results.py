@@ -27,6 +27,9 @@ def main():
     parser.add_argument("--runs", type=Path, default=Path("runs/full"))
     parser.add_argument("--exports", type=Path, default=Path("exports/full"))
     parser.add_argument("--model", action="append", help="model folder name (repeatable); default: all")
+    parser.add_argument("--task", action="append", help="task name (repeatable); default: all. Lets a "
+                        "single model's tasks be exported in parallel across jobs (each task is an "
+                        "independent, atomically-swapped output dir).")
     parser.add_argument("--thresholds", default="0.1,0.3,0.5,0.7")
     parser.add_argument("--log-root", default="logs")
     args = parser.parse_args()
@@ -43,6 +46,8 @@ def main():
                 sweep = json.loads((model / "sweep.json").read_text())
                 compacting = sweep.get("compact", "none") != "none"
                 for task in sorted({p.name for p in model.glob("step*/*") if p.is_dir()}):
+                    if args.task and task not in args.task:
+                        continue
                     cells = sorted(c for c in model.glob(f"step*/{task}/*") if finished(c, compacting))
                     if cells:
                         groups.append((model.name, task, cells))
