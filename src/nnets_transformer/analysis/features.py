@@ -100,25 +100,43 @@ def phase_signal_series(trajectory_features, metric_features):
     return out
 
 
-def hmm_regime_features(trajectory_features, metric_features, states=PHASE_HMM_STATES):
+def _hmm_fit_one(task):
+    """One HMM regime-path fit (module-level so it is picklable for a process pool)."""
+    tid, threshold, name, clean, n_states, steps = task
+    try:
+        labels = regime_path(clean, n_states=n_states)
+    except Exception:
+        labels = [0] * len(clean)
+    return {"trajectory_id": tid, "threshold": float(threshold), "signal": name,
+            "n_states": int(n_states), "steps": list(map(int, steps)),
+            "states": list(map(int, labels))}
+
+
+def hmm_regime_features(trajectory_features, metric_features, states=PHASE_HMM_STATES, jobs=1):
     """Precompute HMM regime paths per (trajectory_id, threshold, signal, n_states).
 
     HMM is the only phase detector too slow to run on render (~0.3 s per fit); materialising it here
     lets the RQ3 grid read instead of refit. Deterministic (fixed seed), so stored paths equal the
     live fit. The change-point detectors stay cheap and are left to run on demand.
+
+    The fits are independent, so `jobs > 1` spreads them across a process pool. `pool.map` preserves
+    order, so the output is identical to the sequential path regardless of worker count.
     """
-    rows = []
+    tasks = []
     for (tid, threshold), (steps, signals) in phase_signal_series(trajectory_features, metric_features).items():
         for name, values in signals.items():
             clean = np.nan_to_num(np.asarray(values, dtype=float))
             for n_states in states:
-                try:
-                    labels = regime_path(clean, n_states=n_states)
-                except Exception:
-                    labels = [0] * len(clean)
-                rows.append({"trajectory_id": tid, "threshold": float(threshold), "signal": name,
-                             "n_states": int(n_states), "steps": list(map(int, steps)),
-                             "states": list(map(int, labels))})
+                tasks.append((tid, threshold, name, clean, n_states, steps))
+    if jobs and jobs > 1 and len(tasks) > 1:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        # "spawn" (not fork): the caller has already touched BLAS/pyarrow thread pools, and forking
+        # that state deadlocks. Spawn starts clean workers; worker fns are module-level so they import.
+        with ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
+            rows = list(pool.map(_hmm_fit_one, tasks, chunksize=max(1, len(tasks) // (jobs * 4) or 1)))
+    else:
+        rows = [_hmm_fit_one(task) for task in tasks]
     return pd.DataFrame(rows, columns=["trajectory_id", "threshold", "signal", "n_states", "steps", "states"])
 
 
