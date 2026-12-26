@@ -565,8 +565,26 @@ def rq1_regression_table(regression, dark=False):
     head_sub = {**base_td, "fontFamily": SANS, "color": muted}
     corner = {**base_td, "textAlign": "left", "fontWeight": "600", "color": muted}
 
+    def significant(t):
+        return t is not None and not math.isnan(t) and abs(t) > 2
+
+    # Denominator: settings with a fit. A constant behavioral score (adj R² undefined) has none, so
+    # no predictor could ever be significant there.
+    fitted = [cell for cell in cells.values()
+              if cell.get("adj_r2") is not None and not math.isnan(cell["adj_r2"])]
+    total, unfitted = len(fitted), len(cells) - len(fitted)
     head1 = [html.Th("Task", rowSpan=2, style=corner)]
-    head1 += [html.Th(label, colSpan=len(models), style=head_group) for label, _, _ in groups]
+    for label, kind, predictor in groups:
+        if kind != "div":
+            head1.append(html.Th(label, colSpan=len(models), style=head_group))
+            continue
+        n_sig = sum(significant(cell["t"].get(predictor)) for cell in fitted)
+        n_fit = sum(not math.isnan(cell["coef"].get(predictor, float("nan"))) for cell in fitted)
+        excluded = f"; {unfitted} with a constant score excluded" if unfitted else ""
+        head1.append(html.Th([label, html.Span(f" ({n_sig}/{total})", style={"fontWeight": "400"})],
+                             colSpan=len(models), style=head_group,
+                             title=f"{label}: |t| > 2 in {n_sig} of {total} fitted configurations "
+                                   f"(kept in the fit in {n_fit}{excluded})"))
     head2 = [html.Th(_size_label(m), style=head_sub) for _ in groups for m in models]
 
     missing_bg = _rgba(muted, .14)  # distinct tint for "no regression at all for this setting"
@@ -613,12 +631,182 @@ def rq1_regression_table(regression, dark=False):
         f"{regression['n_settings']} settings · standardized coefficients (first-differenced unless "
         f"noted){rank_note}. ",
         html.Span(f"{STAR} = |t|>2", title="significant"), " · ",
+        html.Span("(x/tot) in a header = significant in x of tot configurations",
+                  title="tot = (task, size) settings with a fit; constant-score settings are excluded"), " · ",
         html.Span("· = aliased", title="collinear with a kept predictor — read its effect from that one"), " · ",
         html.Span("× = constant", title="no variation in this setting"), " · ",
         html.Span("shaded = no data", title="no regression for this setting"), " · ",
         html.Span("— adj R² = constant behavioral score", title="nothing to explain"),
     ], className="note")
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
+
+
+# One hue per topology metric in the equation view (mean and median of a metric share it). The
+# palette's last entry equals the muted grey used for non-significant terms, so it is left out and
+# the remaining hues are extended by a teal, a magenta and a coral.
+TERM_PALETTE = (*PALETTE[:7], "#2a7f7f", "#b0457a", "#d1495b")
+TERM_PALETTE_DARK = (*PALETTE_DARK[:7], "#5fb8b8", "#e07aaa", "#f07c8c")
+EQUATION_LHS = {"difference": "Δ score", "ar1": "AR(1) residual of score", "none": "score"}
+
+
+def _term_colors(predictors, dark=False, cells=None):
+    """Stable metric -> colour map: predictors are already grouped by metric (order_predictors).
+    With `cells`, only metrics kept in at least one fit get a hue (always-aliased ones never show)."""
+    palette = TERM_PALETTE_DARK if dark else TERM_PALETTE
+    if cells is not None:
+        predictors = [p for p in predictors
+                      if any(not math.isnan(c["coef"].get(p, float("nan"))) for c in cells.values())]
+    bases = list(dict.fromkeys(p.partition(" (")[0] for p in predictors))
+    return {base: palette[i % len(palette)] for i, base in enumerate(bases)}
+
+
+def rq1_equations(regression, method="difference", dark=False):
+    """RQ1 regression written out as one equation per (task, model size).
+
+    Each term is `±coef · metric`, coloured by metric (mean and median of a metric share a hue) so
+    the same predictor can be followed across equations; terms with |t| ≤ 2 are greyed out, and
+    aliased/constant predictors (not in that setting's fit) are left out of the equation and listed
+    in its tooltip. Terms keep the canonical predictor order so equations line up for comparison."""
+    cells, models = regression["cells"], regression["models"]
+    tasks, predictors = regression["tasks"], regression["predictors"]
+    if not cells or not models:
+        return html.Div("No settings with feature tables for this threshold / ablation.", className="note")
+    ink, muted, border = (INK_DARK, MUTED_DARK, GRID_DARK) if dark else (INK, MUTED, GRID)
+    colors = _term_colors(predictors, dark, cells)
+    lhs = EQUATION_LHS.get(method, "score")
+    mono = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+
+    legend = [html.Span("Metric colours: ", style={"color": muted})]
+    for base, color in colors.items():
+        legend.append(html.Span([html.Span("■ ", style={"color": color}), base],
+                                style={"marginRight": "12px", "whiteSpace": "nowrap"}))
+    legend.append(html.Span(["  ·  ", html.Span("grey", style={"color": muted, "opacity": .55}),
+                             " = |t| ≤ 2 (not significant)"], style={"color": muted}))
+
+    def term(predictor, value, tstat):
+        significant = tstat is not None and not math.isnan(tstat) and abs(tstat) > 2
+        sign = "+" if value >= 0 else "−"
+        style = {"whiteSpace": "nowrap", "marginRight": "10px",
+                 "color": colors[predictor.partition(" (")[0]] if significant else muted}
+        style.update({"fontWeight": "700"} if significant else {"opacity": .5})
+        return html.Span([html.Span(f"{sign} {abs(value):.2f}", style={"fontFamily": mono}),
+                          f" · {predictor}"],
+                         title=f"{predictor}: β = {value:+.3f}, t = {tstat:.1f}"
+                               f"{'' if significant else ' (n.s.)'}", style=style)
+
+    label_style = {"fontFamily": SANS, "fontSize": "12px", "fontWeight": "600", "color": muted,
+                   "padding": "4px 8px 4px 0", "whiteSpace": "nowrap", "verticalAlign": "top"}
+    r2_style = {**label_style, "textAlign": "right", "fontWeight": "400"}
+    blocks = []
+    for task in tasks:
+        rows = []
+        for model in models:
+            cell = cells.get((task, model))
+            if cell is None:
+                continue
+            r2 = cell.get("adj_r2")
+            if r2 is None or math.isnan(r2):
+                body = html.Span("constant behavioral score — nothing to explain",
+                                 style={"color": muted, "fontStyle": "italic"})
+                r2_text, n_sig, n_kept = "—", 0, 0
+            else:
+                terms, left_out = [], []
+                for predictor in predictors:
+                    value = cell["coef"].get(predictor)
+                    if value is None or math.isnan(value):
+                        left_out.append(f"{predictor} ({cell.get('status', {}).get(predictor, 'not in fit')})")
+                        continue
+                    terms.append(term(predictor, value, cell["t"].get(predictor)))
+                n_kept = len(terms)
+                n_sig = sum(1 for t in cell["t"].values() if t is not None and not math.isnan(t) and abs(t) > 2)
+                body = html.Span([html.Span(f"{lhs} = ", style={"color": ink, "marginRight": "6px"}), *terms],
+                                 title=("Left out: " + ", ".join(left_out)) if left_out else None)
+                r2_text = f"R²adj {r2:.2f}"
+            rows.append(html.Tr([
+                html.Td(_size_label(model), style=label_style),
+                html.Td(body, style={"padding": "4px 12px 4px 0", "lineHeight": "1.7",
+                                     "fontSize": "12.5px", "fontFamily": SANS}),
+                html.Td([html.Div(r2_text), html.Div(f"{n_sig}/{n_kept} sig", style={"fontSize": "11px"})],
+                        style=r2_style)], style={"borderTop": f"1px solid {border}"}))
+        blocks.append(html.Div([
+            html.Div(task, style={"fontFamily": SERIF, "fontSize": "15px", "color": ink, "margin": "12px 0 4px"}),
+            html.Table(html.Tbody(rows), style={"borderCollapse": "collapse", "width": "100%"})]))
+    caption = html.Div(
+        f"{lhs} and every metric are prewhitened the same way and z-scored, so coefficients are "
+        "standardized and comparable within and across equations (intercept ≈ 0, omitted). Hover a "
+        "term for its t-statistic, an equation for the predictors left out of that fit.", className="note")
+    return html.Div([caption, html.Div(legend, style={"fontFamily": SANS, "fontSize": "12px", "margin": "4px 0"}),
+                     *blocks])
+
+
+def _rho_text(entry):
+    rho, p = entry.get("rho", float("nan")), entry.get("p", float("nan"))
+    if rho != rho:
+        return "ρ n/a"
+    return f"ρ = {rho:+.2f} ({'p < 0.001' if p < .001 else f'p = {p:.3f}'})"
+
+
+def rq1_fit_quality(fit, dark=False):
+    """Adjusted R² of the topology regression against model size and against final competence.
+
+    One line per task across sizes (left: parameters, log axis; right: final behavioral score
+    min-max scaled within the task). Per-task within-task Spearman ρ is in the hover/legend; the
+    pooled stratified statistics are returned by rq.fit_quality and rendered as a note."""
+    title = "RQ1 — is behavior better explained by topology in bigger / better models?"
+    points = fit.get("points") or []
+    if not points:
+        figure = empty(title, "No settings with a defined adjusted R² for this threshold / ablation")
+        return apply_dark(figure) if dark else figure
+    frame = pd.DataFrame(points)
+    figure = make_subplots(rows=1, cols=2, shared_yaxes=True, horizontal_spacing=.06,
+                           subplot_titles=("vs model size", "vs final task performance"))
+    for index, (task, data) in enumerate(frame.groupby("task", sort=False)):
+        color = PALETTE[index % len(PALETTE)]
+        stats = fit["per_task"].get(task, {})
+        size_rho, perf_rho = stats.get("size_r2", {}).get("rho"), stats.get("perf_r2", {}).get("rho")
+        name = (f"{task} (ρ size {size_rho:+.2f} · perf {perf_rho:+.2f})"
+                if size_rho == size_rho and perf_rho == perf_rho and size_rho is not None else task)
+        labels = [_size_label(m) for m in data.model]
+        figure.add_trace(go.Scatter(
+            x=data.params_m, y=data.adj_r2, mode="lines+markers", name=name, legendgroup=task,
+            line=dict(color=color, width=1.6), marker=dict(size=7), text=labels,
+            customdata=np.column_stack([data.final]),
+            hovertemplate=f"{task} · %{{text}}<br>adj R² %{{y:.2f}}<br>final score %{{customdata[0]:.3g}}"
+                          "<extra></extra>"), row=1, col=1)
+        ordered = data.sort_values("perf")
+        figure.add_trace(go.Scatter(
+            x=ordered.perf, y=ordered.adj_r2, mode="markers", name=name, legendgroup=task,
+            showlegend=False, marker=dict(size=8, color=color, line=dict(width=0)),
+            text=[_size_label(m) for m in ordered.model], customdata=np.column_stack([ordered.final]),
+            hovertemplate=f"{task} · %{{text}}<br>adj R² %{{y:.2f}}<br>final score %{{customdata[0]:.3g}} "
+                          "(%{x:.2f} of task range)<extra></extra>"), row=1, col=2)
+    sizes = frame.drop_duplicates("model").sort_values("params_m")
+    figure.update_xaxes(type="log", title_text="model size (log scale)", tickvals=sizes.params_m.tolist(),
+                        ticktext=[_size_label(m) for m in sizes.model], row=1, col=1)
+    figure.update_xaxes(range=[-.05, 1.05], title_text="final score, min-max within task (1 = best size)",
+                        row=1, col=2)
+    figure.update_yaxes(title_text="adjusted R² (topology → behavior)", row=1, col=1)
+    _theme(figure, title)
+    figure.update_layout(height=440, legend=dict(orientation="h", y=-.22, x=0),
+                         margin=dict(l=60, r=20, t=70, b=110))
+    for annotation in figure.layout.annotations:  # subplot titles in the muted sans style
+        annotation.font = dict(family=SANS, size=12, color=MUTED)
+    return apply_dark(figure) if dark else figure
+
+
+def rq1_fit_quality_note(fit):
+    """One-line summary of the pooled within-task rank statistics for rq1_fit_quality."""
+    if not fit.get("n"):
+        return ""
+    pooled, partial = fit["pooled"], fit.get("partial", {})
+    parts = [f"{fit['n']} settings, within-task ranks pooled across tasks.",
+             f"R² vs size: {_rho_text(pooled['size_r2'])}.",
+             f"R² vs final performance: {_rho_text(pooled['perf_r2'])}.",
+             f"Size vs performance: {_rho_text(pooled['size_perf'])}."]
+    if partial:
+        parts += [f"Partial — R² vs performance controlling for size: {_rho_text(partial['perf_r2_given_size'])};",
+                  f"R² vs size controlling for performance: {_rho_text(partial['size_r2_given_perf'])}."]
+    return " ".join(parts)
 
 
 def _stars_by_row(z, bands):

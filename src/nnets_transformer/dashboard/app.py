@@ -293,6 +293,9 @@ def create_app(repository, config, job=None):
                                            {"label": "raw levels", "value": "none"}])],
                              className="tab-pad", style={"width": "55%"}),
                     _help("rq1_regression"), html.Div(id="rq1-table", className="rq-table-wrap"),
+                    _help("rq1_equations"), html.Div(id="rq1-equations", className="rq-table-wrap"),
+                    _help("rq1_fit_quality"), dcc.Graph(id="rq1-fit-quality"),
+                    html.Div(id="rq1-fit-quality-note", className="note"),
                     _help("rq1_crosscorr"), html.Div(id="rq1-crosscorr"),
                     _help("rq1_pairs"),
                     dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
@@ -766,6 +769,8 @@ def create_app(repository, config, job=None):
 
     # -- research-question tabs ----------------------------------------------
     @app.callback(Output("rq1-liveness", "children"), Output("rq1-table", "children"),
+                  Output("rq1-equations", "children"), Output("rq1-fit-quality", "figure"),
+                  Output("rq1-fit-quality-note", "children"),
                   Output("rq1-crosscorr", "children"), Output("rq1-pairs", "figure"),
                   *selection, Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
                   Input("rq1-pairs-axis", "value"), Input("theme", "data"), Input("tabs", "value"))
@@ -777,13 +782,17 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update
+            return note, no_update, no_update, no_update, no_update, no_update, no_update
         dark = theme == "dark"
         current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
         replacement = current.get("replacement_condition") or current.get("replacement")
         grid = rq.grid_system(repository, threshold, replacement, prewhiten, int(max_lag))
         regression = grid["regression"]
         table = figures.rq1_regression_table(regression, dark=dark)
+        equations = figures.rq1_equations(regression, prewhiten, dark=dark)
+        fit = rq.fit_quality(regression)
+        fit_figure = figures.rq1_fit_quality(fit, dark=dark)
+        fit_note = figures.rq1_fit_quality_note(fit)
         crosscorr = [dcc.Graph(figure=figures.rq1_crosscorr_task(
             task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"], dark=dark))
             for task in grid["crosscorr"]["tasks"]]
@@ -802,7 +811,7 @@ def create_app(repository, config, job=None):
                      f"RQ1 — {label}", "No sibling exports with a matching ablation were found"))
         if dark:
             figures.apply_dark(pairs)
-        return banner, table, crosscorr, pairs
+        return banner, table, equations, fit_figure, fit_note, crosscorr, pairs
 
     @app.callback(Output("rq2-turnover", "figure"), Output("rq2-turnover-table", "children"),
                   Output("rq2-turnover-crosscorr", "children"), Output("rq2-scree", "figure"),

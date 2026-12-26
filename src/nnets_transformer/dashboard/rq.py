@@ -165,11 +165,16 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
             continue
         lives.append(data["live"])
         result = ts.standardized_ols(data["y"], data["columns"], method)
+        finite = data["y"][np.isfinite(data["y"])]
         cells[(row.task, row.model)] = {
             "coef": dict(zip(result["names"], (float(c) for c in result["coef"]))),
             "t": dict(zip(result["names"], (float(t) for t in result["t"]))),
             "status": dict(zip(result["names"], result.get("status", []))),
-            "adj_r2": result["adj_r2"], "n": result["n"], "rank": result.get("rank")}
+            "adj_r2": result["adj_r2"], "n": result["n"], "rank": result.get("rank"),
+            # Behavioral competence of the setting (oriented clean score, higher = better): used to
+            # ask whether topology explains behavior better in stronger models (fit_quality).
+            "init_score": float(finite[0]) if finite.size else float("nan"),
+            "final_score": float(finite[-1]) if finite.size else float("nan")}
         names.extend(result["names"])
         entries = per_task.setdefault(row.task, [])
         for name, series in data["columns"].items():
@@ -188,6 +193,77 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
                   "live": float(np.mean(lives)) if lives else 1.0}
     crosscorr = {"tasks": tasks, "lags": lags or [], "per_task": per_task}
     return {"regression": regression, "crosscorr": crosscorr}
+
+
+def _model_params(model):
+    """Parameter count in millions parsed from a Pythia-style id (pythia-1.4b -> 1400), else NaN."""
+    known, value, _ = model_size_key(model)
+    return value if known == 0 else float("nan")
+
+
+def _rank_corr(a, b):
+    """Pearson correlation of two (already rank-transformed) vectors with its two-sided p-value."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    n = a.size
+    if n < 4 or np.std(a) == 0 or np.std(b) == 0:
+        return float("nan"), float("nan"), int(n)
+    r = float(np.clip(np.corrcoef(a, b)[0, 1], -1, 1))
+    from scipy import stats  # transitive dashboard dependency (via hmmlearn)
+    t = r * np.sqrt((n - 2) / max(1e-12, 1 - r * r))
+    return r, float(2 * stats.t.sf(abs(t), n - 2)), int(n)
+
+
+def _residual(a, b):
+    a, b = a - a.mean(), b - b.mean()
+    return a - b * (a @ b) / (b @ b) if (b @ b) else a
+
+
+def fit_quality(regression):
+    """Does topology explain behavior better in bigger / more competent models?
+
+    One point per (task, model) setting of the RQ1 grid: adjusted R² of the topology regression,
+    model size (parameters) and the final oriented behavioral score. Score units differ by task
+    (logit differences vs probabilities), so performance is min-max scaled within each task
+    (`perf`: 0 = weakest size on that task, 1 = strongest) and the association statistics use
+    within-task ranks: each variable is ranked inside its task, then ranks are pooled across tasks
+    (a stratified Spearman correlation). Size and competence are strongly collinear in the Pythia
+    suite, so partial rank correlations (each controlling for the other) are reported too.
+    """
+    rows = [{"task": task, "model": model, "params_m": _model_params(model),
+             "adj_r2": cell.get("adj_r2", float("nan")), "final": cell.get("final_score", float("nan"))}
+            for (task, model), cell in regression.get("cells", {}).items()]
+    frame = pd.DataFrame(rows, columns=["task", "model", "params_m", "adj_r2", "final"])
+    frame = frame.replace([np.inf, -np.inf], np.nan).dropna(subset=["adj_r2", "params_m", "final"])
+    if frame.empty:
+        return {"points": [], "per_task": {}, "pooled": {}, "partial": {}, "n": 0}
+    group = frame.groupby("task")
+    low, high = group.final.transform("min"), group.final.transform("max")
+    frame["perf"] = ((frame.final - low) / (high - low).replace(0, np.nan)).fillna(.5)
+    for column in ("params_m", "final", "adj_r2"):
+        frame[f"{column}_rank"] = group[column].rank(pct=True)
+    frame["_order"] = frame.task.map(lambda task: task_key(task)[0])
+    frame = frame.sort_values(["_order", "task", "params_m"]).drop(columns="_order")
+
+    def stat(data, x, y):
+        r, p, n = _rank_corr(data[f"{x}_rank"], data[f"{y}_rank"])
+        return {"rho": r, "p": p, "n": n}
+
+    pooled = {"size_r2": stat(frame, "params_m", "adj_r2"), "perf_r2": stat(frame, "final", "adj_r2"),
+              "size_perf": stat(frame, "params_m", "final")}
+    r2, size, perf = (frame[f"{c}_rank"].to_numpy(float) for c in ("adj_r2", "params_m", "final"))
+    partial = {}
+    if len(frame) >= 5:
+        rho, p, n = _rank_corr(_residual(r2, size), _residual(perf, size))
+        partial["perf_r2_given_size"] = {"rho": rho, "p": p, "n": n}
+        rho, p, n = _rank_corr(_residual(r2, perf), _residual(size, perf))
+        partial["size_r2_given_perf"] = {"rho": rho, "p": p, "n": n}
+    per_task = {}
+    for task, data in frame.groupby("task", sort=False):
+        per_task[task] = {"size_r2": stat(data, "params_m", "adj_r2"),
+                          "perf_r2": stat(data, "final", "adj_r2"), "n": len(data)}
+    points = frame[["task", "model", "params_m", "adj_r2", "final", "perf"]].to_dict("records")
+    return {"points": points, "per_task": per_task, "pooled": pooled, "partial": partial,
+            "n": int(len(frame))}
 
 
 def topology_system(repository, export_id, trajectory_id, threshold, method="difference", max_lag=5):

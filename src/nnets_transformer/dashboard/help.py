@@ -20,14 +20,44 @@ HELP_TEXT = {
                "as well as a linear trend; 'raw levels' applies no prewhitening, correlating the original "
                "non-stationary series (shows overall association but is confounded by the training trend, "
                "so coefficients are usually inflated). Standardizing X makes coefficients comparable.",
-        "read": "Each coloured cell is a standardized coefficient (blue negative, red positive); bold and "
-                "a star mark |t| > 2. Empty cells are read by their marker: “·” = aliased (that predictor "
+        "read": "Each coloured cell is a standardized coefficient (blue positive, red negative); bold and "
+                "a star mark |t| > 2, and the (x/tot) next to each coefficient name in the header counts "
+                "in how many of the table's configurations (task × size) that predictor is significant. "
+                "Empty cells are read by their marker: “·” = aliased (that predictor "
                 "is collinear with a kept one, so read its effect from the kept group-mate — e.g. density "
                 "via num_edges, out_strength via in_strength, pagerank via active_nodes); “×” = constant "
                 "(no variation in that setting); a shaded-grey cell = no data for that size/task; and “—” "
                 "in the adjusted-R² column = a constant behavioral score (nothing to explain, e.g. a "
                 "frozen run). Hover any cell for the detail. Trust the joint adjusted R² and the sign more "
                 "than any single coefficient. Scroll horizontally for more sizes.",
+    },
+    "rq1_equations": {
+        "method": "The same regressions as the table, written out as one equation per (task, model "
+                  "size): prewhitened behavioral score = Σ β · prewhitened topology metric, with "
+                  "standardized coefficients β. Only predictors kept in that setting's full-rank fit "
+                  "appear; aliased and constant ones are listed in the equation's tooltip.",
+        "how": "Each metric has its own colour (mean and median of a metric share it), so a predictor "
+               "can be followed across tasks and sizes. Terms whose |t| ≤ 2 are greyed out; terms "
+               "keep the table's predictor order so equations line up.",
+        "read": "Read across a task's rows to see whether the same metrics, with the same sign, drive "
+                "the fit at every size; the right column gives adjusted R² and how many kept terms are "
+                "significant. Hover a term for β and t.",
+    },
+    "rq1_fit_quality": {
+        "method": "Adjusted R² of each setting's topology regression plotted against model size "
+                  "(parameters) and against final task performance (the oriented behavioral score at "
+                  "the last checkpoint, min-max scaled within each task because score units differ "
+                  "by task). The note below gives stratified Spearman correlations: each variable is "
+                  "ranked within its task, then ranks are pooled across tasks.",
+        "how": "If topology explains behavior better in stronger models, adjusted R² should rise with "
+               "size and with performance. In the Pythia suite bigger models are also better, so size "
+               "and performance are nearly collinear; the partial rank correlations (performance "
+               "controlling for size, and size controlling for performance) indicate which of the two "
+               "carries the association.",
+        "read": "Each line is one task across sizes; the legend gives that task's own ρ with size and "
+                "with performance (n = number of sizes, so single-task ρ is noisy). Read the pooled ρ "
+                "and its p-value in the note. Settings are not independent across thresholds and "
+                "ablations, so compare the pattern across selectors rather than counting p-values.",
     },
     "rq1_crosscorr": {
         "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "
