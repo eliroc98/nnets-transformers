@@ -50,8 +50,8 @@ class RQ1FitQuality(unittest.TestCase):
     def test_table_header_counts_significant_configurations(self):
         from nnets_transformer.dashboard import figures
         text = str(figures.rq1_regression_table(_regression()))
-        self.assertIn("' (4/8)'", text)  # num_edges: |t| = 3 in the four task-a settings, of 8 fitted
-        self.assertIn("' (0/8)'", text)  # density: aliased in a, |t| = 1 in b (constant c excluded)
+        self.assertIn("' (4/8 · '", text); self.assertIn("'+4'", text)  # num_edges: |t| = 3 in the four task-a settings, of 8 fitted
+        self.assertIn("' (0/8 · '", text)  # density: aliased in a, |t| = 1 in b (constant c excluded)
 
     def test_equations_colour_and_grey_out(self):
         from nnets_transformer.dashboard import figures, rq

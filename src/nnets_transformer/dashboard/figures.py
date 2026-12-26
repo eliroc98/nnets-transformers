@@ -539,6 +539,14 @@ def _heat_rgba(value, vmax, dark, kind="div"):
     return _rgba(color, alpha), text
 
 
+def _sig_count(n_sig, total, n_pos, n_neg, dark=False):
+    """Header suffix ' (x/tot · +p −n)': significant cells, then how many of them are positive and
+    negative, the signs in the cells' own heatmap colours (blue positive, red negative)."""
+    palette = PALETTE_DARK if dark else PALETTE
+    return html.Span([f" ({n_sig}/{total} · ", html.Span(f"+{n_pos}", style={"color": palette[0]}), " ",
+                      html.Span(f"−{n_neg}", style={"color": palette[3]}), ")"], style={"fontWeight": "400"})
+
+
 def rq1_regression_table(regression, dark=False):
     """RQ1 regression as a heatmap-coloured, horizontally scrollable table.
 
@@ -578,13 +586,15 @@ def rq1_regression_table(regression, dark=False):
         if kind != "div":
             head1.append(html.Th(label, colSpan=len(models), style=head_group))
             continue
-        n_sig = sum(significant(cell["t"].get(predictor)) for cell in fitted)
+        signs = [cell["coef"][predictor] > 0 for cell in fitted if significant(cell["t"].get(predictor))]
+        n_sig, n_pos = len(signs), sum(signs)
         n_fit = sum(not math.isnan(cell["coef"].get(predictor, float("nan"))) for cell in fitted)
         excluded = f"; {unfitted} with a constant score excluded" if unfitted else ""
-        head1.append(html.Th([label, html.Span(f" ({n_sig}/{total})", style={"fontWeight": "400"})],
+        head1.append(html.Th([label, _sig_count(n_sig, total, n_pos, n_sig - n_pos, dark)],
                              colSpan=len(models), style=head_group,
                              title=f"{label}: |t| > 2 in {n_sig} of {total} fitted configurations "
-                                   f"(kept in the fit in {n_fit}{excluded})"))
+                                   f"({n_pos} positive, {n_sig - n_pos} negative; kept in the fit in "
+                                   f"{n_fit}{excluded})"))
     head2 = [html.Th(_size_label(m), style=head_sub) for _ in groups for m in models]
 
     missing_bg = _rgba(muted, .14)  # distinct tint for "no regression at all for this setting"
@@ -631,7 +641,7 @@ def rq1_regression_table(regression, dark=False):
         f"{regression['n_settings']} settings · standardized coefficients (first-differenced unless "
         f"noted){rank_note}. ",
         html.Span(f"{STAR} = |t|>2", title="significant"), " · ",
-        html.Span("(x/tot) in a header = significant in x of tot configurations",
+        html.Span("(x/tot · +p −n) in a header = significant in x of tot configurations, p positive and n negative",
                   title="tot = (task, size) settings with a fit; constant-score settings are excluded"), " · ",
         html.Span("· = aliased", title="collinear with a kept predictor — read its effect from that one"), " · ",
         html.Span("× = constant", title="no variation in this setting"), " · ",
@@ -986,12 +996,14 @@ def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="central
     head1 = [html.Th("Task", rowSpan=2, style=corner)]
     for metric in metrics:
         group = [cell for (_, _, name), cell in cells.items() if name == metric]
-        n_sig, n_def = sum(map(significant, group)), sum(map(defined, group))
+        signs = [cell["lag0"] > 0 for cell in group if significant(cell)]
+        n_sig, n_pos, n_def = len(signs), sum(signs), sum(map(defined, group))
         excluded = f"; {len(flat)} with a constant score excluded" if flat else ""
-        head1.append(html.Th([metric, html.Span(f" ({n_sig}/{total})", style={"fontWeight": "400"})],
+        head1.append(html.Th([metric, _sig_count(n_sig, total, n_pos, n_sig - n_pos, dark)],
                              colSpan=len(models), style=head_group,
                              title=f"{metric}: beyond its noise band in {n_sig} of {total} settings "
-                                   f"(correlation defined in {n_def}{excluded})"))
+                                   f"({n_pos} positive, {n_sig - n_pos} negative; correlation defined "
+                                   f"in {n_def}{excluded})"))
     head2 = [html.Th(_size_label(m), style=head_sub) for _ in metrics for m in models]
 
     missing_bg = _rgba(muted, .14)  # distinct tint for "no data at all for this (task, size)"
@@ -1037,7 +1049,7 @@ def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="central
         f"{len(by_setting)} settings · lag-0 {quantity} ↔ behavioral-score correlation (first-differenced) · "
         "see the per-task heatmaps below for the full lead-lag profile. ",
         html.Span(f"{STAR} = beyond the ±1.96/√n_eff band", title="significant"), " · ",
-        html.Span("(x/tot) in a header = significant in x of tot settings",
+        html.Span("(x/tot · +p −n) in a header = significant in x of tot settings, p positive and n negative",
                   title="tot = (task, size) settings; constant-score settings are excluded"), " · ",
         html.Span("× = constant", title=f"the {series_label} series never varies in this setting"), " · ",
         html.Span("— = constant behavioral score", title="nothing to correlate"), " · ",

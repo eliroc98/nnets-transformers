@@ -57,8 +57,8 @@ class RQ2Tables(unittest.TestCase):
         from nnets_transformer.dashboard import figures
         text = str(figures.rq2_turnover_table(_grid()))
         # tot = 2: settings (a,14m), (a,160m); (b,14m) has a constant score and is excluded.
-        self.assertIn("' (2/2)'", text)  # betweenness: |0.5| and |-0.4| beyond the 0.2 band
-        self.assertIn("' (0/2)'", text)  # pagerank: constant in one, 0.1 inside the band
+        self.assertIn("' (2/2 · '", text); self.assertIn("'+1'", text); self.assertIn("'−1'", text)  # betweenness: |0.5| and |-0.4| beyond the 0.2 band
+        self.assertIn("' (0/2 · '", text)  # pagerank: constant in one, 0.1 inside the band
         self.assertIn("1 with a constant score excluded", text)
         self.assertIn("correlation undefined, not 0", text)        # "×" cell
         self.assertIn("constant behavioral score", text)           # "—" cell
