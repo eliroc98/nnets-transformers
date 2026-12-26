@@ -395,14 +395,23 @@ def hub_overlap(repository, export_id, trajectory_id, threshold, metric):
     return series
 
 
-def grid_turnover(repository, threshold, replacement, quantile=.95, method="difference", max_lag=5):
-    """RQ2 across the grid: churn ↔ behavioral-score cross-correlation for every (task, size, metric).
+def _series_grid(repository, threshold, replacement, load, method="difference", max_lag=5):
+    """Shared engine of the RQ2 grids: every (task, size) setting supplies a set of named series
+    (`load(export_id, trajectory_id)` -> {name: pd.Series indexed by step}, or None), and each one
+    is related to the behavioral score in two ways:
 
-    Mirrors the RQ1 lead-lag analysis so the actual result (the correlation and its lead-lag profile)
-    is explicit: a lag-0 summary per setting plus the full lag curve per model×metric, grouped by task.
-    """
+    - per series, the prewhitened cross-correlation with the score (lag-0 cell + full lag curve),
+      with a `status` saying when it is undefined: 'constant' (the series never varies, so it
+      standardizes to zeros and would read as an exact 0) or 'constant score';
+    - jointly, one standardized OLS of the prewhitened score on all of the setting's series (the
+      RQ1 machinery: constant/aliased columns dropped, t-statistics, adjusted R²), which the
+      dashboard writes out as one equation per setting.
+
+    Each series' correlation uses its own aligned checkpoints (as before); the regression uses the
+    checkpoints every series shares."""
     frame = latest_full_exports(repository)
-    cells, metrics_seen, per_task, lags = {}, [], {}, None
+    cells, seen, per_task, lags = {}, [], {}, None
+    fits, names = {}, []
     for row in frame.itertuples():
         tid = _representative_trajectory(repository, row.export_id, replacement)
         if tid is None:
@@ -411,31 +420,68 @@ def grid_turnover(repository, threshold, replacement, quantile=.95, method="diff
         if tf.empty:
             continue
         score = tf.set_index("step").oriented_clean_score
-        mf = repository.select(row.export_id, "trajectory_metric_features", tid,
-                               threshold=threshold, quantile=quantile)
-        if mf.empty:
+        series = load(row.export_id, tid)
+        if not series:
             continue
         entries = per_task.setdefault(row.task, [])
-        for metric, group in mf.groupby("metric"):
-            group = group.sort_values("step")
-            steps = [s for s in group.step.tolist() if s in score.index]
+        aligned = {}
+        for name, values in series.items():
+            steps = [s for s in values.index.tolist() if s in score.index]
             if len(steps) < 5:
                 continue
-            churn = np.nan_to_num(group.set_index("step").churn.reindex(steps).to_numpy(float))
-            cc = ts.cross_correlation(churn, score.reindex(steps).to_numpy(float), max_lag, method)
+            x = np.nan_to_num(values.reindex(steps).to_numpy(float))
+            y = score.reindex(steps).to_numpy(float)
+            cc = ts.cross_correlation(x, y, max_lag, method)
             lags = cc["lags"]
-            cells[(row.task, row.model, metric)] = {"lag0": cc["lag0"], "band": cc["band"],
-                                                    "peak_lag": cc["peak_lag"], "peak_value": cc["peak_value"]}
-            entries.append({"model": row.model, "metric": metric, "values": cc["values"], "band": cc["band"]})
-            if metric not in metrics_seen:
-                metrics_seen.append(metric)
+            status = ("constant score" if ts.is_constant(y, method)
+                      else "constant" if ts.is_constant(x, method) else "ok")
+            cells[(row.task, row.model, name)] = {"lag0": cc["lag0"], "band": cc["band"], "status": status,
+                                                  "peak_lag": cc["peak_lag"], "peak_value": cc["peak_value"]}
+            entries.append({"model": row.model, "metric": name, "values": cc["values"], "band": cc["band"]})
+            aligned[name] = values
+            if name not in seen:
+                seen.append(name)
+        common = sorted(set(score.index).intersection(*(set(v.index) for v in aligned.values()))) if aligned else []
+        if len(common) < 5:
+            continue
+        columns = {name: np.nan_to_num(values.reindex(common).to_numpy(float))
+                   for name, values in sorted(aligned.items())}
+        result = ts.standardized_ols(score.reindex(common).to_numpy(float), columns, method)
+        fits[(row.task, row.model)] = {
+            "coef": dict(zip(result["names"], (float(c) for c in result["coef"]))),
+            "t": dict(zip(result["names"], (float(t) for t in result["t"]))),
+            "status": dict(zip(result["names"], result.get("status", []))),
+            "adj_r2": result["adj_r2"], "n": result["n"], "rank": result.get("rank")}
+        names.extend(result["names"])
     tasks = sorted(per_task, key=task_key)
     for task in tasks:
         per_task[task] = sorted(per_task[task], key=lambda e: (model_size_key(e["model"]), e["metric"]))
-    return {"cells": cells, "metrics": sorted(metrics_seen),
+    regression = {"cells": fits, "models": sorted({m for _, m in fits}, key=model_size_key),
+                  "tasks": sorted({t for t, _ in fits}, key=task_key),
+                  "predictors": sorted(set(names)), "n_settings": len(fits)}
+    return {"cells": cells, "metrics": sorted(seen),
             "models": sorted({m for _, m, _ in cells}, key=model_size_key),
             "tasks": sorted({t for t, _, _ in cells}, key=task_key),
-            "crosscorr": {"tasks": tasks, "lags": lags or [], "per_task": per_task}}
+            "crosscorr": {"tasks": tasks, "lags": lags or [], "per_task": per_task},
+            "regression": regression}
+
+
+def grid_turnover(repository, threshold, replacement, quantile=.95, method="difference", max_lag=5):
+    """RQ2 across the grid: churn ↔ behavioral-score cross-correlation for every (task, size, metric).
+
+    Mirrors the RQ1 lead-lag analysis so the actual result (the correlation and its lead-lag profile)
+    is explicit: a lag-0 summary per setting plus the full lag curve per model×metric, grouped by task.
+    `regression` holds, per (task, size), the joint fit of Δscore on the churn of every centrality.
+    """
+    def load(export_id, tid):
+        mf = repository.select(export_id, "trajectory_metric_features", tid,
+                               threshold=threshold, quantile=quantile)
+        if mf.empty:
+            return None
+        return {metric: group.sort_values("step").set_index("step").churn
+                for metric, group in mf.groupby("metric")}
+
+    return _series_grid(repository, threshold, replacement, load, method, max_lag)
 
 
 def grid_composition_dynamics(repository, threshold, replacement, metric, quantile=.95,
@@ -444,45 +490,19 @@ def grid_composition_dynamics(repository, threshold, replacement, metric, quanti
     score, for every (task, size) — the time-series analysis of the composition panel.
 
     Answers "when the hubs shift toward a component type (attn q/k/v/z, mlp, embed, logit), does that
-    lead or lag performance change?". Mirrors grid_turnover exactly (same return shape), so the same
-    table and per-task lead-lag heatmaps render it: a lag-0 summary per (task, size, type) plus the
-    full lag curve per model×type, grouped by task. The fractions are compositional (they sum to 1 per
-    step), so a type's rise is another's fall — read the signs as relative shifts, not independent."""
-    frame = latest_full_exports(repository)
-    cells, types_seen, per_task, lags = {}, [], {}, None
-    for row in frame.itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        if tid is None:
-            continue
-        tf = _features(repository, row.export_id, tid, threshold)
-        if tf.empty:
-            continue
-        score = tf.set_index("step").oriented_clean_score
-        comp = repository.select(row.export_id, "hub_composition", tid,
+    lead or lag performance change?". Same return shape as grid_turnover, so the same table, equations
+    and per-task lead-lag heatmaps render it. The fractions are compositional (they sum to 1 per step),
+    so a type's rise is another's fall — read the signs as relative shifts, not independent. In the
+    joint regression this makes one type's share aliased with the rest (it is reported as such)."""
+    def load(export_id, tid):
+        comp = repository.select(export_id, "hub_composition", tid,
                                  threshold=threshold, metric=metric, quantile=quantile)
         if comp.empty:
-            continue
+            return None
         pivot = comp.pivot_table(index="step", columns="type", values="fraction", aggfunc="first").fillna(0)
-        entries = per_task.setdefault(row.task, [])
-        for ctype in pivot.columns:
-            steps = [s for s in pivot.index.tolist() if s in score.index]
-            if len(steps) < 5:
-                continue
-            frac = np.nan_to_num(pivot[ctype].reindex(steps).to_numpy(float))
-            cc = ts.cross_correlation(frac, score.reindex(steps).to_numpy(float), max_lag, method)
-            lags = cc["lags"]
-            cells[(row.task, row.model, ctype)] = {"lag0": cc["lag0"], "band": cc["band"],
-                                                   "peak_lag": cc["peak_lag"], "peak_value": cc["peak_value"]}
-            entries.append({"model": row.model, "metric": ctype, "values": cc["values"], "band": cc["band"]})
-            if ctype not in types_seen:
-                types_seen.append(ctype)
-    tasks = sorted(per_task, key=task_key)
-    for task in tasks:
-        per_task[task] = sorted(per_task[task], key=lambda e: (model_size_key(e["model"]), e["metric"]))
-    return {"cells": cells, "metrics": sorted(types_seen),
-            "models": sorted({m for _, m, _ in cells}, key=model_size_key),
-            "tasks": sorted({t for t, _, _ in cells}, key=task_key),
-            "crosscorr": {"tasks": tasks, "lags": lags or [], "per_task": per_task}}
+        return {ctype: pivot[ctype] for ctype in pivot.columns}
+
+    return _series_grid(repository, threshold, replacement, load, method, max_lag)
 
 
 def grid_composition(repository, threshold, replacement, metric, quantile=.95, order="task"):

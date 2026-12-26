@@ -133,12 +133,15 @@ def main():
 
     # ------------------------------------------------------------ RQ2
     gt = rq.grid_turnover(repo, threshold, repl, 0.95, "difference", 5)
-    lag0 = finite([c["lag0"] for c in gt["cells"].values()])
-    signif = sum(abs(c["lag0"]) > c["band"] for c in gt["cells"].values()
+    # Constant churn / constant score cells read as an exact 0 correlation: keep them out of the stats.
+    defined = [c for c in gt["cells"].values() if c.get("status", "ok") == "ok"]
+    lag0 = finite([c["lag0"] for c in defined])
+    signif = sum(abs(c["lag0"]) > c["band"] for c in defined
                  if np.isfinite(c["lag0"]) and np.isfinite(c["band"]))
     print("\n== RQ2 hub turnover <-> score ==")
-    print(f"  cells {len(gt['cells'])} · lag0 median {np.median(lag0):.2f} · |lag0| max {np.max(np.abs(lag0)):.2f} "
-          f"· significant {signif}/{len(gt['cells'])}")
+    print(f"  cells {len(gt['cells'])} ({len(gt['cells']) - len(defined)} undefined: constant churn or score)"
+          + (f" · lag0 median {np.median(lag0):.2f} · |lag0| max {np.max(np.abs(lag0)):.2f}" if len(lag0) else "")
+          + f" · significant {signif}/{len(defined)}")
     print("  composition fraction-sums + span by hub definition:")
     for q, name in [(0.90, "q.90"), (0.95, "q.95"), (0.99, "q.99"), (rq.ELBOW_QUANTILE, "elbow")]:
         items = rq.grid_composition(repo, threshold, repl, metric, q, "task")

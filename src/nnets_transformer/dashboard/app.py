@@ -326,10 +326,14 @@ def create_app(repository, config, job=None):
                            "comparison only.", className="note"),
                     _help("rq2_turnover"), dcc.Graph(id="rq2-turnover"),
                     html.Div(id="rq2-turnover-table", className="rq-table-wrap"),
+                    _help("rq2_turnover_equations"),
+                    html.Div(id="rq2-turnover-equations", className="rq-table-wrap"),
                     html.Div(id="rq2-turnover-crosscorr"),
                     _help("rq2_scree"), dcc.Graph(id="rq2-scree"),
                     _help("rq2_composition"), dcc.Graph(id="rq2-composition"),
                     _help("rq2_composition_cc"), html.Div(id="rq2-composition-table", className="rq-table-wrap"),
+                    _help("rq2_composition_equations"),
+                    html.Div(id="rq2-composition-equations", className="rq-table-wrap"),
                     html.Div(id="rq2-composition-crosscorr"),
                     _help("rq2_overlap"), dcc.Graph(id="rq2-overlap"),
                     html.Div(id="rq2-overlap-members")], className="tab-pad")]),
@@ -814,8 +818,10 @@ def create_app(repository, config, job=None):
         return banner, table, equations, fit_figure, fit_note, crosscorr, pairs
 
     @app.callback(Output("rq2-turnover", "figure"), Output("rq2-turnover-table", "children"),
+                  Output("rq2-turnover-equations", "children"),
                   Output("rq2-turnover-crosscorr", "children"), Output("rq2-scree", "figure"),
                   Output("rq2-composition", "figure"), Output("rq2-composition-table", "children"),
+                  Output("rq2-composition-equations", "children"),
                   Output("rq2-composition-crosscorr", "children"), Output("rq2-overlap", "figure"),
                   Output("rq2-overlap-members", "children"),
                   *selection, Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
@@ -832,7 +838,7 @@ def create_app(repository, config, job=None):
             if theme == "dark":
                 figures.apply_dark(note)
             empty_note = html.Span("Feature tables not built.", className="warn")
-            return note, empty_note, [], note, note, empty_note, [], note, empty_note
+            return note, empty_note, empty_note, [], note, note, empty_note, empty_note, [], note, empty_note
         dark = theme == "dark"
         quantile = float(quantile)
         state = current(export_id, trajectory_id, threshold, metric, index, log_x=log_x, quantile=quantile)
@@ -848,6 +854,7 @@ def create_app(repository, config, job=None):
                                     showarrow=False, x=0, y=1.1, xref="paper", yref="paper", font_size=11)
         grid = rq.grid_turnover(repository, threshold, replacement, quantile, "difference", int(max_lag))
         turnover_table = figures.rq2_turnover_table(grid, dark=dark)
+        turnover_equations = figures.rq2_equations(grid, "turnover", dark=dark)
         turnover_cc = [dcc.Graph(figure=figures.rq1_crosscorr_task(
             task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"], dark=dark,
             title=f"RQ2 — hub turnover ↔ score lead-lag · {task}")) for task in grid["crosscorr"]["tasks"]]
@@ -862,7 +869,9 @@ def create_app(repository, config, job=None):
         # Time-series analysis of the composition panel: each hub component-type fraction ↔ score.
         comp_grid = rq.grid_composition_dynamics(repository, threshold, replacement, metric, quantile,
                                                  "difference", int(max_lag))
-        composition_table = figures.rq2_turnover_table(comp_grid, dark=dark, quantity="hub composition fraction")
+        composition_table = figures.rq2_turnover_table(comp_grid, dark=dark, quantity="hub composition fraction",
+                                                       series_label="component-type share")
+        composition_equations = figures.rq2_equations(comp_grid, "composition", dark=dark)
         composition_cc = [dcc.Graph(figure=figures.rq1_crosscorr_task(
             task, comp_grid["crosscorr"]["per_task"][task], comp_grid["crosscorr"]["lags"], dark=dark,
             title=f"RQ2 — hub composition ↔ score lead-lag · {task}")) for task in comp_grid["crosscorr"]["tasks"]]
@@ -874,8 +883,8 @@ def create_app(repository, config, job=None):
         if dark:
             for figure in (turnover, scree):
                 figures.apply_dark(figure)
-        return (turnover, turnover_table, turnover_cc, scree, composition, composition_table,
-                composition_cc, overlap_fig, members)
+        return (turnover, turnover_table, turnover_equations, turnover_cc, scree, composition,
+                composition_table, composition_equations, composition_cc, overlap_fig, members)
 
     @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
                   Output("rq3-joint-grid", "children"),

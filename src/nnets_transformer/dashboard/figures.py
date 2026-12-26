@@ -667,18 +667,33 @@ def rq1_equations(regression, method="difference", dark=False):
     the same predictor can be followed across equations; terms with |t| ≤ 2 are greyed out, and
     aliased/constant predictors (not in that setting's fit) are left out of the equation and listed
     in its tooltip. Terms keep the canonical predictor order so equations line up for comparison."""
+    lhs = EQUATION_LHS.get(method, "score")
+    return regression_equations(
+        regression, lhs, dark=dark, legend_label="Metric colours: ",
+        caption=f"{lhs} and every metric are prewhitened the same way and z-scored, so coefficients are "
+                "standardized and comparable within and across equations (intercept ≈ 0, omitted). Hover a "
+                "term for its t-statistic, an equation for the predictors left out of that fit.")
+
+
+def regression_equations(regression, lhs, caption, dark=False, term_label=None, legend_label="Colours: ",
+                         empty_message="No settings with feature tables for this threshold / ablation."):
+    """A grid regression (cells keyed (task, model) with coef/t/status/adj_r2, as produced by
+    rq.grid_system or rq._series_grid) written out as one equation per (task, model size).
+
+    `term_label(predictor)` renders a predictor's name inside a term (default: the name itself);
+    colours are keyed by the predictor's base name, so mean/median of one metric share a hue."""
     cells, models = regression["cells"], regression["models"]
     tasks, predictors = regression["tasks"], regression["predictors"]
     if not cells or not models:
-        return html.Div("No settings with feature tables for this threshold / ablation.", className="note")
+        return html.Div(empty_message, className="note")
+    term_label = term_label or (lambda predictor: predictor)
     ink, muted, border = (INK_DARK, MUTED_DARK, GRID_DARK) if dark else (INK, MUTED, GRID)
     colors = _term_colors(predictors, dark, cells)
-    lhs = EQUATION_LHS.get(method, "score")
     mono = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 
-    legend = [html.Span("Metric colours: ", style={"color": muted})]
+    legend = [html.Span(legend_label, style={"color": muted})]
     for base, color in colors.items():
-        legend.append(html.Span([html.Span("■ ", style={"color": color}), base],
+        legend.append(html.Span([html.Span("■ ", style={"color": color}), term_label(base)],
                                 style={"marginRight": "12px", "whiteSpace": "nowrap"}))
     legend.append(html.Span(["  ·  ", html.Span("grey", style={"color": muted, "opacity": .55}),
                              " = |t| ≤ 2 (not significant)"], style={"color": muted}))
@@ -690,8 +705,8 @@ def rq1_equations(regression, method="difference", dark=False):
                  "color": colors[predictor.partition(" (")[0]] if significant else muted}
         style.update({"fontWeight": "700"} if significant else {"opacity": .5})
         return html.Span([html.Span(f"{sign} {abs(value):.2f}", style={"fontFamily": mono}),
-                          f" · {predictor}"],
-                         title=f"{predictor}: β = {value:+.3f}, t = {tstat:.1f}"
+                          f" · {term_label(predictor)}"],
+                         title=f"{term_label(predictor)}: β = {value:+.3f}, t = {tstat:.1f}"
                                f"{'' if significant else ' (n.s.)'}", style=style)
 
     label_style = {"fontFamily": SANS, "fontSize": "12px", "fontWeight": "600", "color": muted,
@@ -706,7 +721,10 @@ def rq1_equations(regression, method="difference", dark=False):
                 continue
             r2 = cell.get("adj_r2")
             if r2 is None or math.isnan(r2):
-                body = html.Span("constant behavioral score — nothing to explain",
+                statuses = list(cell.get("status", {}).values())
+                no_predictor = bool(statuses) and all(status == "constant" for status in statuses)
+                body = html.Span("every predictor is constant in this setting — nothing to fit with"
+                                 if no_predictor else "constant behavioral score — nothing to explain",
                                  style={"color": muted, "fontStyle": "italic"})
                 r2_text, n_sig, n_kept = "—", 0, 0
             else:
@@ -714,7 +732,8 @@ def rq1_equations(regression, method="difference", dark=False):
                 for predictor in predictors:
                     value = cell["coef"].get(predictor)
                     if value is None or math.isnan(value):
-                        left_out.append(f"{predictor} ({cell.get('status', {}).get(predictor, 'not in fit')})")
+                        left_out.append(f"{term_label(predictor)} "
+                                        f"({cell.get('status', {}).get(predictor, 'not in fit')})")
                         continue
                     terms.append(term(predictor, value, cell["t"].get(predictor)))
                 n_kept = len(terms)
@@ -731,10 +750,7 @@ def rq1_equations(regression, method="difference", dark=False):
         blocks.append(html.Div([
             html.Div(task, style={"fontFamily": SERIF, "fontSize": "15px", "color": ink, "margin": "12px 0 4px"}),
             html.Table(html.Tbody(rows), style={"borderCollapse": "collapse", "width": "100%"})]))
-    caption = html.Div(
-        f"{lhs} and every metric are prewhitened the same way and z-scored, so coefficients are "
-        "standardized and comparable within and across equations (intercept ≈ 0, omitted). Hover a "
-        "term for its t-statistic, an equation for the predictors left out of that fit.", className="note")
+    caption = html.Div(caption, className="note")
     return html.Div([caption, html.Div(legend, style={"fontFamily": SANS, "fontSize": "12px", "margin": "4px 0"}),
                      *blocks])
 
@@ -928,25 +944,57 @@ def rq2_overlap(series_by_pair, log_x=True):
     return figure
 
 
-def rq2_turnover_table(grid, dark=False, quantity="churn"):
+def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="centrality metric"):
     """RQ2: a headline lag-0 ↔ score result as a heatmap-coloured, scrollable table — one row per
     task, columns grouped (by centrality metric, or by hub component type) then model size, cell =
-    lag-0 cross-correlation. `quantity` names the correlated series in the caption (churn / composition)."""
+    lag-0 cross-correlation. `quantity` names the correlated series in the caption (churn / composition).
+
+    Built like the RQ1 regression table: a robust (percentile) colour scale, a bold star for cells
+    beyond their own ±1.96/√n_eff band, a header count of how many settings each column group is
+    significant in, and distinct empty cells — "×" = the series is constant in that setting (its
+    correlation is undefined, not 0), "—" = constant behavioral score, shaded = no data."""
     cells, metrics = grid["cells"], grid["metrics"]
     models, tasks = grid["models"], grid["tasks"]
     if not cells or not models or not metrics:
         return html.Div("No settings with hub data for this threshold / ablation / quantile.", className="note")
     border = GRID_DARK if dark else GRID
     muted = MUTED_DARK if dark else MUTED
-    vmax = max([abs(c["lag0"]) for c in cells.values()] + [.3])
+
+    def defined(cell):
+        return (cell.get("status", "ok") == "ok" and cell["lag0"] is not None
+                and not math.isnan(cell["lag0"]))
+
+    def significant(cell):
+        return defined(cell) and cell["band"] == cell["band"] and abs(cell["lag0"]) > cell["band"]
+
+    values = [abs(c["lag0"]) for c in cells.values() if defined(c)]
+    # Robust colour scale (as in RQ1): one extreme cell shouldn't wash every other cell to white.
+    vmax = max(float(np.percentile(values, 98)) if values else .3, .3)
     base_td = {"padding": "3px 7px", "fontSize": "11px", "textAlign": "center",
                "whiteSpace": "nowrap", "border": f"1px solid {border}"}
     head_group = {**base_td, "fontFamily": SANS, "fontWeight": "600", "color": muted, "borderBottom": f"2px solid {border}"}
     head_sub = {**base_td, "fontFamily": SANS, "color": muted}
     corner = {**base_td, "textAlign": "left", "fontWeight": "600", "color": muted}
+
+    # Denominator: (task, size) settings whose behavioral score varies — with a constant score no
+    # correlation can be significant, so those settings are excluded (as RQ1 excludes them).
+    by_setting = {}
+    for (task, model, _), cell in cells.items():
+        by_setting.setdefault((task, model), []).append(cell.get("status", "ok"))
+    flat = {key for key, statuses in by_setting.items() if all(s == "constant score" for s in statuses)}
+    total = len(by_setting) - len(flat)
     head1 = [html.Th("Task", rowSpan=2, style=corner)]
-    head1 += [html.Th(metric, colSpan=len(models), style=head_group) for metric in metrics]
+    for metric in metrics:
+        group = [cell for (_, _, name), cell in cells.items() if name == metric]
+        n_sig, n_def = sum(map(significant, group)), sum(map(defined, group))
+        excluded = f"; {len(flat)} with a constant score excluded" if flat else ""
+        head1.append(html.Th([metric, html.Span(f" ({n_sig}/{total})", style={"fontWeight": "400"})],
+                             colSpan=len(models), style=head_group,
+                             title=f"{metric}: beyond its noise band in {n_sig} of {total} settings "
+                                   f"(correlation defined in {n_def}{excluded})"))
     head2 = [html.Th(_size_label(m), style=head_sub) for _ in metrics for m in models]
+
+    missing_bg = _rgba(muted, .14)  # distinct tint for "no data at all for this (task, size)"
     body = []
     for task in tasks:
         row = [html.Td(task, style={**base_td, "textAlign": "left", "fontWeight": "600"})]
@@ -954,21 +1002,74 @@ def rq2_turnover_table(grid, dark=False, quantity="churn"):
             for model in models:
                 cell = cells.get((task, model, metric))
                 if cell is None:
-                    row.append(html.Td("", style={**base_td, "color": muted}))
+                    if (task, model) in by_setting:
+                        row.append(html.Td("", title=f"no {metric} series in this setting "
+                                                     "(absent, or fewer than 5 aligned checkpoints)",
+                                           style={**base_td, "color": muted}))
+                    else:
+                        row.append(html.Td("", title="no data for this setting",
+                                           style={**base_td, "backgroundColor": missing_bg}))
+                    continue
+                status = cell.get("status", "ok")
+                if status == "constant score":
+                    row.append(html.Td("—", title="constant behavioral score — correlation undefined",
+                                       style={**base_td, "color": muted}))
+                    continue
+                if not defined(cell):
+                    row.append(html.Td("×", title=f"{quantity} is constant (no variation) in this setting "
+                                                  "— correlation undefined, not 0",
+                                       style={**base_td, "color": muted}))
                     continue
                 value, band = cell["lag0"], cell["band"]
                 background, text_color = _heat_rgba(value, vmax, dark, "div")
-                significant = band == band and abs(value) > band
                 style = {**base_td, "backgroundColor": background, "color": text_color}
-                if significant:
+                star = significant(cell)
+                if star:
                     style["fontWeight"] = "700"
-                row.append(html.Td(f"{value:.2f}{STAR if significant else ''}", style=style))
+                tip = f"r = {value:+.2f} (band ±{band:.2f})"
+                if cell.get("peak_lag") is not None:
+                    tip += f" · strongest at lag {cell['peak_lag']:+d}: {cell['peak_value']:+.2f}"
+                row.append(html.Td(f"{value:.2f}{STAR if star else ''}", title=tip, style=style))
         body.append(html.Tr(row))
     table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
                        style={"borderCollapse": "collapse", "fontFamily": SANS})
-    caption = html.Div(f"lag-0 {quantity} ↔ behavioral-score correlation · {STAR} = beyond the ±1.96/√n_eff "
-                       f"band · see the per-task heatmaps below for the full lead-lag profile", className="note")
+    caption = html.Div([
+        f"{len(by_setting)} settings · lag-0 {quantity} ↔ behavioral-score correlation (first-differenced) · "
+        "see the per-task heatmaps below for the full lead-lag profile. ",
+        html.Span(f"{STAR} = beyond the ±1.96/√n_eff band", title="significant"), " · ",
+        html.Span("(x/tot) in a header = significant in x of tot settings",
+                  title="tot = (task, size) settings; constant-score settings are excluded"), " · ",
+        html.Span("× = constant", title=f"the {series_label} series never varies in this setting"), " · ",
+        html.Span("— = constant behavioral score", title="nothing to correlate"), " · ",
+        html.Span("shaded = no data", title="no hub data for this setting"),
+    ], className="note")
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
+
+
+def rq2_equations(grid, kind="turnover", dark=False):
+    """RQ2 joint regressions written out as one equation per (task, model size).
+
+    kind='turnover': Δscore on the churn of every centrality metric's hub set; kind='composition':
+    Δscore on every hub component-type share. Same rendering as rq1_equations (coloured terms,
+    greyed |t| ≤ 2, left-out predictors in the tooltip). Composition shares sum to 1, so in each
+    setting one share is aliased with the rest and its effect is absorbed by the others."""
+    if kind == "composition":
+        label, legend = (lambda p: f"{p} share"), "Component-type colours: "
+        note = ("Each type's share of the hub set is first-differenced and z-scored, like Δ score, so "
+                "coefficients are standardized (intercept ≈ 0, omitted). Shares sum to 1, so one share "
+                "per setting is aliased with the others and left out: read every coefficient as a shift "
+                "toward that type relative to the left-out one. Hover a term for its t-statistic, an "
+                "equation for the predictors left out of that fit.")
+    else:
+        label, legend = (lambda p: f"{p} churn"), "Centrality colours: "
+        note = ("Each centrality's hub churn (1 − Jaccard to the previous checkpoint) is first-differenced "
+                "and z-scored, like Δ score, so coefficients are standardized and comparable (intercept ≈ "
+                "0, omitted). Constant churn series are left out. Hover a term for its t-statistic, an "
+                "equation for the predictors left out of that fit.")
+    empty = {"cells": {}, "models": [], "tasks": [], "predictors": []}
+    return regression_equations(grid.get("regression") or empty, "Δ score", note, dark=dark,
+                                term_label=label, legend_label=legend,
+                                empty_message="No settings with hub data for this threshold / ablation / quantile.")
 
 
 def rq2_composition_grid(items, order="task", dark=False, log_x=True):

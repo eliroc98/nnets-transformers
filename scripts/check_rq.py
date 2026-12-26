@@ -77,6 +77,8 @@ def main():
     print(f"RQ2 grid turnover: {len(tgrid['cells'])} cells · {len(tgrid['tasks'])} tasks · "
           f"{len(tgrid['models'])} sizes · metrics {tgrid['metrics']}")
     assert figures.rq2_turnover_table(tgrid) is not None
+    assert figures.rq2_equations(tgrid, "turnover") is not None
+    print(f"RQ2 turnover regression: {tgrid['regression']['n_settings']} settings")
     for task in tgrid["crosscorr"]["tasks"]:
         _fig(figures.rq1_crosscorr_task(task, tgrid["crosscorr"]["per_task"][task],
                                         tgrid["crosscorr"]["lags"], title=f"RQ2 turnover · {task}"))
@@ -87,6 +89,7 @@ def main():
     print(f"RQ2 composition dynamics: {len(cgrid['cells'])} cells · {len(cgrid['tasks'])} tasks · "
           f"types {cgrid['metrics']}")
     assert figures.rq2_turnover_table(cgrid, quantity="hub composition fraction") is not None
+    assert figures.rq2_equations(cgrid, "composition") is not None
     for task in cgrid["crosscorr"]["tasks"]:
         _fig(figures.rq1_crosscorr_task(task, cgrid["crosscorr"]["per_task"][task],
                                         cgrid["crosscorr"]["lags"], title=f"RQ2 composition ↔ score · {task}"))

@@ -66,6 +66,16 @@ def _standardize(x):
     return (x - mean) / sd
 
 
+def is_constant(series, method="difference"):
+    """True when the prewhitened series has no variation — the test standardized_ols applies.
+
+    A constant series standardizes to zeros, so its cross-correlation with anything reads as an
+    exact 0; callers use this to report "undefined" instead of a misleading zero."""
+    x = prewhiten(series, method)
+    x = x[~np.isnan(x)]
+    return x.size == 0 or not _standardize(x).any()
+
+
 def _independent_columns(matrix, tol=0.02):
     """Indices of a maximal well-conditioned column subset (greedy, order-preserving).
 
@@ -140,8 +150,8 @@ def standardized_ols(y, columns, method="difference"):
         return degenerate
     standardized = np.column_stack([_standardize(c[:n]) for c in whitened])
     kept = _independent_columns(standardized)
-    if not kept:
-        return degenerate
+    if not kept:  # every regressor is constant: the response varies but there is nothing to fit it with
+        return {**degenerate, "status": ["constant"] * len(names)}
     # Why each predictor was (not) used: kept, constant (zero-variance column), or aliased (collinear).
     keptset = set(kept)
     status = ["kept" if j in keptset else ("constant" if not standardized[:, j].any() else "aliased")

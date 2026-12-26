@@ -94,10 +94,27 @@ HELP_TEXT = {
                "reshuffling with performance change at each lag. The quantile selector sets the hub set; "
                "the table collapses the relationship to the lag-0 correlation, the heatmaps show the "
                "whole lead-lag profile.",
-        "read": "In the table, each cell is the lag-0 churn↔score correlation (heatmap-coloured; a star "
-                "beats the ±1.96/√n_eff band). In the heatmaps, a positive lag means hub reorganization "
-                "leads performance change; a negative lag means it follows. High churn = the hubs are "
-                "being replaced.",
+        "read": "In the table, each cell is the lag-0 churn↔score correlation (blue positive, red "
+                "negative; bold and a star mark cells beyond their own ±1.96/√n_eff band), and the (x/tot) "
+                "next to each centrality in the header counts in how many (task × size) settings it is "
+                "significant. Empty cells are read by their marker: “×” = that churn series is constant "
+                "in the setting (e.g. a hub set that never changes), so the correlation is undefined — "
+                "not 0; “—” = constant behavioral score; a shaded-grey cell = no hub data for that "
+                "size/task. Hover a cell for r, its band and its strongest lag. In the heatmaps, a "
+                "positive lag means hub reorganization leads performance change; a negative lag means "
+                "it follows. High churn = the hubs are being replaced.",
+    },
+    "rq2_turnover_equations": {
+        "method": "One joint regression per (task, model size): Δ behavioral score = Σ β · Δ churn of each "
+                  "centrality metric's hub set, all first-differenced and z-scored (standardized β). "
+                  "As in RQ1, constant and aliased churn series are dropped before fitting so every β "
+                  "comes from a full-rank fit; they are listed in the equation's tooltip.",
+        "how": "The table above correlates each centrality's churn with the score one at a time; the "
+               "equation asks which of them still carries the association once the others are held "
+               "fixed (hub sets under different centralities often reshuffle together).",
+        "read": "Each centrality keeps one colour across equations; terms with |t| ≤ 2 are greyed out. "
+                "The right column gives adjusted R² and how many kept terms are significant; “—” means "
+                "a constant score. Hover a term for β and t.",
     },
     "rq2_scree": {
         "method": "Sorted centrality values at the selected checkpoint (a scree curve), with the quantile "
@@ -129,16 +146,30 @@ HELP_TEXT = {
                   "score, across lags of ±L checkpoints, for every task and model size. A heatmap-coloured "
                   "table gives the lag-0 correlation per (task, size, type); the per-task heatmaps below "
                   "show the full lead-lag profile, rows grouped by model size then component type.",
-        "how": "The composition fractions are first-differenced (or AR(1)/levels, per the prewhitening "
-               "toggle) to strip the shared training trend, then correlated with the differenced score at "
+        "how": "The composition fractions are first-differenced to strip the shared training trend, then correlated with the differenced score at "
                "each lag — the same lead-lag machinery as the turnover and RQ1 analyses. Because the "
                "fractions sum to 1 at every step, a type's rise is mechanically another's fall, so read "
                "the signs as relative shifts in the hub mix, not as independent effects.",
         "read": "A positive lag means the hubs shifting toward that component type leads performance "
-                "change; a negative lag means it follows. A star marks |correlation| beyond that setting's "
-                "±1.96/√n_eff band. A warm lag-0 cell for, say, mlp means checkpoints where the hubs tilt "
+                "change; a negative lag means it follows. In the table (blue positive, red negative), "
+                "bold and a star mark |correlation| beyond that setting's ±1.96/√n_eff band, and the "
+                "(x/tot) in the header counts the settings where that type is significant; “×” = that "
+                "type's share is constant in the setting (undefined, not 0), “—” = constant behavioral "
+                "score, shaded = no data. A warm lag-0 cell for, say, mlp means checkpoints where the hubs tilt "
                 "toward MLPs coincide with performance gains. Switch the hub-set definition (quantile vs "
                 "elbow) to check the pattern is not an artefact of the cut.",
+    },
+    "rq2_composition_equations": {
+        "method": "One joint regression per (task, model size): Δ behavioral score = Σ β · Δ share of each "
+                  "hub component type (attn q/k/v/z, mlp, embed, logit), first-differenced and z-scored "
+                  "(standardized β), with the RQ1 handling of constant and aliased predictors.",
+        "how": "The shares sum to 1 at every checkpoint, so one of them is always a linear combination "
+               "of the others: the fit drops it as aliased (named in the equation's tooltip) and every "
+               "remaining β reads as a shift of the hubs toward that type at the expense of the "
+               "left-out one.",
+        "read": "Each component type keeps one colour across equations; terms with |t| ≤ 2 are greyed "
+                "out. Which type is left out depends on the setting, so compare signs within a task's "
+                "rows rather than raw magnitudes across tasks. Hover a term for β and t.",
     },
     "rq2_overlap": {
         "method": "Jaccard overlap of hub sets for every task pair at each checkpoint (one model size), "
