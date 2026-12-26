@@ -132,6 +132,25 @@ def cascade(levels, chosen, preferred=None, defaults=None):
     return options, values, (subset.trajectory_id.iloc[0] if len(subset) else None), len(subset)
 
 
+THEME_STORAGE_KEY = "nnets-dashboard-theme"
+
+
+def network_stylesheet(dark=False):
+    """Cytoscape draws on a canvas, so page CSS can't reach it: labels/edges need theme colours here."""
+    palette = figures.PALETTE_DARK if dark else figures.PALETTE
+    ink, paper = ("#e9e4d9", "#1b1915") if dark else ("#201c17", "#faf8f4")
+    edge = "#6f685b" if dark else "#a69d8e"
+    removed, added = ("#e0625f", "#6cc070") if dark else ("#d62728", "#2ca02c")
+    return [{"selector": "node", "style": {"label": "data(label)", "width": "data(size)", "height": "data(size)",
+                                           "font-size": "8px", "color": ink, "text-outline-color": paper,
+                                           "text-outline-width": 1.5, "background-color": palette[0]}},
+            {"selector": "edge", "style": {"width": "data(width)", "curve-style": "bezier", "target-arrow-shape": "triangle",
+                                           "line-color": edge, "target-arrow-color": edge, "opacity": .6}},
+            {"selector": ".only_a", "style": {"line-color": removed, "target-arrow-color": removed}},
+            {"selector": ".only_b", "style": {"line-color": added, "target-arrow-color": added}},
+            {"selector": ".selected", "style": {"background-color": palette[1]}}]
+
+
 def create_app(repository, config, job=None):
     app = dash.Dash(__name__, title="nnets-transformer training dashboard", suppress_callback_exceptions=True)
     app.repository = repository
@@ -189,7 +208,7 @@ def create_app(repository, config, job=None):
                       dcc.Checklist(id="log-x", options=[{"label": "log x (step 0 marked)", "value": "log"}], value=["log"])], className="field"),
             html.Div([html.Label("Artifacts"), html.Button("Refresh", id="refresh"),
                       dcc.Upload(html.Button("Load saved view"), id="upload-view")], className="field"),
-            html.Div([html.Label("Theme"), html.Button("🌙 Dark", id="theme-toggle")], className="field"),
+            html.Div([html.Label("Theme"), html.Button("🌙 Dark", id="theme-toggle", title="Switch light / dark (remembered in this browser)")], className="field"),
             dcc.Store(id="theme", data="light"),
         ], className="toolbar"),
         html.Div(id="catalog-notes", className="note note--error"),
@@ -256,11 +275,7 @@ def create_app(repository, config, job=None):
                           html.Label(" Difference against step"), dcc.Dropdown(id="compare-step", style={"width": "160px", "display": "inline-block"})]),
                 html.Div(id="network-counts", style={"fontSize": "13px", "fontWeight": "bold", "margin": "8px 0"}),
                 cyto.Cytoscape(id="network", layout={"name": "preset"}, style={"width": "100%", "height": "620px"}, elements=[],
-                               stylesheet=[{"selector": "node", "style": {"label": "data(label)", "width": "data(size)", "height": "data(size)", "font-size": "8px", "background-color": "#3d5a80"}},
-                                           {"selector": "edge", "style": {"width": "data(width)", "curve-style": "bezier", "target-arrow-shape": "triangle", "opacity": .6}},
-                                           {"selector": ".only_a", "style": {"line-color": "#d62728", "target-arrow-color": "#d62728"}},
-                                           {"selector": ".only_b", "style": {"line-color": "#2ca02c", "target-arrow-color": "#2ca02c"}},
-                                           {"selector": ".selected", "style": {"background-color": "#9b5523"}}]),
+                               stylesheet=network_stylesheet()),
                 html.Div(id="node-details", className="note")]),
             dcc.Tab(label="RQ1 · Topology", value="rq1_topology", children=[
                 html.Div([
@@ -500,13 +515,37 @@ def create_app(repository, config, job=None):
         return ("overview-wrap tab-pad details-open" if shown else "overview-wrap tab-pad",
                 "info-toggle active" if shown else "info-toggle")
 
-    @app.callback(Output("page", "className"), Output("theme", "data"), Output("theme-toggle", "children"),
-                  Input("theme-toggle", "n_clicks"))
-    @logged("theme")
-    def switch_theme(clicks):
-        dark = bool((clicks or 0) % 2)
-        return ("page theme-dark" if dark else "page", "dark" if dark else "light",
-                "☀ Light" if dark else "🌙 Dark")
+    # Theme is resolved in the browser: first visit follows the OS preference, a click flips it and the
+    # choice is kept in localStorage. <html> gets the class too, so the canvas outside .page (overscroll,
+    # scrollbars, native controls) matches. The store only changes when the theme does, so figures
+    # aren't rebuilt needlessly on load.
+    app.clientside_callback(
+        """
+        function(clicks, current) {
+            const key = %s;
+            let theme = null;
+            try { theme = window.localStorage.getItem(key); } catch (e) {}
+            if (clicks) {
+                theme = current === "dark" ? "light" : "dark";
+                try { window.localStorage.setItem(key, theme); } catch (e) {}
+            } else if (theme !== "dark" && theme !== "light") {
+                const query = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+                theme = query && query.matches ? "dark" : "light";
+            }
+            const dark = theme === "dark";
+            document.documentElement.classList.toggle("theme-dark", dark);
+            return [dark ? "page theme-dark" : "page",
+                    theme === current ? window.dash_clientside.no_update : theme,
+                    dark ? "☀ Light" : "🌙 Dark"];
+        }
+        """ % json.dumps(THEME_STORAGE_KEY),
+        Output("page", "className"), Output("theme", "data"), Output("theme-toggle", "children"),
+        Input("theme-toggle", "n_clicks"), State("theme", "data"))
+
+    @app.callback(Output("network", "stylesheet"), Input("theme", "data"))
+    @logged("network_theme")
+    def network_theme(theme):
+        return network_stylesheet(theme == "dark")
 
     @app.callback(Output("overview-graph", "figure"), Output("checkpoint-summary", "children"), Output("checkpoint-label", "children"),
                   *selection, Input("axis", "value"), Input("log-x", "value"), Input("theme", "data"))
@@ -781,6 +820,8 @@ def create_app(repository, config, job=None):
         ready(export_id, trajectory_id, threshold, metric)
         if not repository.available(export_id, "trajectory_metric_features"):
             note = figures.empty("RQ2 — hubs", "Feature tables not built; run scripts/build_features.py")
+            if theme == "dark":
+                figures.apply_dark(note)
             empty_note = html.Span("Feature tables not built.", className="warn")
             return note, empty_note, [], note, note, empty_note, [], note, empty_note
         dark = theme == "dark"
@@ -837,14 +878,16 @@ def create_app(repository, config, job=None):
         if active_tab != "rq3_phases":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
-        if not repository.available(export_id, "trajectory_features"):
-            return figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py"), [], []
         dark = theme == "dark"
+        if not repository.available(export_id, "trajectory_features"):
+            note = figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py")
+            return (figures.apply_dark(note) if dark else note), [], []
         log = bool(log_x and "log" in log_x)
         method_label = rq.PHASE_METHOD_LABELS.get(method, method)
         detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, signal, method, int(k))
         if detail is None:
-            return figures.empty("RQ3 — phases"), [], []
+            note = figures.empty("RQ3 — phases")
+            return (figures.apply_dark(note) if dark else note), [], []
         phase = figures.rq3_phase_plot(detail["steps"], detail["values"], detail["labels"],
                                        detail["label"], method_label, log, dark)
         meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]

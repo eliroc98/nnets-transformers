@@ -50,15 +50,97 @@ def _theme(figure, title=None):
     return figure
 
 
+def _hex_rgb(color):
+    color = color.lstrip("#")
+    return tuple(int(color[i:i+2], 16) for i in (0, 2, 4))
+
+
+# Light-theme colours that builders set explicitly on traces/shapes -> their dark counterparts.
+_DARK_RGB = {_hex_rgb(light): _hex_rgb(dark) for light, dark in
+             (*zip(PALETTE, PALETTE_DARK), (INK, INK_DARK), (MUTED, MUTED_DARK), (GRID, GRID_DARK))}
+
+# White-midpoint / white-floor scales glare on a dark page: give them a floor near the page tone.
+_DARK_FLOOR = "#2a261f"
+_DARK_SCALES = {
+    "Blues": [[0, _DARK_FLOOR], [.25, "#2d3a4f"], [.5, "#3f6191"], [.75, "#6f98cf"], [1, "#cfe0f5"]],
+    # Same orientation as plotly's RdBu (0 = red, 1 = blue) so reversescale keeps working.
+    "RdBu": [[0, "#f2a58c"], [.25, "#c0614f"], [.5, _DARK_FLOOR], [.75, "#4f80bb"], [1, "#a5c8ee"]],
+}
+
+
+def _scale_key(scale):
+    return tuple((round(float(v), 4), str(c).replace(" ", "")) for v, c in scale)
+
+
+_LIGHT_SCALES = {_scale_key(go.Heatmap(colorscale=name).colorscale): name for name in _DARK_SCALES}
+
+
+def _dark_color(value):
+    """Map one explicit light-theme colour (#rrggbb or rgb[a](...)) to dark; anything else is kept."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip().lower()
+    if text.startswith("#") and len(text) == 7:
+        rgb = _DARK_RGB.get(_hex_rgb(text))
+        return "#%02x%02x%02x" % rgb if rgb else value
+    if text.startswith("rgb"):
+        parts = text[text.index("(")+1:text.rindex(")")].split(",")
+        try:
+            rgb = _DARK_RGB.get(tuple(int(float(p)) for p in parts[:3]))
+        except ValueError:
+            return value
+        if rgb:
+            alpha = parts[3].strip() if len(parts) > 3 else None
+            return f"rgba({rgb[0]},{rgb[1]},{rgb[2]},{alpha})" if alpha else "rgb(%d,%d,%d)" % rgb
+    return value
+
+
+def _dark_patch(node):
+    """Nested patch (only changed keys) recolouring explicit colours and known light colorscales."""
+    patch = {}
+    for key, value in node.items():
+        if isinstance(value, dict):
+            sub = _dark_patch(value)
+            if sub:
+                patch[key] = sub
+        elif key == "colorscale" and isinstance(value, (list, tuple)) and value and not isinstance(value[0], str):
+            name = _LIGHT_SCALES.get(_scale_key(value))
+            if name:
+                patch[key] = _DARK_SCALES[name]
+        elif "color" in key:
+            if isinstance(value, str):
+                mapped = _dark_color(value)
+                if mapped != value:
+                    patch[key] = mapped
+            elif isinstance(value, (list, tuple)) and any(isinstance(v, str) for v in value):
+                mapped = [_dark_color(v) for v in value]
+                if mapped != list(value):
+                    patch[key] = mapped
+    return patch
+
+
 def apply_dark(figure):
-    """Recolour an already-themed figure for dark mode (keeps the transparent canvas)."""
+    """Recolour an already-themed figure for dark mode (keeps the transparent canvas).
+
+    Idempotent. Besides the layout chrome, it remaps colours the builders set explicitly from the
+    light palette/ink (traces, bands, shapes, annotations) and swaps white-floor colorscales, so
+    no builder needs its own dark branch for the figure to read on the dark page."""
     figure.update_layout(template="plotly_dark", colorway=list(PALETTE_DARK),
                          paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                          font=dict(color=INK_DARK), legend=dict(font=dict(color=MUTED_DARK)),
-                         title=dict(font=dict(color=INK_DARK)))
-    figure.update_xaxes(gridcolor=GRID_DARK, linecolor=GRID_DARK)
-    figure.update_yaxes(gridcolor=GRID_DARK, linecolor=GRID_DARK)
-    figure.update_annotations(font=dict(color=INK_DARK))
+                         title=dict(font=dict(color=INK_DARK)),
+                         modebar=dict(bgcolor="rgba(0,0,0,0)", color=MUTED_DARK, activecolor=INK_DARK),
+                         hoverlabel=dict(bordercolor=GRID_DARK, font=dict(family=SANS)))
+    figure.update_xaxes(gridcolor=GRID_DARK, linecolor=GRID_DARK, zerolinecolor=GRID_DARK)
+    figure.update_yaxes(gridcolor=GRID_DARK, linecolor=GRID_DARK, zerolinecolor=GRID_DARK)
+    for trace in figure.data:
+        patch = _dark_patch(trace.to_plotly_json())
+        if patch:
+            trace.update(patch)
+    for item in (*figure.layout.shapes, *figure.layout.annotations):
+        patch = _dark_patch(item.to_plotly_json())
+        if patch:
+            item.update(patch)
     return figure
 
 
