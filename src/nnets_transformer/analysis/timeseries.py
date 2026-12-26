@@ -112,10 +112,14 @@ def cross_correlation(x, y, max_lag=5, method="difference"):
     a, b = a[:n], b[:n]
     lags, values = list(range(-max_lag, max_lag + 1)), []
     for k in lags:
+        if abs(k) >= n:  # a short series (n <= max_lag) has no overlap at this lag
+            values.append(float("nan"))
+            continue
         av, bv = (a[: n - k], b[k:]) if k >= 0 else (a[-k:], b[: n + k])
-        values.append(float(np.dot(av, bv) / n) if n else float("nan"))
+        values.append(float(np.dot(av, bv) / n))
     band = 1.96 / np.sqrt(effective_n(prewhiten(y, method))) if n else float("nan")
-    peak = int(np.nanargmax(np.abs(values))) if values else 0
+    finite = np.isfinite(values)
+    peak = int(np.nanargmax(np.where(finite, np.abs(values), -1.0))) if finite.any() else lags.index(0)
     return {"lags": lags, "values": values, "band": float(band),
             "lag0": values[lags.index(0)], "peak_lag": lags[peak], "peak_value": values[peak]}
 

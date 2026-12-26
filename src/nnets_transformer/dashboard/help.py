@@ -101,7 +101,9 @@ HELP_TEXT = {
                 "significant, split into positive and negative correlations. Empty cells are read by their marker: “×” = that churn series is constant "
                 "in the setting (e.g. a hub set that never changes), so the correlation is undefined — "
                 "not 0; “—” = constant behavioral score; a shaded-grey cell = no hub data for that "
-                "size/task. Hover a cell for r, its band and its strongest lag. In the heatmaps, a "
+                "size/task. Hover a cell for r, its band and its strongest lag. The last column group is the "
+                "adjusted R² of the joint regression written out below the table (all centralities' "
+                "churn together). In the heatmaps, a "
                 "positive lag means hub reorganization leads performance change; a negative lag means "
                 "it follows. High churn = the hubs are being replaced.",
     },
@@ -157,7 +159,8 @@ HELP_TEXT = {
                 "(x/tot · +p −n) in the header counts the settings where that type is significant, split by "
                 "sign; “×” = that "
                 "type's share is constant in the setting (undefined, not 0), “—” = constant behavioral "
-                "score, shaded = no data. A warm lag-0 cell for, say, mlp means checkpoints where the hubs tilt "
+                "score, shaded = no data. The last column group is the adjusted R² of the joint "
+                "regression on every type's share (the equations below the table). A warm lag-0 cell for, say, mlp means checkpoints where the hubs tilt "
                 "toward MLPs coincide with performance gains. Switch the hub-set definition (quantile vs "
                 "elbow) to check the pattern is not an artefact of the cut.",
     },

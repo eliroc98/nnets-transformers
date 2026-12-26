@@ -1004,7 +1004,13 @@ def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="central
                              title=f"{metric}: beyond its noise band in {n_sig} of {total} settings "
                                    f"({n_pos} positive, {n_sig - n_pos} negative; correlation defined "
                                    f"in {n_def}{excluded})"))
-    head2 = [html.Th(_size_label(m), style=head_sub) for _ in metrics for m in models]
+    # Last column group, as in RQ1: adjusted R² of the joint regression written out below the table.
+    fits = (grid.get("regression") or {}).get("cells", {})
+    if fits:
+        head1.append(html.Th("adjusted R²", colSpan=len(models), style=head_group,
+                             title="adjusted R² of the joint regression of Δ score on every series "
+                                   "(the equations below the table)"))
+    head2 = [html.Th(_size_label(m), style=head_sub) for _ in range(len(metrics) + bool(fits)) for m in models]
 
     missing_bg = _rgba(muted, .14)  # distinct tint for "no data at all for this (task, size)"
     body = []
@@ -1042,6 +1048,28 @@ def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="central
                 if cell.get("peak_lag") is not None:
                     tip += f" · strongest at lag {cell['peak_lag']:+d}: {cell['peak_value']:+.2f}"
                 row.append(html.Td(f"{value:.2f}{STAR if star else ''}", title=tip, style=style))
+        for model in models if fits else []:
+            fit = fits.get((task, model))
+            if fit is None:
+                no_setting = (task, model) not in by_setting
+                row.append(html.Td("", title="no data for this setting" if no_setting
+                                   else "no joint fit (fewer than 5 checkpoints shared by every series)",
+                                   style={**base_td, **({"backgroundColor": missing_bg} if no_setting
+                                                        else {"color": muted})}))
+                continue
+            value = fit.get("adj_r2")
+            if value is None or math.isnan(value):
+                statuses = list(fit.get("status", {}).values())
+                every_constant = bool(statuses) and all(status == "constant" for status in statuses)
+                row.append(html.Td("×" if every_constant else "—",
+                                   title=f"every {series_label} series is constant — nothing to fit with"
+                                         if every_constant else "constant behavioral score — adj R² undefined",
+                                   style={**base_td, "color": muted}))
+                continue
+            background, text_color = _heat_rgba(value, 1.0, dark, "seq")
+            row.append(html.Td(f"{value:.2f}", title=f"adj R² {value:.3f} · n = {fit.get('n')} · "
+                                                    f"{fit.get('rank')} predictors kept",
+                               style={**base_td, "backgroundColor": background, "color": text_color}))
         body.append(html.Tr(row))
     table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
                        style={"borderCollapse": "collapse", "fontFamily": SANS})
@@ -1054,6 +1082,9 @@ def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="central
         html.Span("× = constant", title=f"the {series_label} series never varies in this setting"), " · ",
         html.Span("— = constant behavioral score", title="nothing to correlate"), " · ",
         html.Span("shaded = no data", title="no hub data for this setting"),
+        *([" · ", html.Span("adjusted R² = joint fit of Δ score on all series",
+                            title="the equations below the table; × there = every series constant")]
+          if fits else []),
     ], className="note")
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
 

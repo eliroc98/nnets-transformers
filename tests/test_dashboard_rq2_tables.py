@@ -50,6 +50,15 @@ class ConstantSeries(unittest.TestCase):
         fit = ts.standardized_ols(varying, {"x": np.full(8, 1.0)})
         self.assertEqual(fit["status"], ["constant"])  # not "degenerate": the score itself varies
 
+    def test_cross_correlation_short_series(self):
+        from nnets_transformer.analysis import timeseries as ts
+        # 5 checkpoints -> 4 differenced points, fewer than max_lag: out-of-range lags are NaN, not a crash.
+        out = ts.cross_correlation(np.array([0, 2, 1, 4, 3.0]), np.array([.84, .92, .9, .85, .92]), 5)
+        self.assertEqual(len(out["values"]), 11)
+        self.assertTrue(np.isnan(out["values"][0]) and np.isnan(out["values"][-1]))
+        self.assertFalse(np.isnan(out["lag0"]))
+        self.assertTrue(np.isfinite(out["peak_value"]))
+
 
 @unittest.skipUnless(HAVE_DASH, "dashboard extras not installed")
 class RQ2Tables(unittest.TestCase):
@@ -65,6 +74,9 @@ class RQ2Tables(unittest.TestCase):
         self.assertIn("no data for this setting", text)            # (b, 160m) never ran
         self.assertIn("strongest at lag +1", text)                  # value tooltip
         self.assertNotIn("'0.00'", text)  # no undefined correlation rendered as a number
+        self.assertIn("adjusted R²", text)
+        self.assertIn("'0.30'", text)                               # (a, 14m) joint fit
+        self.assertIn("every centrality metric series is constant", text)  # (a, 160m): all churn frozen
 
     def test_equations(self):
         from nnets_transformer.dashboard import figures
