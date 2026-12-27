@@ -45,7 +45,10 @@ if [[ -z "${SKIP_SYNC:-}" ]]; then
   echo "Syncing exports from ${REMOTE}:${REMOTE_REPO}/exports/full/  (only missing/changed files)…"
   mkdir -p exports/full
   # report.html is kept on purpose: the export manifests list it and the loader checks it exists.
-  rsync -avzP "${REMOTE}:${REMOTE_REPO}/exports/full/" exports/full/
+  # .dashboard-* are the dashboard's own plot cache: regenerable, environment-specific (so the hashes
+  # never match across machines) and ~3.6 GB. Excluding them avoids pulling cache you don't need and
+  # keeps `rsync --checksum` verification clean (otherwise the server's cache reads as "missing locally").
+  rsync -avzP --exclude='.dashboard-*' "${REMOTE}:${REMOTE_REPO}/exports/full/" exports/full/
 fi
 
 # 3. Pick a free port. A busy 8050 is usually VS Code Remote-SSH still forwarding the cluster's
