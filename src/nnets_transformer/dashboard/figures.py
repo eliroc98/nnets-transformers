@@ -1065,6 +1065,110 @@ def rq1_lag_metric(crosscorr, metric, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+def _peak_summary(means, significant, lags):
+    """Collapse one cross-correlation row to its headline: the lag of maximum |value| and the
+    contiguous run of significant lags containing it. `means` / `significant` are per-lag lists
+    aligned to `lags`; returns None when the row is undefined at every lag."""
+    defined = {i for i, m in enumerate(means)
+               if m is not None and not (isinstance(m, float) and math.isnan(m))}
+    if not defined:
+        return None
+    peak = max(defined, key=lambda i: abs(means[i]))
+    lo = hi = peak
+    if significant[peak]:
+        while lo - 1 in defined and significant[lo - 1]:
+            lo -= 1
+        while hi + 1 in defined and significant[hi + 1]:
+            hi += 1
+    return {"peak_lag": lags[peak], "peak_value": means[peak], "lo_lag": lags[lo],
+            "hi_lag": lags[hi], "significant": bool(significant[peak])}
+
+
+def _leadlag_facets_from_overview(overview):
+    """Adapt rq.lag_overview output to rq_leadlag_dots facets: one facet per task panel, one row
+    per metric summarising its mean-over-sizes lead-lag profile (peak lag + significant span)."""
+    lags = overview["lags"]
+    facets = []
+    for title, panel in overview["panels"]:
+        rows = []
+        for metric in overview["metrics"]:
+            cells = panel[metric]
+            means = [c["mean"] if c["n"] else float("nan") for c in cells]
+            significant = [bool(c["n"]) and c["share"] >= .5 for c in cells]
+            summary = _peak_summary(means, significant, lags)
+            if summary is not None:
+                rows.append({"label": metric, **summary})
+        if rows:
+            facets.append({"title": title, "rows": rows})
+    return facets, lags
+
+
+def rq_leadlag_dots(facets, lags, title, dark=False):
+    """Lead-lag "timing" dot plot shared by RQ1 / RQ2 / Topology+Hub.
+
+    One row per series; a dot sits at its peak lag on a lag axis centred at 0 — left of centre the
+    score changes first (the metric reacts), right of centre the metric changes first (it leads).
+    Colour is the sign of the peak correlation (blue positive, red negative); a bar spans the
+    contiguous run of significant lags; the dot is filled when the peak is beyond the ±noise band
+    and hollow otherwise. `facets` is a list of {title, rows}; each row is {label, peak_lag,
+    peak_value, lo_lag, hi_lag, significant}. Metrics share one y order across facets so a row
+    lines up for comparison. One facet renders a single panel, several a shared-axis grid."""
+    palette = PALETTE_DARK if dark else PALETTE
+    muted = MUTED_DARK if dark else MUTED
+    if not facets or not lags:
+        figure = empty(title)
+        return apply_dark(figure) if dark else figure
+    labels = []
+    for facet in facets:
+        for row in facet["rows"]:
+            if row["label"] not in labels:
+                labels.append(row["label"])
+    cols = min(3, len(facets))
+    rows_n = math.ceil(len(facets) / cols)
+    titles = [facet["title"] for facet in facets] + [""] * (rows_n * cols - len(facets))
+    figure = make_subplots(rows=rows_n, cols=cols, shared_xaxes=True, shared_yaxes=True,
+                           subplot_titles=titles, horizontal_spacing=.05,
+                           vertical_spacing=.14 if rows_n > 1 else .1)
+    for index, facet in enumerate(facets):
+        r, c = index // cols + 1, index % cols + 1
+        figure.add_vline(x=0, line=dict(color=muted, width=1, dash="dot"), row=r, col=c)
+        for row in facet["rows"]:
+            color = palette[0] if row["peak_value"] >= 0 else palette[3]
+            if row["significant"] and row["lo_lag"] != row["hi_lag"]:
+                figure.add_trace(go.Scatter(
+                    x=[row["lo_lag"], row["hi_lag"]], y=[row["label"], row["label"]], mode="lines",
+                    line=dict(color=color, width=5), opacity=.3, hoverinfo="skip", showlegend=False),
+                    row=r, col=c)
+            lead = (f"leads +{row['peak_lag']}" if row["peak_lag"] > 0 else
+                    f"lags {row['peak_lag']}" if row["peak_lag"] < 0 else "coincident (lag 0)")
+            figure.add_trace(go.Scatter(
+                x=[row["peak_lag"]], y=[row["label"]], mode="markers",
+                marker=dict(size=11, color=color if row["significant"] else "rgba(0,0,0,0)",
+                            line=dict(color=color, width=2)),
+                customdata=[[row["peak_value"], lead, "✶" if row["significant"] else "n.s."]],
+                hovertemplate=f"{facet['title']} · {row['label']}<br>peak r "
+                              "%{customdata[0]:+.2f} (%{customdata[2]}) · %{customdata[1]}<extra></extra>",
+                showlegend=False), row=r, col=c)
+    figure.update_xaxes(range=[lags[0] - .5, lags[-1] + .5], dtick=2 if len(lags) <= 21 else 5,
+                        zeroline=False)
+    figure.update_xaxes(title_text=LAG_AXIS, row=rows_n, col=2 if cols >= 2 else 1)
+    figure.update_yaxes(categoryorder="array", categoryarray=list(reversed(labels)), type="category")
+    _theme(figure, title)
+    figure.update_layout(height=max(320, 24 * len(labels) * rows_n + 150),
+                         margin=dict(l=170, r=30, t=70, b=70))
+    for annotation in figure.layout.annotations:
+        if annotation.text in titles and annotation.text:
+            annotation.font = dict(family=SANS, size=12, color=muted)
+    return apply_dark(figure) if dark else figure
+
+
+def rq1_lag_dots(overview, dark=False):
+    """RQ1 lead-lag timing dot plot (headline): peak lag per topology metric, one panel per task."""
+    facets, lags = _leadlag_facets_from_overview(overview)
+    return rq_leadlag_dots(facets, lags,
+                           "RQ1 — lead-lag timing with the score (peak lag per metric)", dark=dark)
+
+
 def rq2_turnover(rows, log_x=True):
     """Hub turnover (churn) against oriented behavioral score on a shared training axis."""
     rows = rows.sort_values("step")

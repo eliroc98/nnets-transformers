@@ -308,7 +308,7 @@ def create_app(repository, config, job=None):
                     html.Div(id="rq1-score-banner"),
                     html.Div(id="rq1-liveness", className="note"),
                     html.Div([html.Label("Max lag (checkpoints)"),
-                              dcc.Slider(id="rq1-maxlag", min=1, max=20, step=1, value=10,
+                              dcc.Slider(id="rq1-maxlag", min=1, max=20, step=1, value=20,
                                          marks={1: "1", 5: "5", 10: "10", 15: "15", 20: "20"}),
                               html.Label("Prewhiten"),
                               dcc.RadioItems(id="rq1-prewhiten", inline=True, value="ar1",
@@ -333,13 +333,16 @@ def create_app(repository, config, job=None):
                            html.Div(id="rq1-best-config", style={"margin": "10px 0"}),
                            dcc.Interval(id="rq1-best-poll", interval=3000),
                            dcc.Graph(id="rq1-threshold-fit")),
-                    _panel("rq1-crosscorr", "Lead-lag cross-correlation with the score",
-                           _help("rq1_crosscorr"), dcc.Graph(id="rq1-lag-overview"),
-                           html.Div([html.Label("Metric shown by model size"),
-                                     dcc.Dropdown(id="rq1-lag-metric", clearable=False, style={"width": "280px"},
-                                                  value="closeness_out (mean)", options=_options(rq.LAG_METRICS))],
-                                    className="field"),
-                           dcc.Graph(id="rq1-lag-metric-graph")),
+                    _panel("rq1-crosscorr", "Lead-lag timing with the score",
+                           _help("rq1_crosscorr"), dcc.Graph(id="rq1-lag-dots"),
+                           html.Details([
+                               html.Summary("Full cross-correlation heatmaps (every lag)"),
+                               dcc.Graph(id="rq1-lag-overview"),
+                               html.Div([html.Label("Metric shown by model size"),
+                                         dcc.Dropdown(id="rq1-lag-metric", clearable=False, style={"width": "280px"},
+                                                      value="closeness_out (mean)", options=_options(rq.LAG_METRICS))],
+                                        className="field"),
+                               dcc.Graph(id="rq1-lag-metric-graph")], className="rq-drilldown")),
                     _panel("rq1-pairs", "Topology metrics: similarity across tasks / sizes",
                            _help("rq1_pairs"),
                            dcc.RadioItems(id="rq1-pairs-scope", inline=True, value="all",
@@ -870,7 +873,7 @@ def create_app(repository, config, job=None):
     @app.callback(Output("rq1-liveness", "children"), Output("rq1-table", "children"),
                   Output("rq1-equations", "children"), Output("rq1-fit-quality", "figure"),
                   Output("rq1-fit-quality-note", "children"),
-                  Output("rq1-lag-overview", "figure"),
+                  Output("rq1-lag-overview", "figure"), Output("rq1-lag-dots", "figure"),
                   *selection, Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
                   Input("theme", "data"), Input("tabs", "value"))
     @logged("rq1")
@@ -881,7 +884,7 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update, no_update, no_update
+            return note, no_update, no_update, no_update, no_update, no_update, no_update
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
         grid = rq1_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
@@ -891,7 +894,9 @@ def create_app(repository, config, job=None):
         fit = rq.fit_quality(regression)
         fit_figure = figures.rq1_fit_quality(fit, dark=dark)
         fit_note = figures.rq1_fit_quality_note(fit)
-        lag_overview = figures.rq1_lag_overview(rq.lag_overview(grid["crosscorr"]), dark=dark)
+        overview = rq.lag_overview(grid["crosscorr"])
+        lag_overview = figures.rq1_lag_overview(overview, dark=dark)
+        lag_dots = figures.rq1_lag_dots(overview, dark=dark)
         live = regression["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
@@ -899,7 +904,7 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, equations, fit_figure, fit_note, lag_overview
+        return banner, table, equations, fit_figure, fit_note, lag_overview, lag_dots
 
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
                   Output("rqth-equations", "children"),

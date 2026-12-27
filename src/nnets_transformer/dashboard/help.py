@@ -78,26 +78,28 @@ HELP_TEXT = {
                 "empty networks are not meaningful. Click a legend entry to hide or show that task, double-click to isolate it.",
     },
     "rq1_crosscorr": {
-        "method": "Prewhitened cross-correlation of each topology metric with the behavioral score, across "
-                  "lags of ±L checkpoints. The first figure averages the correlations over model sizes, one "
-                  "panel per task and one pooling every setting. The second shows one metric for every size. "
-                  "Metrics that duplicate another are left out: both densities are proportional to the edge "
-                  "count, and mean out-strength equals mean in-strength.",
+        "method": "The headline 'timing' dot plot summarises, for each topology metric, the single lag at "
+                  "which its prewhitened cross-correlation with the behavioral score peaks: one dot per metric "
+                  "on a lag axis centred at 0, one panel per task and one pooling every setting (averaged over "
+                  "model sizes). Open 'Full cross-correlation heatmaps' for the complete metric × lag surface "
+                  "and a per-metric breakdown by model size. Metrics that duplicate another are left out: both "
+                  "densities are proportional to the edge count, and mean out-strength equals mean in-strength.",
         "how": "At lag k we pair the metric's change at checkpoint t with the score's change at checkpoint "
                "t + k. 'First difference', 'AR(1) residual' and 'raw levels' control the prewhitening exactly "
                "as in the regression above. Lags count checkpoints, not training steps: checkpoints double "
                "from step 1 to 512 and are 1,000 steps apart from step 1,000 on, so one lag covers very "
                "different amounts of training early and late.",
-        "read": "Positive lag: the metric changes first and the score follows k checkpoints later. Negative "
-                "lag (left half): the score changes first and the network reorganizes afterwards, so read it "
-                "as a possible effect of having learned the task, not a predictor of learning it. Lag 0: both "
-                "change between the same two checkpoints, with no order. The sign is that of the relation at "
-                "that lag: a negative r at lag −3 means a score gain is followed three checkpoints later by a "
-                "fall in the metric. In the first figure a star marks cells where at least half the settings "
-                "exceed their own ±1.96/√n_eff band, and its colour scale is narrower than ±1 because averages "
-                "are small; a cell can be starred with a mean near 0 when settings disagree in sign (hover for "
-                "the range). In the second a star marks a single setting beyond its band. With many lags and "
-                "metrics some stars are expected by chance, and a lead does not establish a cause.",
+        "read": "Each dot sits at the metric's peak lag. Right of centre the metric changes first and the "
+                "score follows (a possible lead); left of centre the score changes first and the network "
+                "reorganizes afterwards, so read it as a possible effect of having learned the task, not a "
+                "predictor of learning it; at lag 0 both change together with no order. Colour is the sign of "
+                "the correlation there — blue positive, red negative — and the bar spans the contiguous run of "
+                "lags that stay beyond the ±1.96/√n_eff noise band. A filled dot is significant (beyond the "
+                "band); a hollow dot is not, so treat its lag as noisy. Hover for the peak r and its "
+                "significance. In the heatmap drill-down a star marks cells beyond the band (first figure: at "
+                "least half the settings, its scale narrower than ±1 because averages are small, so a cell can "
+                "be starred with a mean near 0 when settings disagree in sign; second: a single setting). With "
+                "many lags and metrics some peaks are expected by chance, and a lead does not establish a cause.",
     },
     "rq1_pairs": {
         "method": "Prewhitened lag-0 correlation of each topology metric between two settings, on the "
