@@ -554,6 +554,32 @@ def rq1_pairs(matrix, row_labels, col_labels, band, title, selected=None):
     return figure
 
 
+def rq1_pairs_all(data, axis, dark=False):
+    """Aggregate cross-setting heatmap: mean correlation over every pair of tasks (or sizes)."""
+    varied = "tasks" if axis == "task" else "model sizes"
+    title = f"RQ1 — how similarly each metric evolves across {varied} (mean over all pairs)"
+    rows, cols, cells = data["rows"], data["cols"], data["cells"]
+    if not rows or not cols:
+        figure = empty(title, "Fewer than two settings share a fixed size or task at this threshold / ablation")
+        return apply_dark(figure) if dark else figure
+    table = [[cells[row, col] for col in cols] for row in rows]
+    labels = [_size_label(col) if axis == "task" and col != "all" else col for col in cols]
+    text = [["" if not c["n"] else f"{round(c['mean'], 2) + 0.0:.2f}" for c in row] for row in table]
+    figure = go.Figure(go.Heatmap(
+        z=[[c["mean"] for c in row] for row in table], x=labels, y=rows, zmin=-1, zmax=1,
+        colorscale="RdBu", reversescale=True, colorbar=dict(title="mean r"), text=text, texttemplate="%{text}",
+        customdata=[[[c["low"], c["high"], c["share"] * 100, c["n"]] for c in row] for row in table],
+        hovertemplate="%{y}<br>%{x}: mean r %{z:.2f}<br>range %{customdata[0]:.2f} to %{customdata[1]:.2f}"
+                      "<br>%{customdata[2]:.0f}% of %{customdata[3]} pairs beyond their noise band<extra></extra>"))
+    figure.add_vline(x=len(cols) - 1.5, line_color=MUTED, line_width=2)
+    figure.update_xaxes(type="category", title_text="model size (pairs of tasks)" if axis == "task"
+                        else "task (pairs of model sizes)")
+    figure.update_yaxes(type="category", autorange="reversed")
+    _theme(figure, title)
+    figure.update_layout(height=max(300, 30 * len(rows) + 160), margin=dict(l=160, r=20, t=50, b=70))
+    return apply_dark(figure) if dark else figure
+
+
 def _size_label(model):
     """Compact model label for grid headers/rows (pythia-160m -> 160m)."""
     return str(model).split("/")[-1].replace("pythia-", "")
@@ -966,6 +992,76 @@ def rq1_crosscorr_task(task, entries, lags, dark=False, title=None):
             figure.add_hline(y=index - .5, line_color=MUTED, line_width=1, opacity=.4)
     _theme(figure, title)
     figure.update_layout(height=max(320, 20 * len(entries) + 150), margin=dict(l=200, r=20, t=50, b=50))
+    return apply_dark(figure) if dark else figure
+
+
+LAG_AXIS = "lag (checkpoints)  ·  &lt;0 score changes first  ·  &gt;0 metric changes first"
+
+
+def _lag_panels(titles, lags, height, title):
+    """2 x 3 grid of lag panels sharing both axes, with lag 0 marked in each."""
+    figure = make_subplots(rows=2, cols=3, shared_xaxes=True, shared_yaxes=True, subplot_titles=titles,
+                           horizontal_spacing=.02, vertical_spacing=.09)
+    for index in range(len(titles)):
+        figure.add_vline(x=0, line=dict(color=MUTED, width=1, dash="dot"), row=index // 3 + 1, col=index % 3 + 1)
+    figure.update_xaxes(range=[lags[0] - .5, lags[-1] + .5], dtick=2 if len(lags) <= 21 else 5, showticklabels=True)
+    figure.update_xaxes(title_text=LAG_AXIS, row=2, col=2)
+    figure.update_yaxes(autorange="reversed", type="category")
+    _theme(figure, title)
+    figure.update_layout(height=height, margin=dict(l=160, r=20, t=80, b=60))
+    for annotation in figure.layout.annotations:
+        annotation.font = dict(family=SANS, size=12, color=MUTED)
+    return figure
+
+
+def rq1_lag_overview(overview, dark=False):
+    """Mean lead-lag correlation with the score, metric x lag, one panel per task plus all tasks.
+
+    A star marks cells where at least half the settings exceed their own noise band."""
+    title = "RQ1 — lead-lag with the score, mean over model sizes"
+    lags, metrics = overview["lags"], overview["metrics"]
+    if not lags or not metrics:
+        figure = empty(title)
+        return apply_dark(figure) if dark else figure
+    panels = overview["panels"]
+    means = [abs(c["mean"]) for _, panel in panels for row in panel.values() for c in row if c["n"]]
+    # Averages over sizes are small, so the scale follows the data instead of running to ±1.
+    limit = max(.1, math.ceil(max(means) * 10) / 10)
+    figure = _lag_panels([name for name, _ in panels], lags, 2 * 22 * len(metrics) + 220, title)
+    for index, (name, panel) in enumerate(panels):
+        cells = [panel[metric] for metric in metrics]
+        figure.add_trace(go.Heatmap(
+            z=[[c["mean"] for c in row] for row in cells], x=lags, y=metrics, coloraxis="coloraxis",
+            text=[[STAR if c["n"] and c["share"] >= .5 else "" for c in row] for row in cells], texttemplate="%{text}",
+            customdata=[[[c["low"], c["high"], c["share"] * 100, c["n"]] for c in row] for row in cells],
+            hovertemplate=f"{name} · %{{y}}<br>lag %{{x}}: mean r %{{z:.2f}}<br>range %{{customdata[0]:.2f}} to "
+                          "%{customdata[1]:.2f}<br>%{customdata[2]:.0f}% of %{customdata[3]} settings beyond "
+                          "their noise band<extra></extra>"), row=index // 3 + 1, col=index % 3 + 1)
+    figure.update_layout(coloraxis=dict(colorscale="RdBu", reversescale=True, cmin=-limit, cmax=limit,
+                                        colorbar=dict(title="mean r")))
+    return apply_dark(figure) if dark else figure
+
+
+def rq1_lag_metric(crosscorr, metric, dark=False):
+    """Lead-lag correlation of one metric with the score, model size x lag, one panel per task."""
+    title = f"RQ1 — lead-lag with the score by model size · {metric}"
+    lags, tasks = crosscorr["lags"], crosscorr["tasks"]
+    rows = {task: [e for e in crosscorr["per_task"][task] if e["metric"] == metric] for task in tasks}
+    if not lags or not any(np.isfinite(e["values"]).any() for entries in rows.values() for e in entries):
+        figure = empty(title, "This metric never varies at this threshold / ablation")
+        return apply_dark(figure) if dark else figure
+    models = sorted({e["model"] for entries in rows.values() for e in entries}, key=model_size_key)
+    figure = _lag_panels(tasks, lags, 2 * 22 * len(models) + 220, title)
+    figure.update_yaxes(categoryorder="array", categoryarray=[_size_label(m) for m in models])
+    for index, task in enumerate(tasks):
+        z = [e["values"] for e in rows[task]]
+        figure.add_trace(go.Heatmap(
+            z=z, x=lags, y=[_size_label(e["model"]) for e in rows[task]], coloraxis="coloraxis",
+            text=_stars_by_row(z, [e["band"] for e in rows[task]]), texttemplate="%{text}",
+            hovertemplate=f"{task} · %{{y}}<br>lag %{{x}}: r %{{z:.2f}}<extra></extra>"),
+            row=index // 3 + 1, col=index % 3 + 1)
+    figure.update_layout(coloraxis=dict(colorscale="RdBu", reversescale=True, cmin=-1, cmax=1,
+                                        colorbar=dict(title="r")))
     return apply_dark(figure) if dark else figure
 
 

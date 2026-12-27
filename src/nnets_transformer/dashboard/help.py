@@ -78,30 +78,41 @@ HELP_TEXT = {
                 "empty networks are not meaningful. Click a legend entry to hide or show that task, double-click to isolate it.",
     },
     "rq1_crosscorr": {
-        "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "
-                  "centrality metric's mean and median) against the behavioral score across lags of ±L "
-                  "checkpoints. One heatmap per task shows every model size, with rows grouped by model "
-                  "and then metric.",
-        "how": "After removing the trend, we correlate the two series at each lag. A peak away from lag 0 "
-               "means one series systematically leads the other. 'First difference', 'AR(1) residual' and "
-               "'raw levels' control the prewhitening exactly as in the regression above.",
-        "read": "A star marks |correlation| beyond that setting's ±1.96/√n_eff noise band (n_eff is "
-                "reduced for autocorrelated series, and differs by model so the band is per row). A "
-                "positive lag means the topology metric leads the behavioral score; a negative lag means "
-                "it follows.",
+        "method": "Prewhitened cross-correlation of each topology metric with the behavioral score, across "
+                  "lags of ±L checkpoints. The first figure averages the correlations over model sizes, one "
+                  "panel per task and one pooling every setting. The second shows one metric for every size. "
+                  "Metrics that duplicate another are left out: both densities are proportional to the edge "
+                  "count, and mean out-strength equals mean in-strength.",
+        "how": "At lag k we pair the metric's change at checkpoint t with the score's change at checkpoint "
+               "t + k. 'First difference', 'AR(1) residual' and 'raw levels' control the prewhitening exactly "
+               "as in the regression above. Lags count checkpoints, not training steps: checkpoints double "
+               "from step 1 to 512 and are 1,000 steps apart from step 1,000 on, so one lag covers very "
+               "different amounts of training early and late.",
+        "read": "Positive lag: the metric changes first and the score follows k checkpoints later. Negative "
+                "lag (left half): the score changes first and the network reorganizes afterwards, so read it "
+                "as a possible effect of having learned the task, not a predictor of learning it. Lag 0: both "
+                "change between the same two checkpoints, with no order. The sign is that of the relation at "
+                "that lag: a negative r at lag −3 means a score gain is followed three checkpoints later by a "
+                "fall in the metric. In the first figure a star marks cells where at least half the settings "
+                "exceed their own ±1.96/√n_eff band, and its colour scale is narrower than ±1 because averages "
+                "are small; a cell can be starred with a mean near 0 when settings disagree in sign (hover for "
+                "the range). In the second a star marks a single setting beyond its band. With many lags and "
+                "metrics some stars are expected by chance, and a lead does not establish a cause.",
     },
     "rq1_pairs": {
-        "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "
-                  "centrality metric's mean and median) between the selected setting and its siblings — "
-                  "the other tasks at this model size, or the other sizes on this task. The selected setting "
-                  "keeps its own column, marked (selected), which is 1 by construction. Siblings are "
-                  "deduplicated to the most recent export per model, so a regenerated model is not listed "
-                  "twice.",
-        "how": "If a metric evolves the same way in both settings, their prewhitened trajectories "
-               "correlate; if the network organizes differently, they do not.",
-        "read": "Warm cells with a star are settings whose structural evolution matches; near-zero cells "
-                "indicate different organizational strategies. Rows span every metric, so centrality "
-                "metrics can agree across settings even when raw graph size does not.",
+        "method": "Prewhitened lag-0 correlation of each topology metric between two settings, on the "
+                  "checkpoints they share. The aggregate view uses every pair in the grid: across tasks, each "
+                  "column is a model size and averages all pairs of tasks at that size; across sizes, each "
+                  "column is a task and averages all pairs of sizes on it. The last column pools all pairs. "
+                  "The other view compares only the selected setting with its siblings and keeps the selected "
+                  "setting's own column, which is 1 by construction.",
+        "how": "If a metric evolves the same way in both settings, their prewhitened trajectories correlate; "
+               "if the network organizes differently, they do not. The behavioral score plays no part here.",
+        "read": "Aggregate view: the number is the mean correlation; hover for the range over pairs and the "
+                "share of pairs beyond their noise band. Warm cells mean the metric follows a similar path "
+                "whatever the task (or size); values near 0 mean paths differ or disagree in sign. Pairs share "
+                "settings, so they are not independent. Selected view: a star marks a correlation beyond the "
+                "noise band.",
     },
     "rq2_turnover": {
         "method": "Hub turnover (churn = 1 − Jaccard between consecutive upper-tail sets) vs the "

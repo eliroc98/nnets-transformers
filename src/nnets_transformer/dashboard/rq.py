@@ -4,6 +4,7 @@ Kept out of app.py so the orchestration is testable and the callbacks stay thin.
 through the bounded Repository.select; the heavy per-step aggregation was done offline by
 scripts/build_features.py, so these functions only touch compact trajectories.
 """
+import itertools
 import os
 import re
 from pathlib import Path
@@ -63,6 +64,25 @@ def predictor_key(name):
 
 def order_predictors(names):
     return sorted(dict.fromkeys(names), key=predictor_key)
+
+
+# Metrics that equal another one up to a constant factor on a fixed component inventory, so they have
+# the same correlation with anything: both densities are edge counts over a constant, and every edge
+# adds its weight once to the total in-strength and once to the total out-strength.
+DUPLICATE_METRICS = {"density": "num_edges", "admissible_density": "num_edges",
+                     "out_strength (mean)": "in_strength (mean)"}
+
+
+def distinct_metrics(names):
+    """Ordered metric names without those duplicating another metric that is present."""
+    present = set(names)
+    return [name for name in order_predictors(names) if DUPLICATE_METRICS.get(name) not in present]
+
+
+# Metrics the lag detail plot can show (mean PageRank is 1/n by definition, so it never varies).
+LAG_METRICS = [name for name in distinct_metrics(
+    [*GRAPH_FEATURES, *(f"{metric} ({stat})" for metric in CENTRALITY_METRICS for stat in CENTRALITY_STATS)])
+    if name != "pagerank (mean)"]
 
 
 def _features(repository, export_id, trajectory_id, threshold, score="margin"):
@@ -487,6 +507,75 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
             row.append(out["lag0"])
         matrix.append(row)
     return {"matrix": matrix, "rows": rows, "cols": cols, "band": band, "selected": own}
+
+
+def _nan_summary(values, bands):
+    """Mean, range, count and share beyond the noise band of the defined correlations in `values`."""
+    values, bands = np.asarray(values, float), np.asarray(bands, float)
+    ok = np.isfinite(values)
+    if not ok.any():
+        nan = float("nan")
+        return {"mean": nan, "low": nan, "high": nan, "share": nan, "n": 0}
+    values, bands = values[ok], bands[ok]
+    return {"mean": float(values.mean()), "low": float(values.min()), "high": float(values.max()),
+            "share": float((np.abs(values) > bands).mean()), "n": int(values.size)}
+
+
+def lag_overview(crosscorr):
+    """RQ1 lead-lag profiles averaged over model sizes: one metric x lag panel per task, plus all tasks.
+
+    Returns {"lags", "metrics", "panels": [(title, {metric: [summary per lag]})]}. Every setting has
+    equal weight. Duplicate metrics and metrics undefined in every setting are left out."""
+    lags, per_task = crosscorr["lags"], crosscorr["per_task"]
+    groups = [(task, per_task[task]) for task in crosscorr["tasks"]]
+    groups.append(("all tasks", [entry for _, entries in groups for entry in entries]))
+    defined = {e["metric"] for e in groups[-1][1] if np.isfinite(e["values"]).any()}
+    metrics = distinct_metrics(defined)
+    panels = []
+    for title, entries in groups:
+        panel = {}
+        for metric in metrics:
+            rows = [e for e in entries if e["metric"] == metric]
+            panel[metric] = [_nan_summary([e["values"][i] for e in rows], [e["band"] for e in rows])
+                             for i in range(len(lags))]
+        panels.append((title, panel))
+    return {"lags": lags, "metrics": metrics, "panels": panels}
+
+
+def cross_setting_all(repository, threshold, replacement, axis="task", method="difference"):
+    """RQ1: how similarly each topology metric evolves across settings, over the whole grid.
+
+    axis='task' correlates every pair of tasks within a model size (one column per size);
+    axis='model' correlates every pair of sizes within a task (one column per task). Each cell
+    summarises the lag-0 correlations of its pairs, on the checkpoints the two settings share; the
+    last column, 'all', pools every pair. No setting is singled out as the reference."""
+    settings = {}
+    for row in latest_full_exports(repository).itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        data = None if tid is None else _setting_columns(repository, row.export_id, tid, threshold)
+        if data is not None:
+            fixed, varied = (row.model, row.task) if axis == "task" else (row.task, row.model)
+            settings.setdefault(str(fixed), {})[str(varied)] = data
+    cols = sorted(settings, key=model_size_key if axis == "task" else task_key)
+    rows = distinct_metrics([name for group in settings.values() for data in group.values() for name in data["columns"]])
+    pairs = {(name, col): ([], []) for name in rows for col in cols}
+    for col in cols:
+        for a, b in itertools.combinations(settings[col].values(), 2):
+            shared, ia, ib = np.intersect1d(a["steps"], b["steps"], return_indices=True)
+            if shared.size < 4:
+                continue
+            for name in rows:
+                if name in a["columns"] and name in b["columns"]:
+                    out = _cross_correlation(a["columns"][name][ia], b["columns"][name][ib], 0, method)
+                    pairs[name, col][0].append(out["lag0"])
+                    pairs[name, col][1].append(out["band"])
+    table = {}
+    for name in rows:
+        for col in cols:
+            table[name, col] = _nan_summary(*pairs[name, col])
+        table[name, "all"] = _nan_summary(*(sum((pairs[name, col][i] for col in cols), []) for i in (0, 1)))
+    rows = [name for name in rows if table[name, "all"]["n"]]
+    return {"rows": rows, "cols": cols + ["all"] if cols else [], "cells": table}
 
 
 def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference", score="margin"):

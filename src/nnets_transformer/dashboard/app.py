@@ -308,8 +308,8 @@ def create_app(repository, config, job=None):
                     html.Div(id="rq1-score-banner"),
                     html.Div(id="rq1-liveness", className="note"),
                     html.Div([html.Label("Max lag (checkpoints)"),
-                              dcc.Slider(id="rq1-maxlag", min=1, max=10, step=1, value=5,
-                                         marks={1: "1", 5: "5", 10: "10"}),
+                              dcc.Slider(id="rq1-maxlag", min=1, max=20, step=1, value=10,
+                                         marks={1: "1", 5: "5", 10: "10", 15: "15", 20: "20"}),
                               html.Label("Prewhiten"),
                               dcc.RadioItems(id="rq1-prewhiten", inline=True, value="difference",
                                   options=[{"label": "first difference", "value": "difference"},
@@ -333,10 +333,18 @@ def create_app(repository, config, job=None):
                            html.Div(id="rq1-best-config", style={"margin": "10px 0"}),
                            dcc.Interval(id="rq1-best-poll", interval=3000),
                            dcc.Graph(id="rq1-threshold-fit")),
-                    _panel("rq1-crosscorr", "Lead-lag cross-correlation, per task",
-                           _help("rq1_crosscorr"), html.Div(id="rq1-crosscorr")),
-                    _panel("rq1-pairs", "Topology metrics: selected setting vs other tasks / sizes",
+                    _panel("rq1-crosscorr", "Lead-lag cross-correlation with the score",
+                           _help("rq1_crosscorr"), dcc.Graph(id="rq1-lag-overview"),
+                           html.Div([html.Label("Metric shown by model size"),
+                                     dcc.Dropdown(id="rq1-lag-metric", clearable=False, style={"width": "280px"},
+                                                  value="closeness_out (mean)", options=_options(rq.LAG_METRICS))],
+                                    className="field"),
+                           dcc.Graph(id="rq1-lag-metric-graph")),
+                    _panel("rq1-pairs", "Topology metrics: similarity across tasks / sizes",
                            _help("rq1_pairs"),
+                           dcc.RadioItems(id="rq1-pairs-scope", inline=True, value="all",
+                               options=[{"label": "all settings (aggregate)", "value": "all"},
+                                        {"label": "selected setting vs its siblings", "value": "selected"}]),
                            dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
                                options=[{"label": "across tasks (same size)", "value": "task"},
                                         {"label": "across sizes (same task)", "value": "model"}]),
@@ -841,31 +849,28 @@ def create_app(repository, config, job=None):
     @app.callback(Output("rq1-liveness", "children"), Output("rq1-table", "children"),
                   Output("rq1-equations", "children"), Output("rq1-fit-quality", "figure"),
                   Output("rq1-fit-quality-note", "children"),
-                  Output("rq1-crosscorr", "children"), Output("rq1-pairs", "figure"),
+                  Output("rq1-lag-overview", "figure"),
                   *selection, Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
-                  Input("rq1-pairs-axis", "value"), Input("theme", "data"), Input("tabs", "value"))
+                  Input("theme", "data"), Input("tabs", "value"))
     @logged("rq1")
-    def rq1_view(export_id, trajectory_id, threshold, metric, index, score, max_lag, prewhiten, pairs_axis, theme, active_tab):
+    def rq1_view(export_id, trajectory_id, threshold, metric, index, score, max_lag, prewhiten, theme, active_tab):
         if active_tab != "rq1_topology":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update, no_update, no_update, no_update
+            return note, no_update, no_update, no_update, no_update, no_update
         dark = theme == "dark"
-        current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
-        replacement = current.get("replacement_condition") or current.get("replacement")
-        grid = rq.grid_system(repository, threshold, replacement, prewhiten, int(max_lag), score=score)
+        replacement = selected_replacement(export_id, trajectory_id)
+        grid = rq1_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
         regression = grid["regression"]
         table = figures.rq1_regression_table(regression, dark=dark)
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
         fit = rq.fit_quality(regression)
         fit_figure = figures.rq1_fit_quality(fit, dark=dark)
         fit_note = figures.rq1_fit_quality_note(fit)
-        crosscorr = [dcc.Graph(figure=figures.rq1_crosscorr_task(
-            task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"], dark=dark))
-            for task in grid["crosscorr"]["tasks"]]
+        lag_overview = figures.rq1_lag_overview(rq.lag_overview(grid["crosscorr"]), dark=dark)
         live = regression["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
@@ -873,6 +878,34 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
+        return banner, table, equations, fit_figure, fit_note, lag_overview
+
+    @app.callback(Output("rq1-lag-metric-graph", "figure"),
+                  *selection[:3], Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
+                  Input("rq1-lag-metric", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq1_lag_metric")
+    def rq1_lag_metric_view(export_id, trajectory_id, threshold, score, max_lag, prewhiten, lag_metric, theme, active_tab):
+        if active_tab != "rq1_topology":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        grid = rq1_grid(threshold, selected_replacement(export_id, trajectory_id), prewhiten, int(max_lag),
+                        score, grid_manifests())
+        return figures.rq1_lag_metric(grid["crosscorr"], lag_metric, dark=theme == "dark")
+
+    @app.callback(Output("rq1-pairs", "figure"),
+                  *selection[:3], Input("score", "value"), Input("rq1-prewhiten", "value"),
+                  Input("rq1-pairs-scope", "value"), Input("rq1-pairs-axis", "value"),
+                  Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq1_pairs")
+    def rq1_pairs_view(export_id, trajectory_id, threshold, score, prewhiten, scope, pairs_axis, theme, active_tab):
+        if active_tab != "rq1_topology":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        dark = theme == "dark"
+        if scope == "all":
+            data = rq1_pairs_grid(threshold, selected_replacement(export_id, trajectory_id), pairs_axis,
+                                  prewhiten, grid_manifests())
+            return figures.rq1_pairs_all(data, pairs_axis, dark=dark)
         pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten, score=score)
         _, model, task = repository.identify(export_id)
         # The selected setting is the reference; its own column (r = 1) is kept and marked "(selected)".
@@ -885,7 +918,20 @@ def create_app(repository, config, job=None):
                      f"RQ1 — {label}", "No sibling exports with a matching ablation were found"))
         if dark:
             figures.apply_dark(pairs)
-        return banner, table, equations, fit_figure, fit_note, crosscorr, pairs
+        return pairs
+
+    def selected_replacement(export_id, trajectory_id):
+        current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
+        return current.get("replacement_condition") or current.get("replacement")
+
+    # Both read every setting; `manifests` in the key drops results of superseded exports.
+    @functools.lru_cache(maxsize=8)
+    def rq1_grid(threshold, replacement, prewhiten, max_lag, score, manifests):
+        return rq.grid_system(repository, threshold, replacement, prewhiten, max_lag, score=score)
+
+    @functools.lru_cache(maxsize=8)
+    def rq1_pairs_grid(threshold, replacement, axis, prewhiten, manifests):
+        return rq.cross_setting_all(repository, threshold, replacement, axis, prewhiten)
 
     @functools.lru_cache(maxsize=16)
     def threshold_fits(replacement, prewhiten, score, manifests):

@@ -134,6 +134,69 @@ class RQ1FitQuality(unittest.TestCase):
                 figure = figures.rq1_pairs(pairs["matrix"], pairs["rows"], pairs["cols"], pairs["band"], "", own)
                 self.assertEqual([x for x in figure.data[0].x if "(selected)" in x], [f"{own} (selected)"])
 
+    def test_aggregate_pairs_use_every_pair_and_no_reference(self):
+        from unittest import mock
+        import numpy as np
+        import pandas as pd
+        from nnets_transformer.dashboard import figures, rq
+        tasks = ("sva", "ioi", "induction")
+        frame = pd.DataFrame([{"export_id": f"{task}|{model}", "task": task, "model": model}
+                              for task in tasks for model in MODELS[::-1]])
+        noise = {task: np.random.default_rng(i).normal(size=41) for i, task in enumerate(tasks)}
+        def columns(repository, export_id, *args):
+            task, model = export_id.split("|")
+            # Same path at every size of a task, except that the smallest model is mirrored and lacks step 0.
+            sign, start = (-1, 1) if model == MODELS[0] else (1, 0)
+            edges = sign * noise[task][start:]
+            return {"steps": list(range(start, 41)),
+                    "columns": {"num_edges": edges, "density": edges / 7, "active_nodes": np.ones(41 - start)}}
+        with mock.patch.object(rq, "latest_full_exports", return_value=frame), \
+                mock.patch.object(rq, "_representative_trajectory", return_value="t"), \
+                mock.patch.object(rq, "_setting_columns", columns):
+            sizes = rq.cross_setting_all(None, .5, "zero", "model", "none")
+            across = rq.cross_setting_all(None, .5, "zero", "task", "none")
+        self.assertEqual(sizes["cols"], ["induction", "ioi", "sva", "all"])
+        self.assertEqual(across["cols"], [*MODELS, "all"])
+        self.assertEqual(sizes["rows"], ["num_edges"])  # density duplicates it, active_nodes is constant
+        cell = sizes["cells"]["num_edges", "ioi"]
+        # 6 pairs of 4 sizes: 3 agree (r = 1) and 3 involve the mirrored one (r = -1).
+        self.assertEqual((cell["n"], cell["share"]), (6, 1.0))
+        self.assertAlmostEqual(cell["mean"], 0.0)
+        self.assertAlmostEqual(cell["low"], -1.0); self.assertAlmostEqual(cell["high"], 1.0)
+        self.assertEqual(sizes["cells"]["num_edges", "all"]["n"], 18)
+        self.assertEqual(across["cells"]["num_edges", "all"]["n"], 12)  # 3 task pairs x 4 sizes
+        for data, axis in ((sizes, "model"), (across, "task")):
+            figure = figures.rq1_pairs_all(data, axis, dark=True)
+            self.assertEqual(figure.data[0].x[-1], "all")
+        self.assertEqual(len(figures.rq1_pairs_all({"rows": [], "cols": [], "cells": {}}, "task").data), 0)
+
+    def test_lag_overview_averages_settings_and_drops_duplicates(self):
+        from nnets_transformer.dashboard import figures, rq
+        nan = float("nan")
+        def entry(model, metric, values):
+            return {"model": model, "metric": metric, "values": values, "band": .3}
+        per_task = {"ioi": [entry(MODELS[0], "num_edges", [.1, .5, nan]), entry(MODELS[1], "num_edges", [.3, -.5, nan]),
+                            entry(MODELS[0], "density", [.1, .5, nan]), entry(MODELS[0], "active_nodes", [nan] * 3)],
+                    "sva": [entry(MODELS[0], "num_edges", [.2, .6, .4])]}
+        crosscorr = {"tasks": ["ioi", "sva"], "lags": [-1, 0, 1], "per_task": per_task}
+        overview = rq.lag_overview(crosscorr)
+        self.assertEqual(overview["metrics"], ["num_edges"])
+        self.assertEqual([title for title, _ in overview["panels"]], ["ioi", "sva", "all tasks"])
+        first, middle, last = overview["panels"][0][1]["num_edges"]
+        self.assertAlmostEqual(first["mean"], .2); self.assertEqual(first["share"], 0.0)
+        self.assertAlmostEqual(middle["mean"], 0.0); self.assertEqual(middle["share"], 1.0)  # signs disagree
+        self.assertEqual(last["n"], 0)
+        pooled = overview["panels"][2][1]["num_edges"]
+        self.assertEqual([c["n"] for c in pooled], [3, 3, 1])
+        self.assertAlmostEqual(pooled[0]["mean"], .2)  # every setting weighs the same
+        figure = figures.rq1_lag_overview(overview, dark=True)
+        self.assertEqual(len(figure.data), 3)
+        self.assertEqual(figure.data[0].text[0][1], figures.STAR)
+        detail = figures.rq1_lag_metric(crosscorr, "num_edges")
+        self.assertEqual([list(t.y) for t in detail.data], [["14m", "160m"], ["14m"]])
+        self.assertEqual(len(figures.rq1_lag_metric(crosscorr, "active_nodes").data), 0)
+        self.assertNotIn("density", rq.LAG_METRICS); self.assertIn("closeness_out (mean)", rq.LAG_METRICS)
+
 
 if __name__ == "__main__":
     unittest.main()

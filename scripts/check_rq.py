@@ -51,14 +51,16 @@ def main():
     print(f"RQ1 grid regression: {reg['n_settings']} settings · {len(reg['tasks'])} tasks · "
           f"{len(reg['models'])} sizes · {len(reg['predictors'])} predictors · live {reg['live']:.2f}")
     assert figures.rq1_regression_table(reg) is not None
-    for task in grid["crosscorr"]["tasks"]:
-        _fig(figures.rq1_crosscorr_task(task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"]))
+    _fig(figures.rq1_lag_overview(rq.lag_overview(grid["crosscorr"])))
+    _fig(figures.rq1_lag_metric(grid["crosscorr"], "num_edges"))
     print("RQ1 crosscorr tasks:", grid["crosscorr"]["tasks"])
 
     pairs = rq.cross_setting(repository, export_id, trajectory_id, threshold, "task")
     print("RQ1 cross-task cols:", pairs and pairs["cols"], "· rows:", pairs and len(pairs["rows"]))
     if pairs:
         _fig(figures.rq1_pairs(pairs["matrix"], pairs["rows"], pairs["cols"], pairs["band"], "x", pairs["selected"]))
+    for axis in ("task", "model"):
+        _fig(figures.rq1_pairs_all(rq.cross_setting_all(repository, threshold, repl, axis), axis))
 
     rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric)
     print(f"RQ2 turnover rows={len(rows)} churn↔score lag0={cc and round(cc['lag0'], 2)}")
