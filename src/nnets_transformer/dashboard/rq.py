@@ -316,8 +316,10 @@ def _topology_hub_columns(repository, export_id, trajectory_id, threshold, score
     return {"y": y, "columns": columns, "steps": frame.index.tolist(), "live": data["live"]}
 
 
-def grid_topology_hub(repository, threshold, replacement, method="ar1", score="margin"):
-    """RQ1b across the grid: one standardized regression of the score on topology AND hub-turnover.
+def grid_topology_hub(repository, threshold, replacement, method="ar1", max_lag=10, score="margin"):
+    """RQ1b across the grid: one standardized regression of the score on topology AND hub-turnover,
+    plus the per-predictor lead-lag cross-correlation of each predictor with the score so the
+    dashboard can show one combined lead-lag timing plot spanning both families.
 
     Identical per-setting machinery to grid_system, but the design matrix also carries the elbow
     top-k churn of every centrality. standardized_ols drops constant or collinear predictors and
@@ -325,6 +327,7 @@ def grid_topology_hub(repository, threshold, replacement, method="ar1", score="m
     never varied ('constant') rather than silently omitting it. Returns the grid_system-shaped dict."""
     frame = latest_full_exports(repository)
     cells, names, lives = {}, [], []
+    per_task, lags = {}, None
     for row in frame.itertuples():
         tid = _representative_trajectory(repository, row.export_id, replacement)
         if tid is None:
@@ -343,11 +346,22 @@ def grid_topology_hub(repository, threshold, replacement, method="ar1", score="m
             "init_score": float(finite[0]) if finite.size else float("nan"),
             "final_score": float(finite[-1]) if finite.size else float("nan")}
         names.extend(result["names"])
+        entries = per_task.setdefault(row.task, [])
+        for name, series in data["columns"].items():
+            cc = _cross_correlation(series, data["y"], max_lag, method)
+            lags = cc["lags"]
+            entries.append({"model": row.model, "metric": name,
+                            "values": cc["values"], "band": cc["band"]})
+    tasks = sorted(per_task, key=task_key)
+    for task in tasks:
+        per_task[task] = sorted(per_task[task],
+                                key=lambda e: (model_size_key(e["model"]), predictor_key(e["metric"])))
     regression = {"cells": cells, "models": sorted({m for _, m in cells}, key=model_size_key),
                   "tasks": sorted({t for t, _ in cells}, key=task_key),
                   "predictors": order_predictors(names), "n_settings": len(cells),
                   "live": float(np.mean(lives)) if lives else 1.0}
-    return {"regression": regression}
+    crosscorr = {"tasks": tasks, "lags": lags or [], "per_task": per_task}
+    return {"regression": regression, "crosscorr": crosscorr}
 
 
 def significant_hub_churn(repository, export_id, trajectory_id, threshold, score="margin",

@@ -371,10 +371,15 @@ def create_app(repository, config, job=None):
                               dcc.RadioItems(id="rqth-prewhiten", inline=True, value="ar1",
                                   options=[{"label": "AR(1) residual", "value": "ar1"},
                                            {"label": "first difference", "value": "difference"},
-                                           {"label": "raw levels", "value": "none"}])],
+                                           {"label": "raw levels", "value": "none"}]),
+                              html.Label("Max lag (checkpoints)"),
+                              dcc.Slider(id="rqth-maxlag", min=1, max=20, step=1, value=20,
+                                         marks={1: "1", 5: "5", 10: "10", 15: "15", 20: "20"})],
                              className="tab-pad", style={"width": "55%"}),
                     _panel("rqth-table", "Topology + hub → behavior regression (table)",
                            _help("rq1_regression"), html.Div(id="rqth-table", className="rq-table-wrap")),
+                    _panel("rqth-lag-dots", "Topology + hub lead-lag timing",
+                           dcc.Graph(id="rqth-lag-dots")),
                     _panel("rqth-equations", "Regression equations",
                            _help("rq1_equations"), html.Div(id="rqth-equations", className="rq-table-wrap"))],
                     className="tab-pad")]),
@@ -914,23 +919,26 @@ def create_app(repository, config, job=None):
         return banner, table, equations, fit_figure, fit_note, lag_overview, lag_dots
 
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
-                  Output("rqth-equations", "children"),
+                  Output("rqth-lag-dots", "figure"), Output("rqth-equations", "children"),
                   *selection, Input("score", "value"), Input("rqth-prewhiten", "value"),
-                  Input("theme", "data"), Input("tabs", "value"))
+                  Input("rqth-maxlag", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq_topo_hub")
-    def rq_topo_hub_view(export_id, trajectory_id, threshold, metric, index, score, prewhiten, theme, active_tab):
+    def rq_topo_hub_view(export_id, trajectory_id, threshold, metric, index, score, prewhiten,
+                         max_lag, theme, active_tab):
         if active_tab != "rq_topo_hub":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update
+            return note, no_update, no_update, no_update
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
-        grid = rq_topo_hub_grid(threshold, replacement, prewhiten, score, grid_manifests())
+        grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
         regression = grid["regression"]
         table = figures.rq1_regression_table(regression, dark=dark)
+        dots = figures.leadlag_dots(rq.lag_overview(grid["crosscorr"]),
+                                    "Topology + hub lead-lag timing with the score", dark)
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
         live = regression["live"]
         banner = html.Span(
@@ -940,7 +948,7 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, equations
+        return banner, table, dots, equations
 
     @app.callback(Output("rq1-lag-metric-graph", "figure"),
                   *selection[:3], Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
@@ -992,8 +1000,8 @@ def create_app(repository, config, job=None):
         return rq.grid_system(repository, threshold, replacement, prewhiten, max_lag, score=score)
 
     @functools.lru_cache(maxsize=8)
-    def rq_topo_hub_grid(threshold, replacement, prewhiten, score, manifests):
-        return rq.grid_topology_hub(repository, threshold, replacement, prewhiten, score=score)
+    def rq_topo_hub_grid(threshold, replacement, prewhiten, max_lag, score, manifests):
+        return rq.grid_topology_hub(repository, threshold, replacement, prewhiten, max_lag, score=score)
 
     @functools.lru_cache(maxsize=8)
     def rq1_pairs_grid(threshold, replacement, axis, prewhiten, manifests):
