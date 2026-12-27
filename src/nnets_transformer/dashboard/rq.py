@@ -1147,6 +1147,99 @@ def phase_detail(repository, export_id, trajectory_id, threshold, signal, method
     return {"steps": steps, "values": chosen, "labels": labels, "label": signal}
 
 
+def _signal_group(name):
+    """Family of an RQ3 signal, for grouping the trend-matrix rows."""
+    if name == "behavioral score":
+        return "Behavior"
+    if name in GRAPH_FEATURES:
+        return "Graph topology"
+    if name.startswith(f"{HUB_CHURN_PREFIX}: "):
+        return "Hub dynamics"
+    return "Centrality"
+
+
+def _segment_direction(zvals):
+    """Direction of a z-scored signal within a segment: last-third minus first-third mean. Returns
+    (direction, delta) with direction up/down/flat, or (None, nan) when the segment is too short."""
+    if zvals.size < 2:
+        return None, float("nan")
+    third = max(1, zvals.size // 3)
+    delta = float(zvals[-third:].mean() - zvals[:third].mean())
+    return ("up" if delta > .3 else "down" if delta < -.3 else "flat"), delta
+
+
+def universal_phases(repository, export_id, trajectory_id, threshold, method="pelt_rbf", k=3, score="margin"):
+    """RQ3 universal cut: ONE consensus segmentation across all of a setting's signals.
+
+    Stacks every available RQ3 signal (z-scored over its own defined checkpoints) and fits the
+    multivariate detector (joint_phase_labels), so the run splits into a few phases that best explain
+    every signal at once. For each phase and signal it reports the trend (rising/falling/flat, from the
+    z-scored last-third minus first-third), and for each universal boundary how many signals
+    independently place a change-point within one checkpoint of it (consensus strength; change-point
+    methods only, where a boundary is well defined). Returns None when the setting has no signals."""
+    steps, signals = all_signals(repository, export_id, trajectory_id, threshold, score)
+    if not steps or not signals:
+        return None
+    steps = [int(s) for s in steps]
+    n = len(steps)
+    names = sorted(signals, key=_signal_order)
+    arrays = {name: np.asarray(signals[name], dtype=float) for name in names}
+
+    # Only non-constant signals with enough defined points drive the joint fit; all signals are still
+    # reported in the trend matrix. z-score each column over its own defined steps.
+    usable = [name for name in names
+              if np.isfinite(arrays[name]).sum() >= 4 and np.nanstd(arrays[name]) > 1e-9]
+    if not usable:
+        return None
+    matrix = np.full((n, len(usable)), np.nan)
+    for j, name in enumerate(usable):
+        col, defined = arrays[name], np.isfinite(arrays[name])
+        matrix[defined, j] = (col[defined] - col[defined].mean()) / col[defined].std()
+    labels = joint_phase_labels(matrix, method, int(k))
+
+    phases, i = [], 0  # contiguous runs of the shared label = the universal phases
+    while i < n:
+        if labels[i] is None:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and labels[j + 1] == labels[i]:
+            j += 1
+        phases.append({"id": labels[i], "start_index": i, "end_index": j,
+                       "start_step": steps[i], "end_step": steps[j]})
+        i = j + 1
+
+    signal_rows = []
+    for name in names:
+        col, defined = arrays[name], np.isfinite(arrays[name])
+        z = np.full(n, np.nan)
+        if defined.sum() >= 2 and col[defined].std() > 1e-9:
+            z[defined] = (col[defined] - col[defined].mean()) / col[defined].std()
+        trends = []
+        for phase in phases:
+            seg = z[phase["start_index"]:phase["end_index"] + 1]
+            direction, delta = _segment_direction(seg[np.isfinite(seg)])
+            trends.append({"direction": direction, "delta": delta})
+        signal_rows.append({"name": name, "group": _signal_group(name), "trends": trends})
+
+    consensus = []
+    if method != "hmm":  # a boundary is only well defined for change-point detectors
+        own = {}
+        for name in usable:
+            ul = phase_labels(arrays[name], method, int(k))
+            own[name] = {idx for idx in range(1, n)
+                         if ul[idx] is not None and ul[idx - 1] is not None and ul[idx] != ul[idx - 1]}
+        for phase in phases[1:]:
+            idx = phase["start_index"]
+            agree = sum(1 for name in usable if any(abs(b - idx) <= 1 for b in own[name]))
+            consensus.append({"step": steps[idx], "index": idx, "n": agree, "total": len(usable)})
+
+    ref = "behavioral score" if "behavioral score" in signals else usable[0]
+    return {"steps": steps, "labels": labels, "phases": phases, "signals": signal_rows,
+            "consensus": consensus, "n_fit": len(usable), "n_signals": len(names),
+            "reference": {"label": ref, "values": [float(v) if np.isfinite(v) else None for v in arrays[ref]]}}
+
+
 def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3, score="margin"):
     """RQ3 aligned-phase grid: per-step phase labels for every signal × model size, grouped by task.
 

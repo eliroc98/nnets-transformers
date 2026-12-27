@@ -1776,6 +1776,106 @@ def rq3_joint_grid_task(task, rows, steps, method_label, dark=False, coverage=No
     return apply_dark(figure) if dark else figure
 
 
+def _short_step(step):
+    return f"{step // 1000}k" if step >= 1000 else str(step)
+
+
+def rq3_universal_cut(universal, log_x=True, dark=False):
+    """RQ3 universal cut: the consensus phases shaded on the training axis, with the behavioral score
+    (or first signal) drawn for reference and a consensus count at each boundary (how many signals
+    independently break there)."""
+    title = "RQ3 — universal cut: one consensus segmentation across all signals"
+    phases, steps = universal["phases"], universal["steps"]
+    if not phases:
+        figure = empty(title, "Could not segment this setting jointly (too few shared checkpoints)")
+        return apply_dark(figure) if dark else figure
+    palette = PALETTE_DARK if dark else PALETTE
+    ink, muted = (INK_DARK, MUTED_DARK) if dark else (INK, MUTED)
+    x, zero_at = axis_positions(steps, log_x)
+    ref = universal["reference"]
+    figure = go.Figure()
+    for phase in phases:
+        figure.add_vrect(x0=x[phase["start_index"]], x1=x[phase["end_index"]], line_width=0, layer="below",
+                         fillcolor=_rgba(palette[phase["id"] % len(palette)], .10))
+    figure.add_trace(go.Scatter(x=x, y=ref["values"], mode="lines", line=dict(color=ink, width=2),
+                                customdata=steps, name=ref["label"],
+                                hovertemplate="step %{customdata}<br>" + ref["label"] + " %{y:.3f}<extra></extra>"))
+    consensus = {c["index"]: c for c in universal["consensus"]}
+    for phase in phases[1:]:
+        figure.add_vline(x=x[phase["start_index"]], line=dict(color=muted, width=1.2, dash="dash"))
+        c = consensus.get(phase["start_index"])
+        if c:
+            figure.add_annotation(x=x[phase["start_index"]], y=1, yref="paper", yanchor="bottom",
+                                  showarrow=False, text=f"{c['n']}/{c['total']}",
+                                  font=dict(family=SANS, size=10, color=muted))
+    figure.update_xaxes(type="log" if log_x else "linear",
+                        title_text="training step" + (" (log scale)" if log_x else ""))
+    if zero_at is not None:
+        figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    figure.update_yaxes(title_text=ref["label"])
+    _theme(figure, title)
+    figure.update_layout(height=320, showlegend=False, margin=dict(l=60, r=20, t=74, b=44))
+    return apply_dark(figure) if dark else figure
+
+
+def rq3_trend_matrix(universal, dark=False):
+    """RQ3 signal × universal-phase trend matrix: each cell is ↑ rising / ↓ falling / → flat for that
+    signal within that phase, grouped by family. Scan a column for the phase's fingerprint."""
+    phases = universal["phases"]
+    if not phases:
+        return html.Div("No universal phases for this setting.", className="note")
+    border = GRID_DARK if dark else GRID
+    muted = MUTED_DARK if dark else MUTED
+    ink = INK_DARK if dark else INK
+    palette = PALETTE_DARK if dark else PALETTE
+    glyphs = {"up": ("↑", palette[0], "rising"), "down": ("↓", palette[3], "falling"),
+              "flat": ("→", muted, "flat")}
+    base_td = {"padding": "4px 9px", "fontSize": "12px", "textAlign": "center",
+               "border": f"1px solid {border}", "whiteSpace": "nowrap"}
+    head = {**base_td, "fontFamily": SANS, "color": muted, "fontWeight": "600"}
+    head1 = [html.Th("Signal", style={**head, "textAlign": "left"})]
+    for index, phase in enumerate(phases, 1):
+        span = html.Span(f"{_short_step(phase['start_step'])}–{_short_step(phase['end_step'])}",
+                         style={"display": "block", "fontWeight": "400", "fontSize": "10px",
+                                "fontFamily": "ui-monospace, Menlo, monospace"})
+        head1.append(html.Th([f"Phase {index}", span], style=head))
+
+    by_group = {}
+    for row in universal["signals"]:
+        by_group.setdefault(row["group"], []).append(row)
+    body = []
+    for group in ("Behavior", "Graph topology", "Centrality", "Hub dynamics"):
+        rows = by_group.get(group)
+        if not rows:
+            continue
+        body.append(html.Tr(html.Td(group, colSpan=len(phases) + 1, style={
+            **base_td, "textAlign": "left", "fontWeight": "600", "color": muted, "fontSize": "10.5px",
+            "textTransform": "uppercase", "letterSpacing": ".03em", "backgroundColor": _rgba(muted, .08)})))
+        for row in rows:
+            tds = [html.Td(row["name"], style={**base_td, "textAlign": "left", "fontWeight": "600", "color": ink})]
+            for index, trend in enumerate(row["trends"], 1):
+                direction = trend["direction"]
+                if direction is None:
+                    tds.append(html.Td("·", title="undefined in this phase", style={**base_td, "color": muted}))
+                    continue
+                glyph, color, word = glyphs[direction]
+                background = "transparent" if direction == "flat" else _rgba(color, .12)
+                tds.append(html.Td(glyph, title=f"{row['name']} · Phase {index}: {word} "
+                                   f"({trend['delta']:+.2f} z)", style={**base_td, "color": color,
+                                   "backgroundColor": background, "fontSize": "15px", "fontWeight": "700"}))
+            body.append(html.Tr(tds))
+    table = html.Table([html.Thead(html.Tr(head1)), html.Tbody(body)],
+                       style={"borderCollapse": "collapse", "fontFamily": SANS})
+    caption = html.Div([
+        f"{universal['n_fit']} of {universal['n_signals']} signals drove the joint fit · ",
+        html.Span("↑ rising", style={"color": palette[0]}), " · ",
+        html.Span("↓ falling", style={"color": palette[3]}), " · ",
+        html.Span("→ flat", style={"color": muted}),
+        " · direction = z-scored (last third − first third) within the phase; hover for magnitude.",
+    ], className="note")
+    return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
+
+
 def edge_difference(first, second):
     """Edges at checkpoint A versus B, keyed by directed endpoint identity."""
     a = first.set_index(["source", "target"]).strength

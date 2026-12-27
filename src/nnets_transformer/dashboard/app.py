@@ -439,6 +439,8 @@ def create_app(repository, config, job=None):
                                          marks={2: "2", 3: "3", 4: "4", 5: "5", 6: "6"})],
                              className="tab-pad", style={"width": "60%"}),
                     html.Div(id="rq3-score-banner"),
+                    _panel("rq3-universal", "Universal cut: consensus phases across all signals",
+                           dcc.Graph(id="rq3-universal-cut"), html.Div(id="rq3-trend-matrix", className="rq-table-wrap")),
                     _panel("rq3-phase", "Phases of the selected signal", _help("rq3_changepoints"), dcc.Graph(id="rq3-phase")),
                     _panel("rq3-grid", "Phases of every signal, per task", _help("rq3_grid"), html.Div(id="rq3-grid")),
                     _panel("rq3-joint", "Joint phases, per task", _help("rq3_joint"), html.Div(id="rq3-joint-grid"))], className="tab-pad")]),
@@ -1148,7 +1150,8 @@ def create_app(repository, config, job=None):
                 composition_table, composition_equations, composition_cc, overlap_fig, members, churn_fig)
 
     @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
-                  Output("rq3-joint-grid", "children"),
+                  Output("rq3-joint-grid", "children"), Output("rq3-universal-cut", "figure"),
+                  Output("rq3-trend-matrix", "children"),
                   *selection, Input("score", "value"), Input("rq3-signal", "value"), Input("rq3-method", "value"),
                   Input("rq3-states", "value"), Input("log-x", "value"), Input("theme", "data"),
                   Input("tabs", "value"))
@@ -1160,9 +1163,18 @@ def create_app(repository, config, job=None):
         dark = theme == "dark"
         if not repository.available(export_id, "trajectory_features"):
             note = figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py")
-            return (figures.apply_dark(note) if dark else note), [], []
+            note = figures.apply_dark(note) if dark else note
+            return note, [], [], note, html.Div("Feature tables not built.", className="note")
         log = bool(log_x and "log" in log_x)
         method_label = rq.PHASE_METHOD_LABELS.get(method, method)
+        universal = rq.universal_phases(repository, export_id, trajectory_id, threshold, method, int(k), score=score)
+        if universal is None:
+            cut = figures.empty("RQ3 — universal cut", "No signals for the selected setting")
+            cut = figures.apply_dark(cut) if dark else cut
+            trend = html.Div("No signals for the selected setting.", className="note")
+        else:
+            cut = figures.rq3_universal_cut(universal, log, dark)
+            trend = figures.rq3_trend_matrix(universal, dark)
         detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, signal, method, int(k), score=score)
         if detail is None:
             phase = figures.empty("RQ3 — phases", f"No {signal} data for the selected setting")
@@ -1181,7 +1193,7 @@ def create_app(repository, config, job=None):
             task, joint["per_task"][task]["rows"], joint["per_task"][task]["steps"],
             joint["method_label"], dark=dark, coverage=joint["per_task"][task]["coverage"]))
             for task in joint["tasks"]]
-        return phase, grid_children, joint_children
+        return phase, grid_children, joint_children, cut, trend
 
     @app.callback(Output("status-table", "data"), Input("status-interval", "n_intervals"), Input("refresh", "n_clicks"))
     @logged("status")
