@@ -1126,7 +1126,10 @@ def _leadlag_facets_from_overview(overview):
         for metric in overview["metrics"]:
             cells = panel[metric]
             means = [c["mean"] if c["n"] else float("nan") for c in cells]
-            significant = [bool(c["n"]) and c["share"] >= .5 for c in cells]
+            # Significant where the mean-over-sizes effect beats its pooled noise band, rather than
+            # requiring a majority of the individually noisier sizes to each clear their own band.
+            significant = [bool(c["n"]) and c["band"] == c["band"] and abs(c["mean"]) > c["band"]
+                           for c in cells]
             lobes = _leadlag_lobes(means, significant, lags)
             if lobes:
                 rows.append({"label": metric, "lobes": lobes})

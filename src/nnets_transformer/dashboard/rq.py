@@ -627,15 +627,22 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
 
 
 def _nan_summary(values, bands):
-    """Mean, range, count and share beyond the noise band of the defined correlations in `values`."""
+    """Mean, range, count, share beyond the noise band, and a pooled band of the defined correlations.
+
+    `share` is the fraction of settings beyond their own band (a majority vote). `band` is the noise
+    band for the *mean*: each setting's band ≈ 1.96/√n_eff, so the mean of k of them has band
+    rms(bands)/√k — a proper test of whether the averaged effect is non-zero, far more sensitive than
+    requiring a majority of the individually noisier settings to each clear their own band."""
     values, bands = np.asarray(values, float), np.asarray(bands, float)
     ok = np.isfinite(values)
     if not ok.any():
         nan = float("nan")
-        return {"mean": nan, "low": nan, "high": nan, "share": nan, "n": 0}
+        return {"mean": nan, "low": nan, "high": nan, "share": nan, "n": 0, "band": nan}
     values, bands = values[ok], bands[ok]
+    finite = np.isfinite(bands)
+    pooled = float(np.sqrt((bands[finite] ** 2).mean() / finite.sum())) if finite.any() else float("nan")
     return {"mean": float(values.mean()), "low": float(values.min()), "high": float(values.max()),
-            "share": float((np.abs(values) > bands).mean()), "n": int(values.size)}
+            "share": float((np.abs(values) > bands).mean()), "n": int(values.size), "band": pooled}
 
 
 def lag_overview(crosscorr):
