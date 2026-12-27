@@ -20,8 +20,8 @@ class GraphContracts(unittest.TestCase):
         self.frame.loc["blocks.0.attn.hook_z", "blocks.0.mlp.hook_post"] = .1
 
     def graph(self, version=CORRECTED, **kwargs):
-        return build_graph(self.frame, inventory=self.inventory, threshold=.7, version=version,
-                           resolution=kwargs.pop("resolution", "component"), **kwargs)
+        return build_graph(self.frame, inventory=self.inventory, threshold=kwargs.pop("threshold", .7),
+                           version=version, resolution=kwargs.pop("resolution", "component"), **kwargs)
 
     def test_corrected_inventory_ordering_distance(self):
         graph = self.graph()
@@ -53,6 +53,11 @@ class GraphContracts(unittest.TestCase):
         self.frame.loc["hook_embed", "blocks.0.attn.hook_q"] = .7
         self.frame.loc["blocks.0.attn.hook_q", "blocks.0.attn.hook_rot_q"] = float("nan")
         self.assertEqual(self.graph().number_of_edges(), 1)
+
+    def test_unit_threshold_keeps_all_measured_pairs(self):
+        full = self.graph(threshold=1.)
+        self.assertEqual(full.number_of_edges(), full.graph["measured_admissible_pairs"])
+        self.assertGreater(full.number_of_edges(), self.graph(threshold=.999).number_of_edges())
 
     def test_invalid_and_unknown_definitions(self):
         with self.assertRaises(ValueError): self.graph("unversioned")

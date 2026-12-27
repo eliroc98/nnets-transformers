@@ -96,7 +96,8 @@ def build_graph(similarities, *, inventory, threshold, version, architecture="pa
                        threshold=threshold, strength="1-cosine", distance="inverse_strength",
                        epsilon=epsilon, inventory="complete_selected_input_inventory",
                        ordering="architecture-reachability-v2",
-                       threshold_rule="similarity < threshold", missing_measurements="excluded",
+                       threshold_rule="similarity < threshold (threshold>=1 keeps all measured pairs)",
+                       missing_measurements="excluded",
                        metric_version="inverse-strength-paths-v2")
     graph.add_nodes_from((c.id, {"layer": c.layer, "head": c.head, "site": c.site}) for c in selected.values())
     possible = 0
@@ -113,7 +114,7 @@ def build_graph(similarities, *, inventory, threshold, version, architecture="pa
             if not math.isfinite(value) or not -1.000001 <= value <= 1.000001:
                 raise ValueError(f"Invalid cosine at {source.id} -> {target.id}: {value}")
             measured += 1
-            if value >= threshold:
+            if threshold < 1 and value >= threshold:
                 continue
             strength = 1 - value
             graph.add_edge(source.id, target.id, similarity=value, weight=strength, strength=strength,
