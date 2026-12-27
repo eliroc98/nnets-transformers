@@ -13,6 +13,7 @@ import pandas as pd
 
 from nnets_transformer.analysis import timeseries as ts
 from nnets_transformer.analysis.longitudinal import jaccard, elbow_index, ELBOW_QUANTILE
+from .state import score_column
 
 GRAPH_FEATURES = ["active_nodes", "num_edges", "density", "admissible_density"]
 # Centrality summaries lifted into the topology design matrix (one regressor/series each).
@@ -64,9 +65,17 @@ def order_predictors(names):
     return sorted(dict.fromkeys(names), key=predictor_key)
 
 
-def _features(repository, export_id, trajectory_id, threshold):
+def _features(repository, export_id, trajectory_id, threshold, score="margin"):
     frame = repository.select(export_id, "trajectory_features", trajectory_id, threshold=threshold)
-    return frame.sort_values("step") if not frame.empty else frame
+    if frame.empty:
+        return frame
+    frame = frame.sort_values("step")
+    # The selected capability axis is served by aliasing its column into oriented_clean_score, so every
+    # downstream RQ reader (regression target, lead-lag input, phase signal) uses it with no other change.
+    column = score_column(score)
+    if column != "oriented_clean_score" and column in frame.columns:
+        frame = frame.assign(oriented_clean_score=frame[column])
+    return frame
 
 
 def _match_trajectory(repository, export_id, replacement, graph_version, resolution):
@@ -130,9 +139,9 @@ def _representative_trajectory(repository, export_id, replacement):
     return (match if not match.empty else traj).trajectory_id.iloc[0]
 
 
-def _setting_columns(repository, export_id, trajectory_id, threshold):
+def _setting_columns(repository, export_id, trajectory_id, threshold, score="margin"):
     """(steps, oriented score, topology columns) for one setting, or None when unavailable."""
-    tf = _features(repository, export_id, trajectory_id, threshold)
+    tf = _features(repository, export_id, trajectory_id, threshold, score)
     if tf.empty:
         return None
     mf = repository.select(export_id, "trajectory_metric_features", trajectory_id,
@@ -145,7 +154,7 @@ def _setting_columns(repository, export_id, trajectory_id, threshold):
     return {"steps": steps, "y": y, "columns": columns, "live": live}
 
 
-def grid_system(repository, threshold, replacement, method="difference", max_lag=5):
+def grid_system(repository, threshold, replacement, method="difference", max_lag=5, score="margin"):
     """RQ1 across the whole grid at one threshold/ablation.
 
     Runs the single topology→performance regression and the per-metric lead-lag cross-correlation
@@ -160,7 +169,7 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
         tid = _representative_trajectory(repository, row.export_id, replacement)
         if tid is None:
             continue
-        data = _setting_columns(repository, row.export_id, tid, threshold)
+        data = _setting_columns(repository, row.export_id, tid, threshold, score)
         if data is None:
             continue
         lives.append(data["live"])
@@ -285,7 +294,7 @@ def _step_series(data):
     return {name: dict(zip(data["steps"], series)) for name, series in data["columns"].items()}
 
 
-def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", method="difference"):
+def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", method="difference", score="margin"):
     """RQ1: cross-correlate every topology metric between this setting and its siblings.
 
     axis='task' holds the model fixed and varies task; axis='model' holds the task fixed. Siblings
@@ -296,7 +305,7 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
     frame = latest_full_exports(repository)
     current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
     replacement = current.get("replacement_condition") or current.get("replacement")
-    base = _setting_columns(repository, export_id, trajectory_id, threshold)
+    base = _setting_columns(repository, export_id, trajectory_id, threshold, score)
     if base is None:
         return None
     base_series = _step_series(base)
@@ -311,7 +320,7 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
         tid = _representative_trajectory(repository, other.export_id, replacement)
         if tid is None:
             continue
-        data = _setting_columns(repository, other.export_id, tid, threshold)
+        data = _setting_columns(repository, other.export_id, tid, threshold, score)
         if data is None:
             continue
         label = str(getattr(other, column))
@@ -338,14 +347,14 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
     return {"matrix": matrix, "rows": rows, "cols": cols, "band": band}
 
 
-def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference"):
+def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference", score="margin"):
     """RQ2: churn vs behavioral score, with their prewhitened cross-correlation."""
     mf = repository.select(export_id, "trajectory_metric_features", trajectory_id,
                            threshold=threshold, metric=metric, quantile=quantile)
     if mf.empty:
         return pd.DataFrame(), None
     rows = mf.sort_values("step")[["step", "churn", "size"]]
-    tf = _features(repository, export_id, trajectory_id, threshold)
+    tf = _features(repository, export_id, trajectory_id, threshold, score)
     if not tf.empty:
         rows = rows.merge(tf[["step", "oriented_clean_score"]].drop_duplicates("step"), on="step", how="left")
     cc = None
@@ -395,7 +404,7 @@ def hub_overlap(repository, export_id, trajectory_id, threshold, metric):
     return series
 
 
-def _series_grid(repository, threshold, replacement, load, method="difference", max_lag=5):
+def _series_grid(repository, threshold, replacement, load, method="difference", max_lag=5, score="margin"):
     """Shared engine of the RQ2 grids: every (task, size) setting supplies a set of named series
     (`load(export_id, trajectory_id)` -> {name: pd.Series indexed by step}, or None), and each one
     is related to the behavioral score in two ways:
@@ -416,21 +425,21 @@ def _series_grid(repository, threshold, replacement, load, method="difference", 
         tid = _representative_trajectory(repository, row.export_id, replacement)
         if tid is None:
             continue
-        tf = _features(repository, row.export_id, tid, threshold)
+        tf = _features(repository, row.export_id, tid, threshold, score)
         if tf.empty:
             continue
-        score = tf.set_index("step").oriented_clean_score
+        behavioral = tf.set_index("step").oriented_clean_score
         series = load(row.export_id, tid)
         if not series:
             continue
         entries = per_task.setdefault(row.task, [])
         aligned = {}
         for name, values in series.items():
-            steps = [s for s in values.index.tolist() if s in score.index]
+            steps = [s for s in values.index.tolist() if s in behavioral.index]
             if len(steps) < 5:
                 continue
             x = np.nan_to_num(values.reindex(steps).to_numpy(float))
-            y = score.reindex(steps).to_numpy(float)
+            y = behavioral.reindex(steps).to_numpy(float)
             cc = ts.cross_correlation(x, y, max_lag, method)
             lags = cc["lags"]
             status = ("constant score" if ts.is_constant(y, method)
@@ -441,12 +450,12 @@ def _series_grid(repository, threshold, replacement, load, method="difference", 
             aligned[name] = values
             if name not in seen:
                 seen.append(name)
-        common = sorted(set(score.index).intersection(*(set(v.index) for v in aligned.values()))) if aligned else []
+        common = sorted(set(behavioral.index).intersection(*(set(v.index) for v in aligned.values()))) if aligned else []
         if len(common) < 5:
             continue
         columns = {name: np.nan_to_num(values.reindex(common).to_numpy(float))
                    for name, values in sorted(aligned.items())}
-        result = ts.standardized_ols(score.reindex(common).to_numpy(float), columns, method)
+        result = ts.standardized_ols(behavioral.reindex(common).to_numpy(float), columns, method)
         fits[(row.task, row.model)] = {
             "coef": dict(zip(result["names"], (float(c) for c in result["coef"]))),
             "t": dict(zip(result["names"], (float(t) for t in result["t"]))),
@@ -466,7 +475,7 @@ def _series_grid(repository, threshold, replacement, load, method="difference", 
             "regression": regression}
 
 
-def grid_turnover(repository, threshold, replacement, quantile=.95, method="difference", max_lag=5):
+def grid_turnover(repository, threshold, replacement, quantile=.95, method="difference", max_lag=5, score="margin"):
     """RQ2 across the grid: churn ↔ behavioral-score cross-correlation for every (task, size, metric).
 
     Mirrors the RQ1 lead-lag analysis so the actual result (the correlation and its lead-lag profile)
@@ -481,11 +490,11 @@ def grid_turnover(repository, threshold, replacement, quantile=.95, method="diff
         return {metric: group.sort_values("step").set_index("step").churn
                 for metric, group in mf.groupby("metric")}
 
-    return _series_grid(repository, threshold, replacement, load, method, max_lag)
+    return _series_grid(repository, threshold, replacement, load, method, max_lag, score)
 
 
 def grid_composition_dynamics(repository, threshold, replacement, metric, quantile=.95,
-                              method="difference", max_lag=5):
+                              method="difference", max_lag=5, score="margin"):
     """RQ2: prewhitened cross-correlation of each hub component-TYPE fraction against the behavioral
     score, for every (task, size) — the time-series analysis of the composition panel.
 
@@ -502,7 +511,7 @@ def grid_composition_dynamics(repository, threshold, replacement, metric, quanti
         pivot = comp.pivot_table(index="step", columns="type", values="fraction", aggfunc="first").fillna(0)
         return {ctype: pivot[ctype] for ctype in pivot.columns}
 
-    return _series_grid(repository, threshold, replacement, load, method, max_lag)
+    return _series_grid(repository, threshold, replacement, load, method, max_lag, score)
 
 
 def grid_composition(repository, threshold, replacement, metric, quantile=.95, order="task"):
@@ -564,9 +573,9 @@ def hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, qua
             "members": members_at, "shared": shared, "step": step}
 
 
-def phase_signals(repository, export_id, trajectory_id, threshold, metric):
+def phase_signals(repository, export_id, trajectory_id, threshold, metric, score="margin"):
     """Named trajectories used for RQ3 phase detection (behavioral, topology, hub turnover)."""
-    tf = _features(repository, export_id, trajectory_id, threshold)
+    tf = _features(repository, export_id, trajectory_id, threshold, score)
     if tf.empty:
         return None, {}
     steps, base = tf.step.tolist(), tf.set_index("step")
@@ -582,9 +591,9 @@ def phase_signals(repository, export_id, trajectory_id, threshold, metric):
     return steps, {name: np.nan_to_num(values) for name, values in signals.items()}
 
 
-def phases(repository, export_id, trajectory_id, threshold, metric, signal, n_states=3):
+def phases(repository, export_id, trajectory_id, threshold, metric, signal, n_states=3, score="margin"):
     """RQ3: change points for every signal (for the aligned strips) + regimes for the chosen one."""
-    steps, signals = phase_signals(repository, export_id, trajectory_id, threshold, metric)
+    steps, signals = phase_signals(repository, export_id, trajectory_id, threshold, metric, score)
     if not signals:
         return None
     chosen = signals.get(signal, next(iter(signals.values())))
@@ -663,9 +672,9 @@ def joint_phase_labels(matrix, method="pelt_rbf", k=3):
     return _segment_labels(breaks, n)
 
 
-def all_signals(repository, export_id, trajectory_id, threshold):
+def all_signals(repository, export_id, trajectory_id, threshold, score="margin"):
     """(steps, {name: values}) for every RQ3 signal: behavioral score + the topology coefficients."""
-    data = _setting_columns(repository, export_id, trajectory_id, threshold)
+    data = _setting_columns(repository, export_id, trajectory_id, threshold, score)
     if data is None:
         return None, {}
     signals = {"behavioral score": data["y"]}
@@ -693,9 +702,9 @@ def _labels_for(signal, values, steps, method, k, precomputed):
     return phase_labels(np.nan_to_num(np.asarray(values, dtype=float)), method, k)
 
 
-def phase_detail(repository, export_id, trajectory_id, threshold, signal, method="pelt_rbf", k=3):
+def phase_detail(repository, export_id, trajectory_id, threshold, signal, method="pelt_rbf", k=3, score="margin"):
     """RQ3 first plot: the chosen signal for the selected setting with its per-step phase labels."""
-    steps, signals = all_signals(repository, export_id, trajectory_id, threshold)
+    steps, signals = all_signals(repository, export_id, trajectory_id, threshold, score)
     if not signals:
         return None
     if signal not in signals:

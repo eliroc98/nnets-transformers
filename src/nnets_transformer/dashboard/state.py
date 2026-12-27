@@ -4,7 +4,25 @@ import json
 from urllib.parse import parse_qs, urlencode
 
 VIEW_SCHEMA = "dashboard-view-v1"
-URL_FIELDS = ("export_id", "trajectory_id", "threshold", "metric", "step", "axis", "log_x")
+URL_FIELDS = ("export_id", "trajectory_id", "threshold", "metric", "score", "step", "axis", "log_x")
+
+# Behavioral score type -> (checkpoints/trajectory_features column, phase-signal name). "margin" is the
+# original oriented margin (overshoots mid-training); the capability variants are bounded and monotone.
+SCORE_TYPES = {
+    "normp": ("clean_normp", "capability: P(correct)"),
+    "accuracy": ("clean_accuracy", "capability: accuracy"),
+    "margin": ("oriented_clean_score", "behavioral score"),
+}
+
+
+def score_column(score):
+    """Trajectory_features column for the selected score type (falls back to the margin)."""
+    return SCORE_TYPES.get(score, SCORE_TYPES["margin"])[0]
+
+
+def score_signal(score):
+    """Phase-detection signal name for the selected score type."""
+    return SCORE_TYPES.get(score, SCORE_TYPES["margin"])[1]
 
 
 @dataclass
@@ -13,6 +31,7 @@ class ViewState:
     trajectory_id: str | None = None
     threshold: float | None = None
     metric: str | None = None
+    score: str = "normp"
     step: int | None = None
     pinned: list = field(default_factory=list)
     axis: str = "step"
@@ -42,6 +61,8 @@ class ViewState:
         state = cls(**raw)
         if state.axis not in {"step", "tokens"}:
             raise ValueError("axis must be step or tokens")
+        if state.score not in SCORE_TYPES:
+            raise ValueError(f"score must be one of {sorted(SCORE_TYPES)}")
         if not 0 <= state.quantile <= 1 or state.network_max_edges < 1:
             raise ValueError("Invalid quantile or network edge limit")
         return state
