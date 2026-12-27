@@ -1080,28 +1080,45 @@ def rq1_lag_metric(crosscorr, metric, dark=False):
     return apply_dark(figure) if dark else figure
 
 
-def _peak_summary(means, significant, lags):
-    """Collapse one cross-correlation row to its headline: the lag of maximum |value| and the
-    contiguous run of significant lags containing it. `means` / `significant` are per-lag lists
-    aligned to `lags`; returns None when the row is undefined at every lag."""
-    defined = {i for i, m in enumerate(means)
-               if m is not None and not (isinstance(m, float) and math.isnan(m))}
+def _leadlag_lobes(means, significant, lags):
+    """Every significant lobe of a cross-correlation row, not just the single largest peak.
+
+    Returns one entry per contiguous run of significant lags — its peak the maximum |value| in the
+    run, `lo_lag`/`hi_lag` the run's extent — so a metric significant at both a lag and a lead shows
+    both. When nothing is significant, a single non-significant entry at the global |value| peak
+    (drawn hollow). Empty when the row is undefined everywhere. `means` / `significant` are per-lag
+    lists aligned to `lags`."""
+    defined = [i for i, m in enumerate(means)
+               if m is not None and not (isinstance(m, float) and math.isnan(m))]
     if not defined:
-        return None
-    peak = max(defined, key=lambda i: abs(means[i]))
-    lo = hi = peak
-    if significant[peak]:
-        while lo - 1 in defined and significant[lo - 1]:
-            lo -= 1
-        while hi + 1 in defined and significant[hi + 1]:
-            hi += 1
-    return {"peak_lag": lags[peak], "peak_value": means[peak], "lo_lag": lags[lo],
-            "hi_lag": lags[hi], "significant": bool(significant[peak])}
+        return []
+    runs, run = [], []
+    for i in defined:  # group consecutive significant lags (a gap or an n.s. lag ends a run)
+        if significant[i]:
+            if run and i != run[-1] + 1:
+                runs.append(run)
+                run = []
+            run.append(i)
+        elif run:
+            runs.append(run)
+            run = []
+    if run:
+        runs.append(run)
+    if not runs:  # nothing significant: the best-guess peak, shown hollow
+        peak = max(defined, key=lambda i: abs(means[i]))
+        return [{"peak_lag": lags[peak], "peak_value": means[peak], "lo_lag": lags[peak],
+                 "hi_lag": lags[peak], "significant": False}]
+    lobes = []
+    for run in runs:
+        peak = max(run, key=lambda i: abs(means[i]))
+        lobes.append({"peak_lag": lags[peak], "peak_value": means[peak], "lo_lag": lags[run[0]],
+                      "hi_lag": lags[run[-1]], "significant": True})
+    return lobes
 
 
 def _leadlag_facets_from_overview(overview):
     """Adapt rq.lag_overview output to rq_leadlag_dots facets: one facet per task panel, one row
-    per metric summarising its mean-over-sizes lead-lag profile (peak lag + significant span)."""
+    per metric carrying every significant lobe of its mean-over-sizes lead-lag profile."""
     lags = overview["lags"]
     facets = []
     for title, panel in overview["panels"]:
@@ -1110,9 +1127,9 @@ def _leadlag_facets_from_overview(overview):
             cells = panel[metric]
             means = [c["mean"] if c["n"] else float("nan") for c in cells]
             significant = [bool(c["n"]) and c["share"] >= .5 for c in cells]
-            summary = _peak_summary(means, significant, lags)
-            if summary is not None:
-                rows.append({"label": metric, **summary})
+            lobes = _leadlag_lobes(means, significant, lags)
+            if lobes:
+                rows.append({"label": metric, "lobes": lobes})
         if rows:
             facets.append({"title": title, "rows": rows})
     return facets, lags
@@ -1125,9 +1142,10 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
     score changes first (the metric reacts), right of centre the metric changes first (it leads).
     Colour is the sign of the peak correlation (blue positive, red negative); a bar spans the
     contiguous run of significant lags; the dot is filled when the peak is beyond the ±noise band
-    and hollow otherwise. `facets` is a list of {title, rows}; each row is {label, peak_lag,
-    peak_value, lo_lag, hi_lag, significant}. Metrics share one y order across facets so a row
-    lines up for comparison. One facet renders a single panel, several a shared-axis grid."""
+    and hollow otherwise. A metric with two separated significant lobes (e.g. a lag and a lead) gets
+    a dot for each, so its full timing shows rather than collapsing to one peak. `facets` is a list
+    of {title, rows}; each row is {label, lobes:[{peak_lag, peak_value, lo_lag, hi_lag, significant}]}.
+    Metrics share one y order across facets. One facet renders a single panel, several a grid."""
     palette = PALETTE_DARK if dark else PALETTE
     muted = MUTED_DARK if dark else MUTED
     if not facets or not lags:
@@ -1148,22 +1166,23 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
         r, c = index // cols + 1, index % cols + 1
         figure.add_vline(x=0, line=dict(color=muted, width=1, dash="dot"), row=r, col=c)
         for row in facet["rows"]:
-            color = palette[0] if row["peak_value"] >= 0 else palette[3]
-            if row["significant"] and row["lo_lag"] != row["hi_lag"]:
+            for lobe in row["lobes"]:
+                color = palette[0] if lobe["peak_value"] >= 0 else palette[3]
+                if lobe["significant"] and lobe["lo_lag"] != lobe["hi_lag"]:
+                    figure.add_trace(go.Scatter(
+                        x=[lobe["lo_lag"], lobe["hi_lag"]], y=[row["label"], row["label"]], mode="lines",
+                        line=dict(color=color, width=5), opacity=.3, hoverinfo="skip", showlegend=False),
+                        row=r, col=c)
+                lead = (f"leads +{lobe['peak_lag']}" if lobe["peak_lag"] > 0 else
+                        f"lags {lobe['peak_lag']}" if lobe["peak_lag"] < 0 else "coincident (lag 0)")
                 figure.add_trace(go.Scatter(
-                    x=[row["lo_lag"], row["hi_lag"]], y=[row["label"], row["label"]], mode="lines",
-                    line=dict(color=color, width=5), opacity=.3, hoverinfo="skip", showlegend=False),
-                    row=r, col=c)
-            lead = (f"leads +{row['peak_lag']}" if row["peak_lag"] > 0 else
-                    f"lags {row['peak_lag']}" if row["peak_lag"] < 0 else "coincident (lag 0)")
-            figure.add_trace(go.Scatter(
-                x=[row["peak_lag"]], y=[row["label"]], mode="markers",
-                marker=dict(size=11, color=color if row["significant"] else "rgba(0,0,0,0)",
-                            line=dict(color=color, width=2)),
-                customdata=[[row["peak_value"], lead, "✶" if row["significant"] else "n.s."]],
-                hovertemplate=f"{facet['title']} · {row['label']}<br>peak r "
-                              "%{customdata[0]:+.2f} (%{customdata[2]}) · %{customdata[1]}<extra></extra>",
-                showlegend=False), row=r, col=c)
+                    x=[lobe["peak_lag"]], y=[row["label"]], mode="markers",
+                    marker=dict(size=11, color=color if lobe["significant"] else "rgba(0,0,0,0)",
+                                line=dict(color=color, width=2)),
+                    customdata=[[lobe["peak_value"], lead, "✶" if lobe["significant"] else "n.s."]],
+                    hovertemplate=f"{facet['title']} · {row['label']}<br>peak r "
+                                  "%{customdata[0]:+.2f} (%{customdata[2]}) · %{customdata[1]}<extra></extra>",
+                    showlegend=False), row=r, col=c)
     figure.update_xaxes(range=[lags[0] - .5, lags[-1] + .5], dtick=2 if len(lags) <= 21 else 5,
                         zeroline=False)
     figure.update_xaxes(title_text=LAG_AXIS, row=rows_n, col=2 if cols >= 2 else 1)
@@ -1178,11 +1197,16 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+def leadlag_dots(overview, title, dark=False):
+    """Timing dot plot from an rq.lag_overview dict (shared by RQ1 / RQ2 / Topology+Hub): one panel
+    per task plus all-tasks, one dot per significant lobe of each series' mean-over-sizes profile."""
+    facets, lags = _leadlag_facets_from_overview(overview)
+    return rq_leadlag_dots(facets, lags, title, dark=dark)
+
+
 def rq1_lag_dots(overview, dark=False):
     """RQ1 lead-lag timing dot plot (headline): peak lag per topology metric, one panel per task."""
-    facets, lags = _leadlag_facets_from_overview(overview)
-    return rq_leadlag_dots(facets, lags,
-                           "RQ1 — lead-lag timing with the score (peak lag per metric)", dark=dark)
+    return leadlag_dots(overview, "RQ1 — lead-lag timing with the score (peak lag per metric)", dark=dark)
 
 
 def rq2_turnover(rows, log_x=True):

@@ -381,14 +381,14 @@ def create_app(repository, config, job=None):
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
                     html.Div([html.Label("Hub-set definition"),
-                              dcc.RadioItems(id="rq2-quantile", inline=True, value=.95,
+                              dcc.RadioItems(id="rq2-quantile", inline=True, value=rq.ELBOW_QUANTILE,
                                   options=[{"label": "q.90", "value": .90}, {"label": "q.95", "value": .95},
                                            {"label": "q.99", "value": .99},
                                            {"label": "elbow (top-k)", "value": rq.ELBOW_QUANTILE}]),
                               html.Label("Fixed k (scree comparison only)"),
                               dcc.Input(id="rq2-fixedk", type="number", min=1, step=1, value=10),
                               html.Label("Max lag (checkpoints)"),
-                              dcc.Slider(id="rq2-maxlag", min=1, max=10, step=1, value=5,
+                              dcc.Slider(id="rq2-maxlag", min=1, max=10, step=1, value=10,
                                          marks={1: "1", 5: "5", 10: "10"}),
                               html.Label("Composition grid order"),
                               dcc.RadioItems(id="rq2-composition-order", inline=True, value="task",
@@ -407,7 +407,7 @@ def create_app(repository, config, job=None):
                            html.Div(id="rq2-turnover-table", className="rq-table-wrap")),
                     _panel("rq2-turnover-equations", "Hub turnover equations", _help("rq2_turnover_equations"),
                            html.Div(id="rq2-turnover-equations", className="rq-table-wrap")),
-                    _panel("rq2-turnover-crosscorr", "Hub turnover lead-lag, per task",
+                    _panel("rq2-turnover-crosscorr", "Hub turnover lead-lag timing",
                            html.Div(id="rq2-turnover-crosscorr")),
                     _panel("rq2-scree", "Scree curve", _help("rq2_scree"), dcc.Graph(id="rq2-scree")),
                     _panel("rq2-composition", "Hub composition", _help("rq2_composition"),
@@ -416,7 +416,7 @@ def create_app(repository, config, job=None):
                            html.Div(id="rq2-composition-table", className="rq-table-wrap")),
                     _panel("rq2-composition-equations", "Hub composition equations", _help("rq2_composition_equations"),
                            html.Div(id="rq2-composition-equations", className="rq-table-wrap")),
-                    _panel("rq2-composition-crosscorr", "Hub composition lead-lag, per task",
+                    _panel("rq2-composition-crosscorr", "Hub composition lead-lag timing",
                            html.Div(id="rq2-composition-crosscorr")),
                     _panel("rq2-overlap", "Hub overlap", _help("rq2_overlap"), dcc.Graph(id="rq2-overlap"),
                            html.Div(id="rq2-overlap-members"))], className="tab-pad")]),
@@ -1093,9 +1093,14 @@ def create_app(repository, config, job=None):
         grid = rq.grid_turnover(repository, threshold, replacement, quantile, "ar1", int(max_lag), score=score)
         turnover_table = figures.rq2_turnover_table(grid, dark=dark)
         turnover_equations = figures.rq2_equations(grid, "turnover", dark=dark)
-        turnover_cc = [dcc.Graph(figure=figures.rq1_crosscorr_task(
+        turnover_dots = dcc.Graph(figure=figures.leadlag_dots(
+            rq.lag_overview(grid["crosscorr"]), "RQ2 — hub turnover lead-lag timing with the score", dark))
+        turnover_heatmaps = [dcc.Graph(figure=figures.rq1_crosscorr_task(
             task, grid["crosscorr"]["per_task"][task], grid["crosscorr"]["lags"], dark=dark,
             title=f"RQ2 — hub turnover ↔ score lead-lag · {task}")) for task in grid["crosscorr"]["tasks"]]
+        turnover_cc = [turnover_dots, html.Details(
+            [html.Summary("Full cross-correlation heatmaps (per task, every lag)"), *turnover_heatmaps],
+            className="rq-drilldown")]
 
         values, elbow = rq.scree(repository, export_id, trajectory_id, threshold, metric, state.step)
         scree = (figures.rq2_scree(values, quantile, int(fixed_k) if fixed_k else None, elbow, state.step)
@@ -1110,9 +1115,14 @@ def create_app(repository, config, job=None):
         composition_table = figures.rq2_turnover_table(comp_grid, dark=dark, quantity="hub composition fraction",
                                                        series_label="component-type share")
         composition_equations = figures.rq2_equations(comp_grid, "composition", dark=dark)
-        composition_cc = [dcc.Graph(figure=figures.rq1_crosscorr_task(
+        composition_dots = dcc.Graph(figure=figures.leadlag_dots(
+            rq.lag_overview(comp_grid["crosscorr"]), "RQ2 — hub composition lead-lag timing with the score", dark))
+        composition_heatmaps = [dcc.Graph(figure=figures.rq1_crosscorr_task(
             task, comp_grid["crosscorr"]["per_task"][task], comp_grid["crosscorr"]["lags"], dark=dark,
             title=f"RQ2 — hub composition ↔ score lead-lag · {task}")) for task in comp_grid["crosscorr"]["tasks"]]
+        composition_cc = [composition_dots, html.Details(
+            [html.Summary("Full cross-correlation heatmaps (per task, every lag)"), *composition_heatmaps],
+            className="rq-drilldown")]
 
         overlap = rq.hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, quantile, step=state.step)
         overlap_fig = figures.rq2_overlap_heatmap(overlap, dark=dark)
