@@ -92,6 +92,12 @@ class DashboardContracts(unittest.TestCase):
             self.assertAlmostEqual(score, unique, places=6)
         clean = next(t for t in figure.data if t.name == "clean score")
         self.assertEqual(len(clean.y), 3)
+        # All three behavioral score types share the behavior panel; bounded ones sit on its right axis.
+        normp = next(t for t in figure.data if t.name == "capability: P(correct)")
+        self.assertEqual(list(normp.y), list(expected.clean_normp))
+        self.assertNotEqual(normp.yaxis, clean.yaxis)
+        has_accuracy = any(t.name == "capability: accuracy" for t in figure.data)
+        self.assertEqual(has_accuracy, bool(expected.clean_accuracy.notna().any()))
 
     def test_slim_export_matches_full_export(self):
         from nnets_transformer.analysis.export import normalize

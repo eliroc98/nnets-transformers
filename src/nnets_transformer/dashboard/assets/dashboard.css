@@ -202,6 +202,9 @@ input[readonly] { color: var(--muted); }
 }
 .note { font-family: var(--font-serif); font-size: 13.5px; color: var(--muted); white-space: pre-wrap; margin: 8px 0; }
 .note--error { color: var(--danger); }
+.warn { font-family: var(--font-serif); font-size: 13.5px; color: var(--danger); margin: 8px 0; }
+div.warn { border-left: 3px solid var(--danger); padding: 2px 0 2px 12px; }
+div.warn p { margin: 4px 0; }
 .help-note {
   font-family: var(--font-serif);
   font-size: 13.5px;

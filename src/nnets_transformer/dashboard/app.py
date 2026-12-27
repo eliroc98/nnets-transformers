@@ -151,6 +151,11 @@ def network_stylesheet(dark=False):
             {"selector": ".selected", "style": {"background-color": palette[1]}}]
 
 
+SCORE_OPTIONS = [{"label": "P(correct) ↑", "value": "normp"},
+                 {"label": "accuracy ↑", "value": "accuracy"},
+                 {"label": "margin (logit, overshoots)", "value": "margin"}]
+
+
 def create_app(repository, config, job=None):
     app = dash.Dash(__name__, title="nnets-transformer training dashboard", suppress_callback_exceptions=True)
     app.repository = repository
@@ -204,9 +209,7 @@ def create_app(repository, config, job=None):
             html.Div([html.Label("Threshold"), dcc.Dropdown(id="threshold", clearable=False, style={"width": "110px"})], className="field"),
             html.Div([html.Label("Component metric"), dcc.Dropdown(id="metric", clearable=False, style={"width": "170px"})], className="field"),
             html.Div([html.Label("Behavioral score"), dcc.Dropdown(id="score", clearable=False,
-                      options=[{"label": "P(correct) ↑", "value": "normp"},
-                               {"label": "accuracy ↑", "value": "accuracy"},
-                               {"label": "margin (logit, overshoots)", "value": "margin"}],
+                      options=SCORE_OPTIONS,
                       value="normp", style={"width": "190px"})],
                      className="field", title="Capability axis for the RQ time-series: bounded P(correct)/accuracy "
                      "(higher = more capable) vs the raw margin, which overshoots mid-training."),
@@ -289,6 +292,7 @@ def create_app(repository, config, job=None):
                     html.P("Threshold and ablation are the global selectors above (ablation = the "
                            "“Replacement” level). Everything here uses the oriented behavioral "
                            "score (higher = better).", className="note"),
+                    html.Div(id="rq1-score-banner"),
                     html.Div(id="rq1-liveness", className="note"),
                     html.Div([html.Label("Max lag (checkpoints)"),
                               dcc.Slider(id="rq1-maxlag", min=1, max=10, step=1, value=5,
@@ -331,6 +335,7 @@ def create_app(repository, config, job=None):
                            "spans all of training wherever a hub tail exists, but is empty on a flat "
                            "distribution (e.g. a centrality that is 0 everywhere). Fixed k is a scree "
                            "comparison only.", className="note"),
+                    html.Div(id="rq2-score-banner"),
                     _help("rq2_turnover"), dcc.Graph(id="rq2-turnover"),
                     html.Div(id="rq2-turnover-table", className="rq-table-wrap"),
                     _help("rq2_turnover_equations"),
@@ -355,6 +360,7 @@ def create_app(repository, config, job=None):
                               dcc.Slider(id="rq3-states", min=2, max=6, step=1, value=3,
                                          marks={2: "2", 3: "3", 4: "4", 5: "5", 6: "6"})],
                              className="tab-pad", style={"width": "60%"}),
+                    html.Div(id="rq3-score-banner"),
                     _help("rq3_changepoints"), dcc.Graph(id="rq3-phase"),
                     _help("rq3_grid"), html.Div(id="rq3-grid"),
                     _help("rq3_joint"), html.Div(id="rq3-joint-grid")], className="tab-pad")]),
@@ -779,6 +785,23 @@ def create_app(repository, config, job=None):
         return elements, text, details
 
     # -- research-question tabs ----------------------------------------------
+    RQ_TABS = {"rq1_topology": "rq1", "rq2_hubs": "rq2", "rq3_phases": "rq3"}
+
+    @app.callback(*[Output(f"{prefix}-score-banner", "children") for prefix in RQ_TABS.values()],
+                  *selection, Input("score", "value"), Input("tabs", "value"))
+    @logged("score_banner")
+    def score_banner(export_id, trajectory_id, threshold, metric, index, score, active_tab):
+        # Older exports lack the capability scores and silently use the margin: say which, per RQ tab.
+        if active_tab not in RQ_TABS:
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
+        replacement = meta.get("replacement_condition") or meta.get("replacement")
+        fallbacks = rq.score_fallbacks(repository, export_id, trajectory_id, threshold, replacement, score)
+        label = dict((o["value"], o["label"].rstrip(" ↑")) for o in SCORE_OPTIONS).get(score, score)
+        banner = figures.score_banner(fallbacks, label)
+        return tuple(banner if RQ_TABS[active_tab] == prefix else no_update for prefix in RQ_TABS.values())
+
     @app.callback(Output("rq1-liveness", "children"), Output("rq1-table", "children"),
                   Output("rq1-equations", "children"), Output("rq1-fit-quality", "figure"),
                   Output("rq1-fit-quality-note", "children"),
@@ -917,11 +940,11 @@ def create_app(repository, config, job=None):
                                        detail["label"], method_label, log, dark)
         meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
         replacement = meta.get("replacement_condition") or meta.get("replacement")
-        grid = rq.grid_phases(repository, threshold, replacement, method, int(k))
+        grid = rq.grid_phases(repository, threshold, replacement, method, int(k), score=score)
         grid_children = [dcc.Graph(figure=figures.rq3_phase_grid_task(
             task, grid["per_task"][task]["rows"], grid["per_task"][task]["steps"],
             grid["method_label"], dark=dark)) for task in grid["tasks"]]
-        joint = rq.grid_phases_joint(repository, threshold, replacement, method, int(k))
+        joint = rq.grid_phases_joint(repository, threshold, replacement, method, int(k), score=score)
         joint_children = [dcc.Graph(figure=figures.rq3_joint_grid_task(
             task, joint["per_task"][task]["rows"], joint["per_task"][task]["steps"],
             joint["method_label"], dark=dark, coverage=joint["per_task"][task]["coverage"]))

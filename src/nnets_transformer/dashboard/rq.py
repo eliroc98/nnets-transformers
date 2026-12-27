@@ -13,7 +13,7 @@ import pandas as pd
 
 from nnets_transformer.analysis import timeseries as ts
 from nnets_transformer.analysis.longitudinal import jaccard, elbow_index, ELBOW_QUANTILE
-from .state import score_column
+from .state import score_column, score_signal
 
 GRAPH_FEATURES = ["active_nodes", "num_edges", "density", "admissible_density"]
 # Centrality summaries lifted into the topology design matrix (one regressor/series each).
@@ -73,9 +73,12 @@ def _features(repository, export_id, trajectory_id, threshold, score="margin"):
     # The selected capability axis is served by aliasing its column into oriented_clean_score, so every
     # downstream RQ reader (regression target, lead-lag input, phase signal) uses it with no other change.
     column = score_column(score)
+    used = score if column in frame.columns else "margin"
     if column != "oriented_clean_score" and column in frame.columns:
         frame = frame.assign(oriented_clean_score=frame[column])
-    return frame
+    # Older exports lack the capability columns and fall back to the margin; record which score was
+    # really used so precomputed per-signal results (HMM regimes) are read for that score.
+    return frame.assign(score_used=used)
 
 
 def _match_trajectory(repository, export_id, replacement, graph_version, resolution):
@@ -139,6 +142,37 @@ def _representative_trajectory(repository, export_id, replacement):
     return (match if not match.empty else traj).trajectory_id.iloc[0]
 
 
+def score_fallbacks(repository, export_id, trajectory_id, threshold, replacement, score):
+    """Settings that lack the selected capability score and so use the margin instead.
+
+    Covers the selected setting and every grid setting (latest full export per model × task, at this
+    threshold and ablation). Returns {"selected": bool, "grid": [(task, model)] falling back,
+    "settings": [(task, model)] in the grid}; nothing falls back for the margin, which every export has."""
+    out = {"selected": False, "grid": [], "settings": []}
+    if score_column(score) == score_column("margin"):
+        return out
+
+    def used(eid, tid):
+        """Score type used for one setting, or None when it has no feature rows at this threshold
+        (then it is absent from the grids too, so it neither counts nor falls back)."""
+        if tid is None or not repository.available(eid, "trajectory_features"):
+            return None
+        tf = _features(repository, eid, tid, threshold, score)
+        return None if tf.empty else tf.score_used.iloc[0]
+
+    selected = used(export_id, trajectory_id)
+    out["selected"] = selected is not None and selected != score
+    for row in latest_full_exports(repository).itertuples():
+        setting = used(row.export_id, _representative_trajectory(repository, row.export_id, replacement))
+        if setting is None:
+            continue
+        out["settings"].append((row.task, row.model))
+        if setting != score:
+            out["grid"].append((row.task, row.model))
+    out["grid"].sort(key=lambda tm: (model_size_key(tm[1]), task_key(tm[0])))
+    return out
+
+
 def _setting_columns(repository, export_id, trajectory_id, threshold, score="margin"):
     """(steps, oriented score, topology columns) for one setting, or None when unavailable."""
     tf = _features(repository, export_id, trajectory_id, threshold, score)
@@ -151,7 +185,7 @@ def _setting_columns(repository, export_id, trajectory_id, threshold, score="mar
         return None
     y = tf.set_index("step").oriented_clean_score.reindex(steps).to_numpy(float)
     live = float(tf.is_live.mean()) if "is_live" in tf else 1.0
-    return {"steps": steps, "y": y, "columns": columns, "live": live}
+    return {"steps": steps, "y": y, "columns": columns, "live": live, "score_used": tf.score_used.iloc[0]}
 
 
 def grid_system(repository, threshold, replacement, method="difference", max_lag=5, score="margin"):
@@ -672,14 +706,17 @@ def joint_phase_labels(matrix, method="pelt_rbf", k=3):
     return _segment_labels(breaks, n)
 
 
-def all_signals(repository, export_id, trajectory_id, threshold, score="margin"):
-    """(steps, {name: values}) for every RQ3 signal: behavioral score + the topology coefficients."""
+def all_signals(repository, export_id, trajectory_id, threshold, score="margin", with_score=False):
+    """(steps, {name: values}) for every RQ3 signal: behavioral score + the topology coefficients.
+
+    with_score=True also returns the score type actually used (the margin when an older export
+    lacks the selected capability column)."""
     data = _setting_columns(repository, export_id, trajectory_id, threshold, score)
     if data is None:
-        return None, {}
+        return (None, {}, None) if with_score else (None, {})
     signals = {"behavioral score": data["y"]}
     signals.update(data["columns"])
-    return data["steps"], signals
+    return (data["steps"], signals, data["score_used"]) if with_score else (data["steps"], signals)
 
 
 def hmm_regime_lookup(repository, export_id, trajectory_id, threshold, n_states):
@@ -695,27 +732,31 @@ def hmm_regime_lookup(repository, export_id, trajectory_id, threshold, n_states)
     return {row.signal: dict(zip(list(row.steps), list(row.states))) for row in df.itertuples()}
 
 
-def _labels_for(signal, values, steps, method, k, precomputed):
-    """Phase labels for one signal: read precomputed HMM regimes when available, else fit/segment."""
-    if precomputed is not None and signal in precomputed:
-        return [precomputed[signal].get(int(s)) for s in steps]
+def _labels_for(signal, values, steps, method, k, precomputed, score="margin"):
+    """Phase labels for one signal: read precomputed HMM regimes when available, else fit/segment.
+
+    The dashboard's "behavioral score" signal carries the selected score type; build_features stores
+    its regimes under that type's own signal name ("behavioral score" is the margin)."""
+    key = score_signal(score) if signal == "behavioral score" else signal
+    if precomputed is not None and key in precomputed:
+        return [precomputed[key].get(int(s)) for s in steps]
     return phase_labels(np.nan_to_num(np.asarray(values, dtype=float)), method, k)
 
 
 def phase_detail(repository, export_id, trajectory_id, threshold, signal, method="pelt_rbf", k=3, score="margin"):
     """RQ3 first plot: the chosen signal for the selected setting with its per-step phase labels."""
-    steps, signals = all_signals(repository, export_id, trajectory_id, threshold, score)
+    steps, signals, used = all_signals(repository, export_id, trajectory_id, threshold, score, with_score=True)
     if not signals:
         return None
     if signal not in signals:
         signal = next(iter(signals))
     precomputed = hmm_regime_lookup(repository, export_id, trajectory_id, threshold, k) if method == "hmm" else None
     chosen = np.nan_to_num(np.asarray(signals[signal], dtype=float))
-    labels = _labels_for(signal, signals[signal], steps, method, k, precomputed)
+    labels = _labels_for(signal, signals[signal], steps, method, k, precomputed, used)
     return {"steps": steps, "values": chosen, "labels": labels, "label": signal}
 
 
-def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3):
+def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3, score="margin"):
     """RQ3 aligned-phase grid: per-step phase labels for every signal × model size, grouped by task.
 
     One heatmap per task (rows = model×signal, columns = training step). HMM is just another method
@@ -727,14 +768,14 @@ def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3):
         tid = _representative_trajectory(repository, row.export_id, replacement)
         if tid is None:
             continue
-        steps, signals = all_signals(repository, row.export_id, tid, threshold)
+        steps, signals, used = all_signals(repository, row.export_id, tid, threshold, score, with_score=True)
         if not signals:
             continue
         precomputed = hmm_regime_lookup(repository, row.export_id, tid, threshold, k) if method == "hmm" else None
         task = per_task.setdefault(row.task, {"steps": set(), "rows": []})
         task["steps"].update(steps)
         for name, values in signals.items():
-            labels = _labels_for(name, values, steps, method, k, precomputed)
+            labels = _labels_for(name, values, steps, method, k, precomputed, used)
             task["rows"].append({"model": row.model, "signal": name, "by_step": dict(zip(steps, labels))})
     out = {}
     for task, data in per_task.items():
@@ -748,7 +789,7 @@ def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3):
             "method": method, "method_label": PHASE_METHOD_LABELS.get(method, method), "k": k}
 
 
-def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3):
+def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3, score="margin"):
     """RQ3 joint-phase grid: ONE shared segmentation fit across all model sizes at once, per (task,
     signal) — the consensus counterpart to grid_phases (which segments each model independently).
 
@@ -767,7 +808,7 @@ def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3
         tid = _representative_trajectory(repository, row.export_id, replacement)
         if tid is None:
             continue
-        steps, signals = all_signals(repository, row.export_id, tid, threshold)
+        steps, signals = all_signals(repository, row.export_id, tid, threshold, score)
         if not signals:
             continue
         gathered.setdefault(row.task, []).append({"model": row.model, "steps": list(steps), "signals": signals})

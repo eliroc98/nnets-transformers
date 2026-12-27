@@ -212,21 +212,31 @@ def overview(checkpoints, threshold, metric_summaries=None, axis="step", log_x=T
     total = 4 + len(metrics)
     titles = ["Nodes (complete inventory vs active)", "Edges", "Density", behavior_label]
     titles += [f"{m} — mean, median and IQR across components" for m in metrics]
-    figure = make_subplots(rows=total, cols=1, shared_xaxes=True,
+    # The behavior panel carries all three score types: the unbounded margin (left axis, task units)
+    # and the bounded capability scores P(correct) and accuracy (right axis, [0, 1]).
+    specs = [[{"secondary_y": row == 4}] for row in range(1, total+1)]
+    figure = make_subplots(rows=total, cols=1, shared_xaxes=True, specs=specs,
                            vertical_spacing=max(.012, .04 - .004*len(metrics)), subplot_titles=titles)
     custom = np.stack([rows.step, rows.checkpoint.astype(str)], axis=-1)
     hover = "step %{customdata[0]} (%{customdata[1]})<br>%{y}<extra>%{fullData.name}</extra>"
-    def trace(column, name, row, **style):
+    def trace(column, name, row, secondary=False, **style):
         if column in rows and rows[column].notna().any():
             figure.add_trace(go.Scatter(x=x, y=rows[column], name=name, mode="lines", customdata=custom,
-                                        hovertemplate=hover, **style), row=row, col=1)
+                                        hovertemplate=hover, **style), row=row, col=1, secondary_y=secondary)
     trace("num_nodes", "nodes (inventory)", 1)
     trace("active_nodes", "active nodes", 1, line_dash="dash")
     trace("num_edges", "edges", 2)
     trace("density", "density", 3)
     trace("admissible_density", "admissible-pair density", 3, line_dash="dash")
-    trace("clean_score", "clean score", 4)
+    trace("clean_score", "clean score", 4, line=dict(color=PALETTE[0], width=2.2))
     trace("legacy_induction_loss", "legacy induction loss", 4, line_dash="dot")
+    trace("clean_normp", "capability: P(correct)", 4, secondary=True, line=dict(color=PALETTE[1], width=1.8))
+    trace("clean_accuracy", "capability: accuracy", 4, secondary=True,
+          line=dict(color=PALETTE[2], width=1.8, dash="dash"))
+    figure.update_yaxes(title_text="margin", row=4, col=1, secondary_y=False)
+    if any(c in rows and rows[c].notna().any() for c in ("clean_normp", "clean_accuracy")):
+        figure.update_yaxes(title_text="P(correct) · accuracy", range=[-.03, 1.03], showgrid=False,
+                            row=4, col=1, secondary_y=True)
     for offset, metric in enumerate(metrics):
         _metric_panel(figure, 5+offset, metric, metric_summaries[metric], PALETTE[offset % len(PALETTE)], axis, log_x)
     if selected_step is not None and selected_step in set(rows.step):
@@ -451,6 +461,32 @@ def network_elements(nodes, edges, positions, metric_values=None, selected=None,
 
 # -- research-question tabs ---------------------------------------------------
 STAR = "✶"
+
+
+def score_banner(fallbacks, score_label):
+    """Warning naming the settings that lack the selected capability score and use the margin instead.
+
+    `fallbacks` is rq.score_fallbacks' result. Returns None when every setting has the score."""
+    grid, settings = fallbacks["grid"], fallbacks["settings"]
+    if not grid and not fallbacks["selected"]:
+        return None
+    parts = []
+    if fallbacks["selected"]:
+        parts.append(f"⚠ The selected setting has no {score_label}: its plots show the margin instead.")
+    if grid:
+        tasks_by_model = {}
+        for task, model in settings:
+            tasks_by_model.setdefault(model, []).append(task)
+        missing_by_model = {}
+        for task, model in grid:
+            missing_by_model.setdefault(model, []).append(task)
+        listed = "; ".join(
+            f"{model} ({'all tasks' if len(tasks) == len(tasks_by_model.get(model, ())) else ', '.join(tasks)})"
+            for model, tasks in missing_by_model.items())
+        parts.append(f"⚠ {len(grid)} of {len(settings)} grid settings have no {score_label} and use the margin "
+                     f"instead, so the cross-setting results mix two scores: {listed}. These exports predate the "
+                     "capability scores; re-export them to compare like with like.")
+    return html.Div([html.P(part) for part in parts], className="warn")
 
 
 def empty(title, message="No data for this selection"):
