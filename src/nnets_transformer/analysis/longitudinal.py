@@ -68,6 +68,18 @@ def role_dynamics(components, quantile=.95):
     return pd.DataFrame(rows)
 
 
+def set_dynamics(sets):
+    """{step: (churn, final_jaccard)} of {step: hub set}, defined as in role_dynamics."""
+    out, previous = {}, None
+    final = sets[max(sets)] if sets else set()
+    for step in sorted(sets):
+        selected = sets[step]
+        overlap = None if previous is None else jaccard(previous, selected)
+        out[step] = (None if overlap is None else 1 - overlap, jaccard(selected, final))
+        previous = selected
+    return out
+
+
 def checkpoint_similarity(components, metric, quantile=.95):
     subset = components[components.metric == metric]
     sets = {step: upper_tail(group.set_index("component").value, quantile) for step, group in subset.groupby("step")}

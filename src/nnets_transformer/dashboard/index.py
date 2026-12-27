@@ -48,7 +48,7 @@ def build_index(repo, export_id):
                         if row[column] is not None:
                             target.setdefault(column, set()).add(row[column])
     checkpoint_rows = repo.table(export_id, "checkpoints")
-    trajectories = json.loads(repo.trajectories(export_id).to_json(orient="records"))
+    trajectories = json.loads(repo.recorded_trajectories(export_id).to_json(orient="records"))
     for tid, group in checkpoint_rows.groupby("trajectory_id"):
         options[tid]["step"] = set(map(int, group.step))
         options[tid]["threshold"] = set(map(float, group.threshold))

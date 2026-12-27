@@ -41,7 +41,7 @@ def write_index(output):
     Path(output, "index.html").write_text('<!doctype html><meta charset="utf-8"><title>Fresh paper plots</title>'
         '<h1>Completed fresh sweeps</h1><p>Corrected influence-v2 graphs. Main thresholds: '
         + ", ".join(str(t) for t in sorted(thresholds)) + '; topology shows all '
-        'saved thresholds. Distinct tokenizer identities remain separate trajectories; each PDF labels its step range. '
+        'saved thresholds. Checkpoints that differ only in tokenizer files are joined; each PDF labels its step range. '
         'Last-set overlap refers to the last observed checkpoint in that trajectory. '
         'No historical phase boundaries. Roles describe structural prominence. '
         'Undefined overlaps appear blank. See each manifest for provenance.</p><ul>' + "\n".join(links) + '</ul>')

@@ -60,6 +60,23 @@ HELP_TEXT = {
                 "and its p-value in the note. Settings are not independent across thresholds and "
                 "ablations, so compare the pattern across selectors rather than counting p-values.",
     },
+    "rq1_threshold_fit": {
+        "method": "The same topology → behavior regression as the table, refitted at every available "
+                  "graph threshold for each (task, model size), at the selected ablation and behavioral "
+                  "score. The y axis is adjusted R².",
+        "how": "The threshold decides which influence edges enter the graph, so it changes every "
+               "topology metric. The prewhitening selector above this plot applies to this plot only; "
+               "its options mean the same as in the regression above.",
+        "read": "Colour is the task; marker and dash are the model size. A flat line means the fit does "
+                "not depend on the threshold choice. The dotted vertical line is the threshold with the "
+                "highest adjusted R² averaged over all lines (undefined fits count as 0, so a threshold "
+                "that leaves most networks empty cannot win on a few settings). The list above the plot "
+                "gives the best replacement, threshold and score overall, per prewhitening mode; it does "
+                "not depend on the selectors. It is the best of several hundred configurations, so its R² "
+                "is optimistic. Settings without the selected replacement are left out. Gaps are undefined fits (e.g. a constant behavioral score). "
+                "Hover for the number of points and the share of non-empty networks: fits on mostly "
+                "empty networks are not meaningful. Click a legend entry to hide or show that task, double-click to isolate it.",
+    },
     "rq1_crosscorr": {
         "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "
                   "centrality metric's mean and median) against the behavioral score across lags of ±L "
@@ -76,7 +93,8 @@ HELP_TEXT = {
     "rq1_pairs": {
         "method": "Prewhitened cross-correlation of each topology metric (graph-level features plus each "
                   "centrality metric's mean and median) between the selected setting and its siblings — "
-                  "the other tasks at this model size, or the other sizes on this task. Siblings are "
+                  "the other tasks at this model size, or the other sizes on this task. The selected setting "
+                  "keeps its own column, marked (selected), which is 1 by construction. Siblings are "
                   "deduplicated to the most recent export per model, so a regenerated model is not listed "
                   "twice.",
         "how": "If a metric evolves the same way in both settings, their prewhitened trajectories "
@@ -93,9 +111,13 @@ HELP_TEXT = {
                   "metric (first-differenced).",
         "how": "Churn measures how much the hub set is reshuffled between checkpoints; we correlate that "
                "reshuffling with performance change at each lag. The quantile selector sets the hub set; "
+               "checkpoints where churn is undefined (the first one, and those where both hub sets are "
+               "empty) are left out, not counted as 0; "
                "the table collapses the relationship to the lag-0 correlation, the heatmaps show the "
                "whole lead-lag profile.",
-        "read": "In the table, each cell is the lag-0 churn↔score correlation (blue positive, red "
+        "read": "The table's first column group is the overall hub turnover: churn averaged over the "
+                "centralities at each checkpoint, then correlated with the score. The other groups use "
+                "one centrality's hub set each. In the table, each cell is the lag-0 churn↔score correlation (blue positive, red "
                 "negative; bold and a star mark cells beyond their own ±1.96/√n_eff band), and the (x/tot · +p −n) "
                 "next to each centrality in the header counts in how many (task × size) settings it is "
                 "significant, split into positive and negative correlations. Empty cells are read by their marker: “×” = that churn series is constant "

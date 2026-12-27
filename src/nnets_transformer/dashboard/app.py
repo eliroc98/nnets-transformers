@@ -7,6 +7,7 @@ import base64
 import functools
 import json
 import re
+import threading
 import time
 import traceback
 
@@ -33,6 +34,13 @@ def _help(key):
                        (("Method", "method"), ("How it works", "how"), ("How to read it", "read")))
     return html.Details([html.Summary("ⓘ method & how to read"),
                          dcc.Markdown(body, className="help-note")], className="rq-help")
+
+
+def _panel(key, title, *children):
+    """Collapsible section: only the title shows until opened (assets/panels.js keeps it open
+    across tab switches). Contents stay mounted, so callbacks update closed panels too."""
+    return html.Details([html.Summary(title), html.Div(list(children), className="panel-body")],
+                        id=f"panel-{key}", className="plot-panel")
 
 
 def _options(values, label=str):
@@ -233,11 +241,11 @@ def create_app(repository, config, job=None):
                  className="export-bar"),
         dcc.Tabs(id="tabs", value="overview", className="tabs", colors=tab_colors, children=[
             dcc.Tab(label="Overview", value="overview", children=[
-                html.Div([
+                _panel("overview", "Graph and behavior trajectories", html.Div([
                     html.Button("ⓘ", id="toggle-details", className="info-toggle", title="Show / hide checkpoint details"),
                     html.Div(dcc.Graph(id="overview-graph"), className="plot"),
                     html.Div(id="checkpoint-summary", className="panel summary-wrap")],
-                    id="overview-wrap", className="overview-wrap tab-pad")]),
+                    id="overview-wrap", className="overview-wrap tab-pad"))]),
             dcc.Tab(label="Components", value="components", children=[
                 html.Div([html.Label("Pinned components (click a ranking row to add)"),
                           dcc.Dropdown(id="pinned", multi=True), dcc.Checklist(id="rank-mode", options=[{"label": "show ranks", "value": "rank"}], value=[])],
@@ -245,7 +253,9 @@ def create_app(repository, config, job=None):
                 html.Div([dash_table.DataTable(id="ranking", page_size=25, sort_action="native",
                                                style_table={"overflowX": "auto"}, style_cell={"fontSize": "12px"})],
                          style={"width": "38%", "display": "inline-block", "verticalAlign": "top"}),
-                html.Div([dcc.Graph(id="trajectories"), dcc.Graph(id="heatmap")], style={"width": "60%", "display": "inline-block"})]),
+                html.Div([_panel("trajectories", "Component trajectories", dcc.Graph(id="trajectories")),
+                          _panel("heatmap", "Component heatmap", dcc.Graph(id="heatmap"))],
+                         style={"width": "60%", "display": "inline-block", "verticalAlign": "top"})]),
             dcc.Tab(label="Role dynamics", value="roles", children=[
                 html.Div([html.Label("Upper-tail quantile (strictly above; ties excluded)"),
                           dcc.Slider(id="quantile", min=.5, max=.99, step=.01, value=.95, marks={.5: ".50", .9: ".90", .95: ".95", .99: ".99"})],
@@ -257,8 +267,9 @@ def create_app(repository, config, job=None):
                     "membership that changed since the previous checkpoint (1 = fully replaced, 0 = unchanged).  \n"
                     "**Jaccard similarity** of two sets A, B = |A ∩ B| / |A ∪ B| (1 = identical, 0 = disjoint).  \n"
                     "**Jaccard with final checkpoint** shows how early membership settles into its final shape.")),
-                dcc.Graph(id="roles-graph"), html.Div(id="membership", className="note"),
-                dcc.Graph(id="similarity")]),
+                _panel("roles", "Upper-tail set size and turnover", dcc.Graph(id="roles-graph"),
+                       html.Div(id="membership", className="note")),
+                _panel("similarity", "Checkpoint similarity", dcc.Graph(id="similarity"))]),
             dcc.Tab(label="Compare runs", value="compare", children=[
                 html.P("Add any run (across any export) as its own line, selected the same way as the main run. "
                        "The main run is not added automatically.", className="note tab-pad"),
@@ -277,16 +288,18 @@ def create_app(repository, config, job=None):
                                    options=_options(["num_nodes", "active_nodes", "num_edges", "density", "admissible_density"])),
                                    style={"marginTop": "8px"})], className="field", style={"display": "block", "marginTop": "10px"}),
                 html.Div(id="compare-notes", className="note note--error"),
-                dcc.Graph(id="compare-graph"), dcc.Graph(id="behavior-facets")]),
+                _panel("compare", "Graph metric across runs", dcc.Graph(id="compare-graph")),
+                _panel("behavior", "Behavioral scores by task", dcc.Graph(id="behavior-facets"))]),
             dcc.Tab(label="Network", value="network", children=[
                 html.Div([html.Label("Minimum strength"), dcc.Input(id="min-strength", type="number", min=0, step=.01, debounce=True),
                           html.Label(" Max displayed edges"), dcc.Input(id="max-edges", type="number", min=1, value=config.get("network_max_edges", 300), debounce=True),
                           dcc.Checklist(id="neighborhood", options=[{"label": "neighborhood of selected node only", "value": "on"}], value=[], inline=True),
                           html.Label(" Difference against step"), dcc.Dropdown(id="compare-step", style={"width": "160px", "display": "inline-block"})]),
                 html.Div(id="network-counts", style={"fontSize": "13px", "fontWeight": "bold", "margin": "8px 0"}),
-                cyto.Cytoscape(id="network", layout={"name": "preset"}, style={"width": "100%", "height": "620px"}, elements=[],
-                               stylesheet=network_stylesheet()),
-                html.Div(id="node-details", className="note")]),
+                _panel("network", "Influence network",
+                       cyto.Cytoscape(id="network", layout={"name": "preset"}, style={"width": "100%", "height": "620px"},
+                                      elements=[], stylesheet=network_stylesheet(), responsive=True),
+                       html.Div(id="node-details", className="note"))]),
             dcc.Tab(label="RQ1 · Topology", value="rq1_topology", children=[
                 html.Div([
                     html.P("Threshold and ablation are the global selectors above (ablation = the "
@@ -303,16 +316,31 @@ def create_app(repository, config, job=None):
                                            {"label": "AR(1) residual", "value": "ar1"},
                                            {"label": "raw levels", "value": "none"}])],
                              className="tab-pad", style={"width": "55%"}),
-                    _help("rq1_regression"), html.Div(id="rq1-table", className="rq-table-wrap"),
-                    _help("rq1_equations"), html.Div(id="rq1-equations", className="rq-table-wrap"),
-                    _help("rq1_fit_quality"), dcc.Graph(id="rq1-fit-quality"),
-                    html.Div(id="rq1-fit-quality-note", className="note"),
-                    _help("rq1_crosscorr"), html.Div(id="rq1-crosscorr"),
-                    _help("rq1_pairs"),
-                    dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
-                        options=[{"label": "across tasks (same size)", "value": "task"},
-                                 {"label": "across sizes (same task)", "value": "model"}]),
-                    dcc.Graph(id="rq1-pairs")], className="tab-pad")]),
+                    _panel("rq1-table", "Topology → behavior regression (table)",
+                           _help("rq1_regression"), html.Div(id="rq1-table", className="rq-table-wrap")),
+                    _panel("rq1-equations", "Regression equations",
+                           _help("rq1_equations"), html.Div(id="rq1-equations", className="rq-table-wrap")),
+                    _panel("rq1-fit-quality", "Fit (adjusted R²) vs model size and performance",
+                           _help("rq1_fit_quality"), dcc.Graph(id="rq1-fit-quality"),
+                           html.Div(id="rq1-fit-quality-note", className="note")),
+                    _panel("rq1-threshold-fit", "Fit (adjusted R²) vs graph threshold",
+                           _help("rq1_threshold_fit"),
+                           html.Div([html.Label("Prewhiten (this plot only)"),
+                                     dcc.RadioItems(id="rq1-threshold-prewhiten", inline=True, value="difference",
+                                         options=[{"label": "first difference", "value": "difference"},
+                                                  {"label": "AR(1) residual", "value": "ar1"},
+                                                  {"label": "raw levels", "value": "none"}])]),
+                           html.Div(id="rq1-best-config", style={"margin": "10px 0"}),
+                           dcc.Interval(id="rq1-best-poll", interval=3000),
+                           dcc.Graph(id="rq1-threshold-fit")),
+                    _panel("rq1-crosscorr", "Lead-lag cross-correlation, per task",
+                           _help("rq1_crosscorr"), html.Div(id="rq1-crosscorr")),
+                    _panel("rq1-pairs", "Topology metrics: selected setting vs other tasks / sizes",
+                           _help("rq1_pairs"),
+                           dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
+                               options=[{"label": "across tasks (same size)", "value": "task"},
+                                        {"label": "across sizes (same task)", "value": "model"}]),
+                           dcc.Graph(id="rq1-pairs"))], className="tab-pad")]),
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
                     html.Div([html.Label("Hub-set definition"),
@@ -336,19 +364,25 @@ def create_app(repository, config, job=None):
                            "distribution (e.g. a centrality that is 0 everywhere). Fixed k is a scree "
                            "comparison only.", className="note"),
                     html.Div(id="rq2-score-banner"),
-                    _help("rq2_turnover"), dcc.Graph(id="rq2-turnover"),
-                    html.Div(id="rq2-turnover-table", className="rq-table-wrap"),
-                    _help("rq2_turnover_equations"),
-                    html.Div(id="rq2-turnover-equations", className="rq-table-wrap"),
-                    html.Div(id="rq2-turnover-crosscorr"),
-                    _help("rq2_scree"), dcc.Graph(id="rq2-scree"),
-                    _help("rq2_composition"), dcc.Graph(id="rq2-composition"),
-                    _help("rq2_composition_cc"), html.Div(id="rq2-composition-table", className="rq-table-wrap"),
-                    _help("rq2_composition_equations"),
-                    html.Div(id="rq2-composition-equations", className="rq-table-wrap"),
-                    html.Div(id="rq2-composition-crosscorr"),
-                    _help("rq2_overlap"), dcc.Graph(id="rq2-overlap"),
-                    html.Div(id="rq2-overlap-members")], className="tab-pad")]),
+                    _panel("rq2-turnover", "Hub turnover: selected setting", _help("rq2_turnover"),
+                           dcc.Graph(id="rq2-turnover")),
+                    _panel("rq2-turnover-table", "Hub turnover ↔ score (table)",
+                           html.Div(id="rq2-turnover-table", className="rq-table-wrap")),
+                    _panel("rq2-turnover-equations", "Hub turnover equations", _help("rq2_turnover_equations"),
+                           html.Div(id="rq2-turnover-equations", className="rq-table-wrap")),
+                    _panel("rq2-turnover-crosscorr", "Hub turnover lead-lag, per task",
+                           html.Div(id="rq2-turnover-crosscorr")),
+                    _panel("rq2-scree", "Scree curve", _help("rq2_scree"), dcc.Graph(id="rq2-scree")),
+                    _panel("rq2-composition", "Hub composition", _help("rq2_composition"),
+                           dcc.Graph(id="rq2-composition")),
+                    _panel("rq2-composition-table", "Hub composition ↔ score (table)", _help("rq2_composition_cc"),
+                           html.Div(id="rq2-composition-table", className="rq-table-wrap")),
+                    _panel("rq2-composition-equations", "Hub composition equations", _help("rq2_composition_equations"),
+                           html.Div(id="rq2-composition-equations", className="rq-table-wrap")),
+                    _panel("rq2-composition-crosscorr", "Hub composition lead-lag, per task",
+                           html.Div(id="rq2-composition-crosscorr")),
+                    _panel("rq2-overlap", "Hub overlap", _help("rq2_overlap"), dcc.Graph(id="rq2-overlap"),
+                           html.Div(id="rq2-overlap-members"))], className="tab-pad")]),
             dcc.Tab(label="RQ3 · Phases", value="rq3_phases", children=[
                 html.Div([
                     html.Div([html.Label("Signal (first plot)"),
@@ -361,9 +395,9 @@ def create_app(repository, config, job=None):
                                          marks={2: "2", 3: "3", 4: "4", 5: "5", 6: "6"})],
                              className="tab-pad", style={"width": "60%"}),
                     html.Div(id="rq3-score-banner"),
-                    _help("rq3_changepoints"), dcc.Graph(id="rq3-phase"),
-                    _help("rq3_grid"), html.Div(id="rq3-grid"),
-                    _help("rq3_joint"), html.Div(id="rq3-joint-grid")], className="tab-pad")]),
+                    _panel("rq3-phase", "Phases of the selected signal", _help("rq3_changepoints"), dcc.Graph(id="rq3-phase")),
+                    _panel("rq3-grid", "Phases of every signal, per task", _help("rq3_grid"), html.Div(id="rq3-grid")),
+                    _panel("rq3-joint", "Joint phases, per task", _help("rq3_joint"), html.Div(id="rq3-joint-grid"))], className="tab-pad")]),
             dcc.Tab(label="Run status / logs", value="status", children=[
                 dcc.Interval(id="status-interval", interval=int(config.get("status_refresh_seconds", 15)*1000)),
                 html.Div(dash_table.DataTable(id="status-table", row_selectable="single", page_size=15, style_cell={"fontSize": "12px", "textAlign": "left"},
@@ -481,6 +515,10 @@ def create_app(repository, config, job=None):
         info = [f"Export {entry['name']} · manifest {entry['manifest_sha256'][:12]} · graph {entry['manifest'].get('graph', {}).get('version')}"
                 f" · scoring {rows.scoring_version.iloc[0]} · measurement {rows.measurement_status.iloc[0]}"
                 f" (coverage {rows.measurement_coverage.iloc[0]})"]
+        pieces = repository.pieces(export_id, trajectory_id)
+        if len(pieces) > 1:
+            info += [f"{len(steps)} checkpoints joined from {len(pieces)} recorded pieces: same evaluation data and "
+                     "conditions, different tokenizer files. Churn and HMM regimes are recomputed over the joined run."]
         info += [f"Limitation: {l}" for l in entry["limitations"]]
         return (max(0, len(steps)-1), marks, _options(components), _options(steps),
                 state.axis, ["log"] if state.log_x else [], "\n".join(info))
@@ -592,8 +630,7 @@ def create_app(repository, config, job=None):
         try:
             figure = figures.overview(rows, threshold, summaries, state.axis, state.log_x, state.step, behavior_label=label)
         except ValueError as exc:
-            figure = figures.overview(rows, threshold, summaries, "step", state.log_x, state.step, behavior_label=label)
-            figure.add_annotation(text=str(exc), showarrow=False, x=.5, y=1.05, xref="paper", yref="paper")
+            figure = figures.empty("Training overview", str(exc))
         if theme == "dark":
             figures.apply_dark(figure)
         summary = figures.checkpoint_summary(rows, threshold)
@@ -621,8 +658,8 @@ def create_app(repository, config, job=None):
         columns = [{"name": c, "id": c} for c in table.columns]
         try:
             trajectories = figures.component_trajectories(rows, metric, state.pinned, state.axis, state.log_x, bool(rank_mode))
-        except ValueError:
-            trajectories = figures.component_trajectories(rows, metric, state.pinned, "step", state.log_x, bool(rank_mode))
+        except ValueError as exc:
+            trajectories = figures.empty(f"Pinned component trajectories — {metric}", str(exc))
         heatmap = figures.heatmap(rows, metric)
         if theme == "dark":
             figures.apply_dark(trajectories), figures.apply_dark(heatmap)
@@ -711,38 +748,37 @@ def create_app(repository, config, job=None):
 
     @app.callback(Output("compare-graph", "figure"), Output("behavior-facets", "figure"), Output("compare-notes", "children"),
                   Input("compare", "value"), Input("compare-column", "value"), Input("axis", "value"),
-                  Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
+                  Input("log-x", "value"), Input("threshold", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("compare")
-    def compare(lines, column, axis, log_x, theme, active_tab):
+    def compare(lines, column, axis, log_x, threshold, theme, active_tab):
         if active_tab != "compare":
             raise dash.exceptions.PreventUpdate
+        ready(threshold)
         series, notes, behavior = {}, [], {}
         for value in lines or []:
             export_id, _, trajectory = value.partition("|")
             if not export_id or not trajectory:
                 continue
-            thresholds = repository.thresholds(export_id, trajectory)
-            if not thresholds:
-                notes.append(f"Excluded {value}: no thresholds recorded.")
-                continue
-            threshold = 0.7 if 0.7 in thresholds else thresholds[-1]
             meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory]
             rows = repository.select(export_id, "checkpoints", trajectory)
             rows = rows[rows.threshold == threshold].sort_values("step")
-            if rows.empty:
-                notes.append(f"Excluded {trajectory[:10]}: no checkpoints at threshold {threshold}.")
-                continue
             name = f"{meta.get('model_id')} · {meta.get('task')} · {meta.get('replacement_condition') or meta.get('replacement')} (thr {threshold})"
+            if rows.empty:
+                notes.append(f"Not plotted — {name}: no checkpoints at this threshold.")
+                continue
+            try:
+                figures.training_axis(rows, axis or "step")
+            except ValueError as exc:
+                notes.append(f"Not plotted — {name}: {exc}.")
+                continue
+            if column not in rows or rows[column].isna().all():
+                notes.append(f"No {column} recorded for {name}.")
             series[name] = rows
             units = repository.choices(export_id, "behavior", trajectory, "units")
             behavior.setdefault(meta.get("task"), (units[0] if units else "score units", {}))[1][name] = rows
         log = bool(log_x and "log" in log_x)
-        try:
-            overlay = figures.compare(series, column, axis or "step", log)
-            facets = figures.behavior_facets(behavior, axis or "step", log)
-        except ValueError as exc:
-            notes.append(f"{exc}; using training steps.")
-            overlay, facets = figures.compare(series, column, "step", log), figures.behavior_facets(behavior, "step", log)
+        overlay = figures.compare(series, column, axis or "step", log)
+        facets = figures.behavior_facets(behavior, axis or "step", log)
         if theme == "dark":
             figures.apply_dark(overlay), figures.apply_dark(facets)
         if series:
@@ -791,15 +827,15 @@ def create_app(repository, config, job=None):
                   *selection, Input("score", "value"), Input("tabs", "value"))
     @logged("score_banner")
     def score_banner(export_id, trajectory_id, threshold, metric, index, score, active_tab):
-        # Older exports lack the capability scores and silently use the margin: say which, per RQ tab.
+        # Settings without the selected replacement or score are left out of the plots: say which.
         if active_tab not in RQ_TABS:
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
         meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
         replacement = meta.get("replacement_condition") or meta.get("replacement")
-        fallbacks = rq.score_fallbacks(repository, export_id, trajectory_id, threshold, replacement, score)
+        missing = rq.missing_data(repository, export_id, trajectory_id, threshold, replacement, score)
         label = dict((o["value"], o["label"].rstrip(" ↑")) for o in SCORE_OPTIONS).get(score, score)
-        banner = figures.score_banner(fallbacks, label)
+        banner = figures.missing_banner(missing, replacement, label)
         return tuple(banner if RQ_TABS[active_tab] == prefix else no_update for prefix in RQ_TABS.values())
 
     @app.callback(Output("rq1-liveness", "children"), Output("rq1-table", "children"),
@@ -838,14 +874,73 @@ def create_app(repository, config, job=None):
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
         pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten, score=score)
-        label = "across tasks (same model size)" if pairs_axis == "task" else "across sizes (same task)"
+        _, model, task = repository.identify(export_id)
+        # The selected setting is the reference; its own column (r = 1) is kept and marked "(selected)".
+        label = (f"{task} (selected) vs other tasks · {_short_model(model)}" if pairs_axis == "task"
+                 else f"{_short_model(model)} (selected) vs other sizes · {task}")
         pairs = (figures.rq1_pairs(pairs_data["matrix"], pairs_data["rows"], pairs_data["cols"],
-                                   pairs_data["band"], f"RQ1 — all metrics, {label}")
-                 if pairs_data and pairs_data["cols"] else figures.empty(
+                                   pairs_data["band"], f"RQ1 — all metrics, {label}",
+                                   selected=pairs_data["selected"])
+                 if pairs_data and len(pairs_data["cols"]) > 1 else figures.empty(
                      f"RQ1 — {label}", "No sibling exports with a matching ablation were found"))
         if dark:
             figures.apply_dark(pairs)
         return banner, table, equations, fit_figure, fit_note, crosscorr, pairs
+
+    @functools.lru_cache(maxsize=16)
+    def threshold_fits(replacement, prewhiten, score, manifests):
+        # Reads every setting (seconds); `manifests` in the key drops results of superseded exports.
+        return rq.threshold_fits(repository, replacement, (score,), (prewhiten,))
+
+    def grid_manifests():
+        return tuple((eid, repository.entry(eid)["manifest_sha256"])
+                     for eid in rq.latest_full_exports(repository).export_id)
+
+    # The all-configurations search takes tens of seconds and the server handles one request at a
+    # time, so it runs once per set of exports in a background thread that the page polls.
+    search, search_lock = {}, threading.Lock()
+
+    def run_search(result):
+        try:
+            result["best"] = rq.best_configurations(repository, tuple(o["value"] for o in SCORE_OPTIONS))
+        except Exception as exc:
+            result["error"] = str(exc)
+            if job is not None:
+                job.event("callback_error", severity="ERROR", callback="rq1_best_config", message=str(exc),
+                          traceback=traceback.format_exc())
+
+    @app.callback(Output("rq1-best-config", "children"), Output("rq1-best-poll", "disabled"),
+                  Input("rq1-best-poll", "n_intervals"), Input("refresh", "n_clicks"), Input("tabs", "value"))
+    @logged("rq1_best_config")
+    def rq1_best_config(_tick, _refresh, active_tab):
+        if active_tab != "rq1_topology":
+            raise dash.exceptions.PreventUpdate
+        manifests = grid_manifests()
+        with search_lock:
+            if search.get("manifests") != manifests:
+                search.update(manifests=manifests, result={})
+                threading.Thread(target=run_search, args=(search["result"],), daemon=True).start()
+            result = search["result"]
+        if "error" in result:
+            return html.Span(f"Could not compute the best configuration: {result['error']}", className="warn"), True
+        if "best" not in result:
+            return html.Span("Searching every replacement × threshold × score for the best fit "
+                             "(about a minute, once)…", className="note"), False
+        labels = {o["value"]: o["label"].rstrip(" ↑") for o in SCORE_OPTIONS}
+        return figures.rq1_best_configurations(result["best"], labels), True
+
+    @app.callback(Output("rq1-threshold-fit", "figure"),
+                  *selection[:2], Input("score", "value"), Input("rq1-threshold-prewhiten", "value"),
+                  Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq1_threshold_fit")
+    def rq1_threshold_view(export_id, trajectory_id, score, prewhiten, theme, active_tab):
+        if active_tab != "rq1_topology":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id)
+        current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
+        replacement = current.get("replacement_condition") or current.get("replacement")
+        points = threshold_fits(replacement, prewhiten, score, grid_manifests())
+        return figures.rq1_threshold_fit(points, prewhiten, rq.best_threshold(points), dark=theme == "dark")
 
     @app.callback(Output("rq2-turnover", "figure"), Output("rq2-turnover-table", "children"),
                   Output("rq2-turnover-equations", "children"),
@@ -934,10 +1029,11 @@ def create_app(repository, config, job=None):
         method_label = rq.PHASE_METHOD_LABELS.get(method, method)
         detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, signal, method, int(k), score=score)
         if detail is None:
-            note = figures.empty("RQ3 — phases")
-            return (figures.apply_dark(note) if dark else note), [], []
-        phase = figures.rq3_phase_plot(detail["steps"], detail["values"], detail["labels"],
-                                       detail["label"], method_label, log, dark)
+            phase = figures.empty("RQ3 — phases", f"No {signal} data for the selected setting")
+            phase = figures.apply_dark(phase) if dark else phase
+        else:
+            phase = figures.rq3_phase_plot(detail["steps"], detail["values"], detail["labels"],
+                                           detail["label"], method_label, log, dark)
         meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
         replacement = meta.get("replacement_condition") or meta.get("replacement")
         grid = rq.grid_phases(repository, threshold, replacement, method, int(k), score=score)

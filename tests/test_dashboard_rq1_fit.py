@@ -68,6 +68,72 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertEqual(len(figure.data), 4)  # two tasks x two panels
         self.assertTrue(all(not math.isnan(y) for trace in figure.data for y in trace.y))
 
+    def test_best_configuration_uses_the_same_settings_everywhere(self):
+        from unittest import mock
+        from nnets_transformer.dashboard import figures, rq
+        nan = float("nan")
+        def fits(repository, replacement, scores, methods):
+            # "sparse" fits one setting very well and is undefined in the other; "full" fits both fairly.
+            values = {"sparse": (.9, nan), "full": (.5, .6)}[replacement]
+            return [{"task": task, "model": MODELS[0], "replacement": replacement, "threshold": t, "score": "normp",
+                     "method": m, "adj_r2": v - (t == .1) * .1} for m in methods for t in (.1, .5)
+                    for task, v in zip("ab", values)]
+        with mock.patch.object(rq, "threshold_fits", fits), \
+                mock.patch.object(rq, "latest_full_exports", return_value=mock.Mock(export_id=["e"])), \
+                mock.patch.object(rq, "_replacements", return_value={"sparse": 1, "full": 2}):
+            best = rq.best_configurations(None, ("normp",))
+        self.assertEqual(set(best), set(rq.PREWHITEN_METHODS))
+        self.assertEqual((best["ar1"]["replacement"], best["ar1"]["threshold"]), ("full", .5))
+        self.assertAlmostEqual(best["ar1"]["mean"], .55)
+        self.assertEqual(best["ar1"]["fitted"], 2)
+        self.assertIn("replacement full · threshold 0.5 · score P(correct)",
+                      str(figures.rq1_best_configurations(best, {"normp": "P(correct)"})))
+        self.assertIsNone(rq.best_threshold([]))
+
+    def test_threshold_lines_share_task_colour(self):
+        from nnets_transformer.dashboard import figures, rq
+        points = [{"task": task, "model": model, "threshold": t, "adj_r2": .1 * i + t, "n": 50, "live": 1.0}
+                  for task in ("a", "b") for i, model in enumerate(MODELS) for t in (.1, .5, .9)]
+        figure = figures.rq1_threshold_fit(points, "ar1", rq.best_threshold(points))
+        self.assertEqual(len(figure.data), 8)  # one line per task x size
+        self.assertEqual(figure.layout.shapes[0].x0, .9)  # the line marks the best mean threshold
+        self.assertIn("AR(1)", figure.layout.title.text)
+        colors, styles = {}, {}
+        for trace in figure.data:
+            self.assertEqual(list(trace.x), [.1, .5, .9])
+            colors.setdefault(trace.legendgroup, set()).add(trace.line.color)
+            styles.setdefault(trace.name, set()).add((trace.marker.symbol, trace.line.dash))
+        self.assertTrue(all(len(c) == 1 for c in colors.values()))
+        self.assertNotEqual(colors["a"], colors["b"])
+        self.assertTrue(all(len(s) == 1 for s in styles.values()))  # a size looks the same in every task
+        self.assertEqual(len(set.union(*styles.values())), 4)
+        self.assertEqual(len(figures.rq1_threshold_fit([]).data), 0)
+
+    def test_pairs_keep_the_selected_setting(self):
+        from unittest import mock
+        import numpy as np
+        import pandas as pd
+        from nnets_transformer.dashboard import figures, rq
+        frame = pd.DataFrame([{"export_id": f"{task}|{model}", "task": task, "model": model}
+                              for task in ("sva", "ioi", "induction") for model in MODELS[::-1]])
+        repository = mock.Mock()
+        repository.identify.return_value = (None, MODELS[1], "ioi")
+        repository.trajectories.return_value = pd.DataFrame([{"trajectory_id": "t", "replacement": "zero"}])
+        def columns(repository, export_id, *args):
+            rng = np.random.default_rng(sum(map(ord, export_id)))
+            return {"steps": list(range(40)), "columns": {"density": rng.normal(size=40), "num_edges": np.ones(40)}}
+        with mock.patch.object(rq, "latest_full_exports", return_value=frame), \
+                mock.patch.object(rq, "_representative_trajectory", return_value="t"), \
+                mock.patch.object(rq, "_setting_columns", columns):
+            for axis, expected, own in (("task", ["induction", "ioi", "sva"], "ioi"), ("model", MODELS, MODELS[1])):
+                pairs = rq.cross_setting(repository, f"ioi|{MODELS[1]}", "t", .5, axis)
+                self.assertEqual((pairs["cols"], pairs["selected"]), (expected, own))  # in canonical order
+                values = dict(zip(pairs["rows"], pairs["matrix"]))
+                self.assertAlmostEqual(values["density"][expected.index(own)], 1.0)
+                self.assertTrue(math.isnan(values["num_edges"][expected.index(own)]))  # constant: undefined
+                figure = figures.rq1_pairs(pairs["matrix"], pairs["rows"], pairs["cols"], pairs["band"], "", own)
+                self.assertEqual([x for x in figure.data[0].x if "(selected)" in x], [f"{own} (selected)"])
+
 
 if __name__ == "__main__":
     unittest.main()

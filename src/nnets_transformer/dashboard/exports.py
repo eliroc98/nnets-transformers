@@ -15,6 +15,7 @@ def provenance(repository, state):
             "sources": [{k: s.get(k) for k in ("path", "run_id", "manifest_sha256")} for s in repository.sources(state.export_id)],
             "graph": manifest.get("graph"), "roles": manifest.get("roles"),
             "trajectory": row.iloc[0].to_dict() if len(row) else None,
+            "joined_trajectory_ids": repository.pieces(state.export_id, state.trajectory_id),
             "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 

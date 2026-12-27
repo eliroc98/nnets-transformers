@@ -72,23 +72,30 @@ def _features(repository, export_id, trajectory_id, threshold, score="margin"):
     frame = frame.sort_values("step")
     # The selected capability axis is served by aliasing its column into oriented_clean_score, so every
     # downstream RQ reader (regression target, lead-lag input, phase signal) uses it with no other change.
+    # An export without that score gets NaN, never another score: readers then leave it out.
     column = score_column(score)
-    used = score if column in frame.columns else "margin"
-    if column != "oriented_clean_score" and column in frame.columns:
-        frame = frame.assign(oriented_clean_score=frame[column])
-    # Older exports lack the capability columns and fall back to the margin; record which score was
-    # really used so precomputed per-signal results (HMM regimes) are read for that score.
-    return frame.assign(score_used=used)
+    return frame.assign(oriented_clean_score=frame[column] if column in frame.columns else np.nan)
+
+
+def _has_values(values):
+    return bool(np.isfinite(np.asarray(values, dtype=float)).any())
+
+
+def _cross_correlation(x, y, max_lag, method):
+    """ts.cross_correlation, but undefined (NaN, not 0) when either series never varies."""
+    out = ts.cross_correlation(x, y, max_lag, method)
+    if ts.is_constant(x, method) or ts.is_constant(y, method):
+        nan = float("nan")
+        out.update(values=[nan] * len(out["lags"]), lag0=nan, peak_value=nan)
+    return out
 
 
 def _match_trajectory(repository, export_id, replacement, graph_version, resolution):
-    """The trajectory in another export matching this ablation (and graph/resolution if possible)."""
+    """The trajectory in another export matching this ablation, graph version and resolution, or None."""
     traj = repository.trajectories(export_id)
     key = "replacement_condition" if "replacement_condition" in traj else "replacement"
     match = traj[(traj[key] == replacement) & (traj.get("graph_version") == graph_version)
                  & (traj.get("resolution") == resolution)]
-    if match.empty:
-        match = traj[traj[key] == replacement]
     return match.trajectory_id.iloc[0] if not match.empty else None
 
 
@@ -133,43 +140,35 @@ def latest_full_exports(repository, collection="full"):
 
 
 def _representative_trajectory(repository, export_id, replacement):
-    """The trajectory in `export_id` for the globally-selected ablation (any match, else the first)."""
-    traj = repository.trajectories(export_id)
-    if traj.empty:
-        return None
-    key = "replacement_condition" if "replacement_condition" in traj else "replacement"
-    match = traj[traj[key] == replacement]
-    return (match if not match.empty else traj).trajectory_id.iloc[0]
+    """The trajectory in `export_id` for the globally-selected ablation, or None when it has none."""
+    return _replacements(repository, export_id).get(replacement)
 
 
-def score_fallbacks(repository, export_id, trajectory_id, threshold, replacement, score):
-    """Settings that lack the selected capability score and so use the margin instead.
+def missing_data(repository, export_id, trajectory_id, threshold, replacement, score):
+    """Settings the RQ plots leave out because they lack the selected replacement or score.
 
-    Covers the selected setting and every grid setting (latest full export per model × task, at this
-    threshold and ablation). Returns {"selected": bool, "grid": [(task, model)] falling back,
-    "settings": [(task, model)] in the grid}; nothing falls back for the margin, which every export has."""
-    out = {"selected": False, "grid": [], "settings": []}
-    if score_column(score) == score_column("margin"):
-        return out
+    Returns {"selected": the selected setting lacks the score, "replacement": [(task, model)] without
+    the ablation, "score": [(task, model)] without the score, "settings": all grid (task, model)}."""
+    out = {"selected": False, "replacement": [], "score": [], "settings": []}
 
-    def used(eid, tid):
-        """Score type used for one setting, or None when it has no feature rows at this threshold
-        (then it is absent from the grids too, so it neither counts nor falls back)."""
-        if tid is None or not repository.available(eid, "trajectory_features"):
+    def lacks_score(eid, tid):
+        """None when there are no feature rows at this threshold (nothing to say about the score)."""
+        if not repository.available(eid, "trajectory_features"):
             return None
         tf = _features(repository, eid, tid, threshold, score)
-        return None if tf.empty else tf.score_used.iloc[0]
+        return None if tf.empty else not _has_values(tf.oriented_clean_score)
 
-    selected = used(export_id, trajectory_id)
-    out["selected"] = selected is not None and selected != score
+    out["selected"] = bool(lacks_score(export_id, trajectory_id))
     for row in latest_full_exports(repository).itertuples():
-        setting = used(row.export_id, _representative_trajectory(repository, row.export_id, replacement))
-        if setting is None:
-            continue
-        out["settings"].append((row.task, row.model))
-        if setting != score:
-            out["grid"].append((row.task, row.model))
-    out["grid"].sort(key=lambda tm: (model_size_key(tm[1]), task_key(tm[0])))
+        setting = (row.task, row.model)
+        out["settings"].append(setting)
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            out["replacement"].append(setting)
+        elif lacks_score(row.export_id, tid):
+            out["score"].append(setting)
+    for key in ("replacement", "score"):
+        out[key].sort(key=lambda tm: (model_size_key(tm[1]), task_key(tm[0])))
     return out
 
 
@@ -180,12 +179,17 @@ def _setting_columns(repository, export_id, trajectory_id, threshold, score="mar
         return None
     mf = repository.select(export_id, "trajectory_metric_features", trajectory_id,
                            threshold=threshold, quantile=.95)
+    return _assemble_setting(tf, mf)
+
+
+def _assemble_setting(tf, mf):
+    """Regression inputs from one setting's feature rows at a single threshold."""
     steps, columns = topology_columns(tf, mf)
     if not columns:
         return None
     y = tf.set_index("step").oriented_clean_score.reindex(steps).to_numpy(float)
     live = float(tf.is_live.mean()) if "is_live" in tf else 1.0
-    return {"steps": steps, "y": y, "columns": columns, "live": live, "score_used": tf.score_used.iloc[0]}
+    return {"steps": steps, "y": y, "columns": columns, "live": live}
 
 
 def grid_system(repository, threshold, replacement, method="difference", max_lag=5, score="margin"):
@@ -204,7 +208,7 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
         if tid is None:
             continue
         data = _setting_columns(repository, row.export_id, tid, threshold, score)
-        if data is None:
+        if data is None or not _has_values(data["y"]):
             continue
         lives.append(data["live"])
         result = ts.standardized_ols(data["y"], data["columns"], method)
@@ -221,7 +225,7 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
         names.extend(result["names"])
         entries = per_task.setdefault(row.task, [])
         for name, series in data["columns"].items():
-            cc = ts.cross_correlation(series, data["y"], max_lag, method)
+            cc = _cross_correlation(series, data["y"], max_lag, method)
             lags = cc["lags"]
             entries.append({"model": row.model, "metric": name,
                             "values": cc["values"], "band": cc["band"]})
@@ -236,6 +240,108 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
                   "live": float(np.mean(lives)) if lives else 1.0}
     crosscorr = {"tasks": tasks, "lags": lags or [], "per_task": per_task}
     return {"regression": regression, "crosscorr": crosscorr}
+
+
+PREWHITEN_METHODS = ("difference", "ar1", "none")
+
+
+def _replacements(repository, export_id):
+    """{replacement label: first trajectory id} of one export."""
+    traj = repository.trajectories(export_id)
+    if traj.empty:
+        return {}
+    key = "replacement_condition" if "replacement_condition" in traj else "replacement"
+    return traj.drop_duplicates(key).set_index(key).trajectory_id.to_dict()
+
+
+def _threshold_designs(repository, export_id, trajectory_id):
+    """[(threshold, feature rows, topology columns)] of one setting, from a single read.
+
+    Same columns, in the same order, as topology_columns gives at each threshold."""
+    tf = repository.select(export_id, "trajectory_features", trajectory_id)
+    if tf.empty:
+        return []
+    # Read the recorded pieces directly: select() would also recompute churn across joined pieces,
+    # which takes seconds per setting and is not used here (centrality means/medians are per step).
+    mf = pd.concat([repository._select(export_id, "trajectory_metric_features", piece, quantile=.95)
+                    for piece in repository.pieces(export_id, trajectory_id)], ignore_index=True)
+    wide = {} if mf.empty else {
+        stat: mf.pivot_table(index=["threshold", "step"], columns="metric", values=stat, aggfunc="first")
+        for stat in CENTRALITY_STATS if stat in mf.columns}
+    out = []
+    for threshold, rows in tf.sort_values("step").groupby("threshold"):
+        columns = {name: rows[name].to_numpy(float) for name in GRAPH_FEATURES if name in rows}
+        keys = pd.MultiIndex.from_product([[threshold], rows.step])
+        for stat, table in wide.items():
+            values = table.reindex(keys).to_numpy(float)
+            # A metric with no value at this threshold has no column here, as in topology_columns.
+            columns.update({f"{metric} ({stat})": values[:, j] for j, metric in enumerate(table.columns)
+                            if not np.isnan(values[:, j]).all()})
+        if columns:
+            out.append((float(threshold), rows, columns))
+    return out
+
+
+def threshold_fits(repository, replacement, scores=("margin",), methods=("difference",)):
+    """RQ1 adjusted R² at every threshold for each grid setting, score and prewhitening mode.
+
+    Same regression as grid_system, reading each setting once. Returns one record per fit; adj_r2
+    is NaN where the fit is undefined. Settings without this replacement or score are skipped, never substituted."""
+    out = []
+    for row in latest_full_exports(repository).itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        for threshold, rows, columns in _threshold_designs(repository, row.export_id, tid):
+            live = float(rows.is_live.mean()) if "is_live" in rows else 1.0
+            for score in scores:
+                if score_column(score) not in rows.columns or not _has_values(rows[score_column(score)]):
+                    continue
+                y = rows[score_column(score)].to_numpy(float)
+                for method in methods:
+                    result = ts.standardized_ols(y, columns, method)
+                    out.append({"task": row.task, "model": row.model, "replacement": replacement,
+                                "threshold": threshold, "score": score, "method": method,
+                                "adj_r2": result["adj_r2"], "n": result["n"], "live": live})
+    return sorted(out, key=lambda r: (task_key(r["task"]), model_size_key(r["model"]), r["threshold"]))
+
+
+def _mean_fits(fits, by, n_settings):
+    """Mean adjusted R² per configuration (`by`) over the same n_settings (task, model) settings.
+
+    Undefined or missing fits count as 0 (nothing explained). Averaging only the defined ones would
+    favour configurations whose networks are empty in all but a few easy settings."""
+    frame = pd.DataFrame(fits)
+    if frame.empty or not n_settings:
+        return pd.DataFrame(columns=[*by, "mean", "fitted"])
+    frame = frame.assign(adj_r2=frame.adj_r2.where(np.isfinite(frame.adj_r2)))
+    grouped = frame.groupby(by, sort=True).adj_r2
+    return pd.DataFrame({"mean": grouped.sum() / n_settings, "fitted": grouped.count()}).reset_index()
+
+
+def best_threshold(fits):
+    """{threshold, mean, fitted, n_settings} with the highest mean adjusted R², or None.
+
+    `fits` are threshold_fits records of one replacement, score and prewhitening mode."""
+    n = len({(f["task"], f["model"]) for f in fits})
+    table = _mean_fits(fits, ["threshold"], n)
+    if table.empty or not table.fitted.any():
+        return None
+    return {**table.loc[table["mean"].idxmax()].to_dict(), "n_settings": n}
+
+
+def best_configurations(repository, scores):
+    """{prewhitening mode: best (replacement, threshold, score)} over the whole grid.
+
+    Tries every replacement × threshold × score; takes tens of seconds on the full grid."""
+    exports = latest_full_exports(repository).export_id
+    replacements = sorted({name for eid in exports for name in _replacements(repository, eid)})
+    fits = [fit for name in replacements for fit in threshold_fits(repository, name, scores, PREWHITEN_METHODS)]
+    n = len({(f["task"], f["model"]) for f in fits})
+    table = _mean_fits(fits, ["method", "replacement", "threshold", "score"], n)
+    table = table[table.fitted > 0]
+    return {method: {**rows.loc[rows["mean"].idxmax()].to_dict(), "n_settings": n, "tried": len(rows)}
+            for method, rows in table.groupby("method")}
 
 
 def _model_params(model):
@@ -281,7 +387,7 @@ def fit_quality(regression):
         return {"points": [], "per_task": {}, "pooled": {}, "partial": {}, "n": 0}
     group = frame.groupby("task")
     low, high = group.final.transform("min"), group.final.transform("max")
-    frame["perf"] = ((frame.final - low) / (high - low).replace(0, np.nan)).fillna(.5)
+    frame["perf"] = ((frame.final - low) / (high - low).replace(0, np.nan))
     for column in ("params_m", "final", "adj_r2"):
         frame[f"{column}_rank"] = group[column].rank(pct=True)
     frame["_order"] = frame.task.map(lambda task: task_key(task)[0])
@@ -331,6 +437,8 @@ def _step_series(data):
 def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", method="difference", score="margin"):
     """RQ1: cross-correlate every topology metric between this setting and its siblings.
 
+    The selected setting keeps its own column (`selected` names it; r = 1 wherever the metric varies),
+    in the same task/size order as the others, so the plot always shows the full set of settings.
     axis='task' holds the model fixed and varies task; axis='model' holds the task fixed. Siblings
     are deduplicated to the most recent export per model/task (so a regenerated model is not listed
     twice), and the rows span all graph-level and centrality metrics, not just the graph features.
@@ -344,12 +452,12 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
         return None
     base_series = _step_series(base)
     if axis == "task":
-        others = frame[(frame.model == model) & (frame.task != task)].sort_values("task", key=lambda s: s.map(task_key))
-        column = "task"
+        others = frame[(frame.model == model) & (frame.task != task)]
+        column, own, sort_key = "task", str(task), task_key
     else:
-        others = frame[(frame.task == task) & (frame.model != model)].sort_values("model", key=lambda s: s.map(model_size_key))
-        column = "model"
-    cols, columns, names = [], {}, list(base_series)
+        others = frame[(frame.task == task) & (frame.model != model)]
+        column, own, sort_key = "model", str(model), model_size_key
+    columns, names = {own: base_series}, list(base_series)
     for other in others.itertuples():
         tid = _representative_trajectory(repository, other.export_id, replacement)
         if tid is None:
@@ -358,9 +466,9 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
         if data is None:
             continue
         label = str(getattr(other, column))
-        cols.append(label)
         columns[label] = _step_series(data)
         names.extend(columns[label])
+    cols = sorted(columns, key=sort_key)
     rows, matrix, band = order_predictors(names), [], 0.2
     for feature in rows:
         row = []
@@ -373,12 +481,12 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
             if len(steps) < 4:
                 row.append(float("nan"))
                 continue
-            out = ts.cross_correlation(np.array([base_series[feature][s] for s in steps], float),
-                                       np.array([other[feature][s] for s in steps], float), 0, method)
+            out = _cross_correlation(np.array([base_series[feature][s] for s in steps], float),
+                                     np.array([other[feature][s] for s in steps], float), 0, method)
             band = out["band"]
             row.append(out["lag0"])
         matrix.append(row)
-    return {"matrix": matrix, "rows": rows, "cols": cols, "band": band}
+    return {"matrix": matrix, "rows": rows, "cols": cols, "band": band, "selected": own}
 
 
 def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference", score="margin"):
@@ -392,9 +500,12 @@ def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quanti
     if not tf.empty:
         rows = rows.merge(tf[["step", "oriented_clean_score"]].drop_duplicates("step"), on="step", how="left")
     cc = None
-    if "oriented_clean_score" in rows and rows.churn.notna().sum() > 5:
-        churn = np.nan_to_num(rows.churn.to_numpy(float))
-        cc = ts.cross_correlation(churn, rows.oriented_clean_score.to_numpy(float), 5, method)
+    if "oriented_clean_score" in rows:
+        # Churn is undefined at the first checkpoint and wherever consecutive hub sets are empty.
+        both = rows.dropna(subset=["churn", "oriented_clean_score"])
+        if len(both) > 5:
+            cc = _cross_correlation(both.churn.to_numpy(float), both.oriented_clean_score.to_numpy(float), 5, method)
+            cc = cc if np.isfinite(cc["lag0"]) else None
     return rows, cc
 
 
@@ -438,7 +549,12 @@ def hub_overlap(repository, export_id, trajectory_id, threshold, metric):
     return series
 
 
-def _series_grid(repository, threshold, replacement, load, method="difference", max_lag=5, score="margin"):
+# Column of the RQ2 turnover table that averages churn over every centrality's hub set.
+OVERALL_TURNOVER = "mean over centralities"
+
+
+def _series_grid(repository, threshold, replacement, load, method="difference", max_lag=5, score="margin",
+                 mean_name=None):
     """Shared engine of the RQ2 grids: every (task, size) setting supplies a set of named series
     (`load(export_id, trajectory_id)` -> {name: pd.Series indexed by step}, or None), and each one
     is related to the behavioral score in two ways:
@@ -451,7 +567,10 @@ def _series_grid(repository, threshold, replacement, load, method="difference", 
       dashboard writes out as one equation per setting.
 
     Each series' correlation uses its own aligned checkpoints (as before); the regression uses the
-    checkpoints every series shares."""
+    checkpoints every series shares.
+
+    `mean_name` adds a cell (listed first in `metrics`) correlating the per-checkpoint mean of all
+    series with the score. It stays out of the regression, where it is collinear with its parts."""
     frame = latest_full_exports(repository)
     cells, seen, per_task, lags = {}, [], {}, None
     fits, names = {}, []
@@ -462,32 +581,39 @@ def _series_grid(repository, threshold, replacement, load, method="difference", 
         tf = _features(repository, row.export_id, tid, threshold, score)
         if tf.empty:
             continue
-        behavioral = tf.set_index("step").oriented_clean_score
+        behavioral = tf.set_index("step").oriented_clean_score.dropna()
+        if behavioral.empty:
+            continue
         series = load(row.export_id, tid)
         if not series:
             continue
-        entries = per_task.setdefault(row.task, [])
         aligned = {}
+        if mean_name:
+            series = {**series, mean_name: pd.DataFrame(series).mean(axis=1, skipna=False)}
         for name, values in series.items():
+            values = values.dropna()  # undefined checkpoints are left out, not read as 0
             steps = [s for s in values.index.tolist() if s in behavioral.index]
             if len(steps) < 5:
                 continue
-            x = np.nan_to_num(values.reindex(steps).to_numpy(float))
+            x = values.reindex(steps).to_numpy(float)
             y = behavioral.reindex(steps).to_numpy(float)
-            cc = ts.cross_correlation(x, y, max_lag, method)
+            cc = _cross_correlation(x, y, max_lag, method)
             lags = cc["lags"]
             status = ("constant score" if ts.is_constant(y, method)
                       else "constant" if ts.is_constant(x, method) else "ok")
             cells[(row.task, row.model, name)] = {"lag0": cc["lag0"], "band": cc["band"], "status": status,
                                                   "peak_lag": cc["peak_lag"], "peak_value": cc["peak_value"]}
-            entries.append({"model": row.model, "metric": name, "values": cc["values"], "band": cc["band"]})
+            if name == mean_name:
+                continue
+            per_task.setdefault(row.task, []).append(
+                {"model": row.model, "metric": name, "values": cc["values"], "band": cc["band"]})
             aligned[name] = values
             if name not in seen:
                 seen.append(name)
         common = sorted(set(behavioral.index).intersection(*(set(v.index) for v in aligned.values()))) if aligned else []
-        if len(common) < 5:
+        if len(common) < max(5, len(aligned) + 3):  # too few points to leave residual freedom
             continue
-        columns = {name: np.nan_to_num(values.reindex(common).to_numpy(float))
+        columns = {name: values.reindex(common).to_numpy(float)
                    for name, values in sorted(aligned.items())}
         result = ts.standardized_ols(behavioral.reindex(common).to_numpy(float), columns, method)
         fits[(row.task, row.model)] = {
@@ -502,7 +628,8 @@ def _series_grid(repository, threshold, replacement, load, method="difference", 
     regression = {"cells": fits, "models": sorted({m for _, m in fits}, key=model_size_key),
                   "tasks": sorted({t for t, _ in fits}, key=task_key),
                   "predictors": sorted(set(names)), "n_settings": len(fits)}
-    return {"cells": cells, "metrics": sorted(seen),
+    has_mean = any(name == mean_name for _, _, name in cells)
+    return {"cells": cells, "metrics": ([mean_name] if has_mean else []) + sorted(seen),
             "models": sorted({m for _, m, _ in cells}, key=model_size_key),
             "tasks": sorted({t for t, _, _ in cells}, key=task_key),
             "crosscorr": {"tasks": tasks, "lags": lags or [], "per_task": per_task},
@@ -514,6 +641,7 @@ def grid_turnover(repository, threshold, replacement, quantile=.95, method="diff
 
     Mirrors the RQ1 lead-lag analysis so the actual result (the correlation and its lead-lag profile)
     is explicit: a lag-0 summary per setting plus the full lag curve per model×metric, grouped by task.
+    The table also gets the overall turnover (churn averaged over the centralities' hub sets).
     `regression` holds, per (task, size), the joint fit of Δscore on the churn of every centrality.
     """
     def load(export_id, tid):
@@ -524,7 +652,8 @@ def grid_turnover(repository, threshold, replacement, quantile=.95, method="diff
         return {metric: group.sort_values("step").set_index("step").churn
                 for metric, group in mf.groupby("metric")}
 
-    return _series_grid(repository, threshold, replacement, load, method, max_lag, score)
+    return _series_grid(repository, threshold, replacement, load, method, max_lag, score,
+                        mean_name=OVERALL_TURNOVER)
 
 
 def grid_composition_dynamics(repository, threshold, replacement, metric, quantile=.95,
@@ -628,9 +757,9 @@ def phase_signals(repository, export_id, trajectory_id, threshold, metric, score
 def phases(repository, export_id, trajectory_id, threshold, metric, signal, n_states=3, score="margin"):
     """RQ3: change points for every signal (for the aligned strips) + regimes for the chosen one."""
     steps, signals = phase_signals(repository, export_id, trajectory_id, threshold, metric, score)
-    if not signals:
+    if signal not in signals:
         return None
-    chosen = signals.get(signal, next(iter(signals.values())))
+    chosen = signals[signal]
     strip_breaks = {name: ts.change_points(values) for name, values in signals.items()}
     states = ts.hmm_regimes(chosen, n_states=n_states)["states"]
     return {"steps": steps, "values": chosen, "breaks": strip_breaks.get(signal, ts.change_points(chosen)),
@@ -653,16 +782,25 @@ def _segment_labels(breaks, n):
     return labels
 
 
+def _spread(labels, defined):
+    """Labels of the defined steps put back on the full step axis, None elsewhere."""
+    labels = iter(labels)
+    return [next(labels) if ok else None for ok in defined]
+
+
 def phase_labels(values, method="pelt_rbf", k=3):
     """Per-step phase/regime label for one signal under one detector (length == len(values)).
 
     Change-point methods label consecutive segments 0,1,2,…; HMM labels each step with a recurring
-    state that can repeat. A degenerate (near-constant) signal falls back to a single phase. The
-    unified label form lets the same strip/heatmap render boundaries and recurring regimes alike."""
+    state that can repeat. Labels are None where the signal is undefined, and everywhere when it is
+    too short or the detector fails. The unified label form lets the same strip/heatmap render boundaries and recurring regimes alike."""
     values = np.asarray(values, dtype=float)
+    defined = np.isfinite(values)
+    if not defined.all():
+        return _spread(phase_labels(values[defined], method, k), defined)
     n = len(values)
     if n < 4:
-        return [0] * n
+        return [None] * n
     try:
         if method == "hmm":
             return ts.regime_path(values, n_states=k)
@@ -675,21 +813,24 @@ def phase_labels(values, method="pelt_rbf", k=3):
         else:
             breaks = ts.change_points(values, model="rbf")
     except Exception:
-        return [0] * n
+        return [None] * n
     return _segment_labels(breaks, n)
 
 
 def joint_phase_labels(matrix, method="pelt_rbf", k=3):
     """Per-step *shared* phase/regime label for a multivariate matrix (n_steps × n_series), one per
     step. Multivariate analogue of phase_labels: change-point methods label consecutive segments that
-    are shared across all columns; HMM labels each step with a shared recurring state. Falls back to a
-    single phase on a degenerate matrix or detector failure."""
+    are shared across all columns; HMM labels each step with a shared recurring state. None where
+    any series is undefined, and everywhere on an empty matrix or detector failure."""
     matrix = np.asarray(matrix, dtype=float)
     if matrix.ndim == 1:
         matrix = matrix.reshape(-1, 1)
+    defined = np.isfinite(matrix).all(axis=1)
+    if not defined.all():
+        return _spread(joint_phase_labels(matrix[defined], method, k), defined)
     n = matrix.shape[0]
     if n < 4 or matrix.shape[1] == 0:
-        return [0] * n
+        return [None] * n
     try:
         if method == "hmm":
             return ts.joint_regime_path(matrix, n_states=k)
@@ -702,21 +843,20 @@ def joint_phase_labels(matrix, method="pelt_rbf", k=3):
         else:
             breaks = ts.joint_change_points(matrix, model="rbf")
     except Exception:
-        return [0] * n
+        return [None] * n
     return _segment_labels(breaks, n)
 
 
-def all_signals(repository, export_id, trajectory_id, threshold, score="margin", with_score=False):
+def all_signals(repository, export_id, trajectory_id, threshold, score="margin"):
     """(steps, {name: values}) for every RQ3 signal: behavioral score + the topology coefficients.
 
-    with_score=True also returns the score type actually used (the margin when an older export
-    lacks the selected capability column)."""
+    The behavioral score is absent when the export lacks the selected score type."""
     data = _setting_columns(repository, export_id, trajectory_id, threshold, score)
     if data is None:
-        return (None, {}, None) if with_score else (None, {})
-    signals = {"behavioral score": data["y"]}
+        return None, {}
+    signals = {"behavioral score": data["y"]} if _has_values(data["y"]) else {}
     signals.update(data["columns"])
-    return (data["steps"], signals, data["score_used"]) if with_score else (data["steps"], signals)
+    return data["steps"], signals
 
 
 def hmm_regime_lookup(repository, export_id, trajectory_id, threshold, n_states):
@@ -740,19 +880,17 @@ def _labels_for(signal, values, steps, method, k, precomputed, score="margin"):
     key = score_signal(score) if signal == "behavioral score" else signal
     if precomputed is not None and key in precomputed:
         return [precomputed[key].get(int(s)) for s in steps]
-    return phase_labels(np.nan_to_num(np.asarray(values, dtype=float)), method, k)
+    return phase_labels(values, method, k)
 
 
 def phase_detail(repository, export_id, trajectory_id, threshold, signal, method="pelt_rbf", k=3, score="margin"):
     """RQ3 first plot: the chosen signal for the selected setting with its per-step phase labels."""
-    steps, signals, used = all_signals(repository, export_id, trajectory_id, threshold, score, with_score=True)
-    if not signals:
-        return None
+    steps, signals = all_signals(repository, export_id, trajectory_id, threshold, score)
     if signal not in signals:
-        signal = next(iter(signals))
+        return None
     precomputed = hmm_regime_lookup(repository, export_id, trajectory_id, threshold, k) if method == "hmm" else None
-    chosen = np.nan_to_num(np.asarray(signals[signal], dtype=float))
-    labels = _labels_for(signal, signals[signal], steps, method, k, precomputed, used)
+    chosen = np.asarray(signals[signal], dtype=float)
+    labels = _labels_for(signal, signals[signal], steps, method, k, precomputed, score)
     return {"steps": steps, "values": chosen, "labels": labels, "label": signal}
 
 
@@ -768,14 +906,14 @@ def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3, scor
         tid = _representative_trajectory(repository, row.export_id, replacement)
         if tid is None:
             continue
-        steps, signals, used = all_signals(repository, row.export_id, tid, threshold, score, with_score=True)
+        steps, signals = all_signals(repository, row.export_id, tid, threshold, score)
         if not signals:
             continue
         precomputed = hmm_regime_lookup(repository, row.export_id, tid, threshold, k) if method == "hmm" else None
         task = per_task.setdefault(row.task, {"steps": set(), "rows": []})
         task["steps"].update(steps)
         for name, values in signals.items():
-            labels = _labels_for(name, values, steps, method, k, precomputed, used)
+            labels = _labels_for(name, values, steps, method, k, precomputed, score)
             task["rows"].append({"model": row.model, "signal": name, "by_step": dict(zip(steps, labels))})
     out = {}
     for task, data in per_task.items():
@@ -824,8 +962,10 @@ def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3
                 if name not in s["signals"]:
                     continue
                 by_step = dict(zip(s["steps"], s["signals"][name]))
-                column = np.nan_to_num(np.asarray([by_step.get(step) for step in common], dtype=float))
-                columns.append(ts._standardize(column))  # z-score (constant columns -> zeros)
+                column = np.asarray([by_step.get(step) for step in common], dtype=float)
+                defined = np.isfinite(column)  # undefined steps stay NaN and get no joint phase
+                column[defined] = ts._standardize(column) if defined.any() else []  # constant -> zeros
+                columns.append(column)
             matrix = np.column_stack(columns) if columns else np.empty((len(common), 0))
             rows.append({"signal": name, "labels": joint_phase_labels(matrix, method, int(k))})
         # Coverage: the intersection is bounded by the shortest runs, so surface how many of the

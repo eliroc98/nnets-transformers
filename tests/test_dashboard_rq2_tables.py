@@ -78,6 +78,28 @@ class RQ2Tables(unittest.TestCase):
         self.assertIn("'0.30'", text)                               # (a, 14m) joint fit
         self.assertIn("every centrality metric series is constant", text)  # (a, 160m): all churn frozen
 
+    def test_overall_turnover_column(self):
+        from unittest import mock
+        import pandas as pd
+        from nnets_transformer.dashboard import figures, rq
+        rng = np.random.default_rng(0)
+        score, first, second = rng.normal(size=(3, 30))
+        frame = pd.DataFrame([{"export_id": "e", "task": "a", "model": MODELS[0]}])
+        features = pd.DataFrame({"step": range(30), "oriented_clean_score": score})
+        repository = mock.Mock()
+        repository.select.return_value = pd.concat(
+            pd.DataFrame({"step": range(30), "metric": m, "churn": v}) for m, v in zip(METRICS, (first, second)))
+        with mock.patch.object(rq, "latest_full_exports", return_value=frame), \
+                mock.patch.object(rq, "_representative_trajectory", return_value="t"), \
+                mock.patch.object(rq, "_features", return_value=features):
+            grid = rq.grid_turnover(repository, .5, "zero/noising")
+        self.assertEqual(grid["metrics"], [rq.OVERALL_TURNOVER, *METRICS])
+        expected = np.corrcoef(np.diff((first + second) / 2), np.diff(score))[0, 1]
+        self.assertAlmostEqual(grid["cells"][("a", MODELS[0], rq.OVERALL_TURNOVER)]["lag0"], expected)
+        self.assertEqual(grid["regression"]["predictors"], METRICS)  # the mean is not a regressor
+        self.assertEqual({e["metric"] for e in grid["crosscorr"]["per_task"]["a"]}, set(METRICS))
+        self.assertIn("hub turnover · mean over centralities", str(figures.rq2_turnover_table(grid)))
+
     def test_equations(self):
         from nnets_transformer.dashboard import figures
         text = str(figures.rq2_equations(_grid(), "turnover"))

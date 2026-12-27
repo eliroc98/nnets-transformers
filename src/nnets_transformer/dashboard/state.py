@@ -16,7 +16,7 @@ SCORE_TYPES = {
 
 
 def score_column(score):
-    """Trajectory_features column for the selected score type (falls back to the margin)."""
+    """Trajectory_features column for the selected score type (unknown types read as the margin)."""
     return SCORE_TYPES.get(score, SCORE_TYPES["margin"])[0]
 
 
@@ -118,6 +118,7 @@ def reconcile(state, repository):
     if state.export_id is None:
         return state, notes + ["No completed normalized exports were found."]
     trajectories = list(repository.trajectories(state.export_id).trajectory_id)
+    state.trajectory_id = repository.resolve(state.export_id, state.trajectory_id)
     if state.trajectory_id not in trajectories:
         if state.trajectory_id is not None:
             notes.append("Requested trajectory is unavailable in this export.")

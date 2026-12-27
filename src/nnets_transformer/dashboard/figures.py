@@ -13,6 +13,7 @@ from dash import html
 from plotly.subplots import make_subplots
 
 from nnets_transformer.analysis.longitudinal import checkpoint_similarity
+from .rq import model_size_key
 
 INIT_LABEL = "step 0 (initialization)"
 
@@ -463,30 +464,25 @@ def network_elements(nodes, edges, positions, metric_values=None, selected=None,
 STAR = "✶"
 
 
-def score_banner(fallbacks, score_label):
-    """Warning naming the settings that lack the selected capability score and use the margin instead.
-
-    `fallbacks` is rq.score_fallbacks' result. Returns None when every setting has the score."""
-    grid, settings = fallbacks["grid"], fallbacks["settings"]
-    if not grid and not fallbacks["selected"]:
-        return None
+def missing_banner(missing, replacement, score_label):
+    """Warning naming the settings left out of the plots (rq.missing_data), or None if none are."""
     parts = []
-    if fallbacks["selected"]:
-        parts.append(f"⚠ The selected setting has no {score_label}: its plots show the margin instead.")
-    if grid:
-        tasks_by_model = {}
-        for task, model in settings:
-            tasks_by_model.setdefault(model, []).append(task)
-        missing_by_model = {}
-        for task, model in grid:
-            missing_by_model.setdefault(model, []).append(task)
-        listed = "; ".join(
-            f"{model} ({'all tasks' if len(tasks) == len(tasks_by_model.get(model, ())) else ', '.join(tasks)})"
-            for model, tasks in missing_by_model.items())
-        parts.append(f"⚠ {len(grid)} of {len(settings)} grid settings have no {score_label} and use the margin "
-                     f"instead, so the cross-setting results mix two scores: {listed}. These exports predate the "
-                     "capability scores; re-export them to compare like with like.")
-    return html.Div([html.P(part) for part in parts], className="warn")
+    if missing["selected"]:
+        parts.append(f"⚠ The selected setting has no {score_label}: plots that need the score leave it out.")
+    tasks_by_model = {}
+    for task, model in missing["settings"]:
+        tasks_by_model.setdefault(model, []).append(task)
+    for key, label in (("replacement", f"replacement {replacement}"), ("score", score_label)):
+        absent = {}
+        for task, model in missing[key]:
+            absent.setdefault(model, []).append(task)
+        if absent:
+            listed = "; ".join(
+                f"{model} ({'all tasks' if len(tasks) == len(tasks_by_model[model]) else ', '.join(tasks)})"
+                for model, tasks in absent.items())
+            parts.append(f"⚠ {len(missing[key])} of {len(missing['settings'])} grid settings have no {label} "
+                         f"and are not plotted{' (topology-only plots keep them)' if key == 'score' else ''}: {listed}.")
+    return html.Div([html.P(part) for part in parts], className="warn") if parts else None
 
 
 def empty(title, message="No data for this selection"):
@@ -541,8 +537,10 @@ def rq1_crosscorr(cc_by_metric, band, title="RQ1 — lead-lag cross-correlation 
     return figure
 
 
-def rq1_pairs(matrix, row_labels, col_labels, band, title):
-    """Generic significance-starred heatmap for cross-task / cross-size metric comparisons."""
+def rq1_pairs(matrix, row_labels, col_labels, band, title, selected=None):
+    """Generic significance-starred heatmap for cross-task / cross-size metric comparisons.
+    `selected` names the column of the selected setting itself, which is labelled as such."""
+    col_labels = [f"{label} (selected)" if label == selected else label for label in col_labels]
     if not row_labels or not col_labels:
         return _theme(go.Figure(), title)
     figure = go.Figure(go.Heatmap(z=matrix, x=col_labels, y=row_labels, zmin=-1, zmax=1,
@@ -871,6 +869,75 @@ def rq1_fit_quality_note(fit):
     return " ".join(parts)
 
 
+# One marker/dash pair per model size, so sizes stay distinguishable within a task's single colour.
+_SIZE_SYMBOLS = ("circle", "square", "diamond", "triangle-up", "x", "star", "circle-open",
+                 "square-open", "diamond-open", "triangle-up-open")
+_SIZE_DASHES = ("solid", "dash", "dot", "dashdot", "longdash")
+
+
+PREWHITEN_LABELS = {"difference": "first difference", "ar1": "AR(1) residual", "none": "raw levels"}
+
+
+def rq1_best_configurations(best, score_labels):
+    """Text list: the best-fitting replacement, threshold and score for each prewhitening mode."""
+    if not best:
+        return html.Span("No defined fits in any configuration.", className="note")
+    items = []
+    for method, label in PREWHITEN_LABELS.items():
+        entry = best.get(method)
+        if entry is None:
+            items.append(html.Li([html.B(f"{label}: "), "no defined fit"]))
+            continue
+        items.append(html.Li([
+            html.B(f"{label}: "), f"replacement {entry['replacement']} · threshold {entry['threshold']:g} · "
+            f"score {score_labels.get(entry['score'], entry['score'])} — mean adjusted R² {entry['mean']:.2f} "
+            f"(fit defined in {entry['fitted']:.0f} of {entry['n_settings']} settings)"]))
+    return html.Div([html.B("Best overall configuration for each prewhiten mode"), html.Ul(items),
+                     html.Span("Mean over all task × size settings, undefined fits counted as 0. Compare within "
+                               "a mode only: raw levels share the training trend, which inflates R².", className="note")])
+
+
+def rq1_threshold_fit(points, method="difference", best=None, dark=False):
+    """Adjusted R² of the topology regression against the graph threshold.
+
+    One line per (task, model size): colour = task, marker and dash = size. `best` (from
+    rq.best_threshold) draws the line at the best average threshold. Undefined fits are left as gaps."""
+    label = PREWHITEN_LABELS.get(method, method)
+    title = f"RQ1 — topology fit across thresholds ({label})"
+    frame = pd.DataFrame(points)
+    if frame.empty or not np.isfinite(frame.adj_r2).any():
+        figure = empty(title, "No settings with a defined adjusted R² for this ablation")
+        return apply_dark(figure) if dark else figure
+    # Skip the palette's slate blue: among this many lines it is indistinguishable from the first blue.
+    palette = PALETTE[:4] + PALETTE[5:]
+    colors = {task: palette[i % len(palette)] for i, task in enumerate(frame.task.unique())}
+    params = {m: i for i, m in enumerate(sorted(frame.model.unique(), key=model_size_key))}
+    figure = go.Figure()
+    for (task, model), data in frame.groupby(["task", "model"], sort=False):
+        slot, size = params[model], _size_label(model)
+        figure.add_trace(go.Scatter(
+            x=data.threshold, y=data.adj_r2, mode="lines+markers", name=size,
+            legendgroup=task, legendgrouptitle=dict(text=task),
+            line=dict(color=colors[task], width=1.5, dash=_SIZE_DASHES[slot % len(_SIZE_DASHES)]),
+            marker=dict(size=7, color=colors[task], symbol=_SIZE_SYMBOLS[slot % len(_SIZE_SYMBOLS)]),
+            customdata=np.column_stack([data.n, data.live * 100]),
+            hovertemplate=f"{task} · {size}<br>threshold %{{x}}<br>adj R² %{{y:.2f}}<br>"
+                          "n = %{customdata[0]:.0f} · non-empty networks %{customdata[1]:.0f}%<extra></extra>"))
+    _theme(figure, title)
+    if best is not None:
+        figure.add_vline(x=best["threshold"], line=dict(color=INK, width=1.5, dash="dot"))
+        figure.add_annotation(x=best["threshold"], y=1, yref="paper", yanchor="bottom", showarrow=False,
+                              xanchor="right" if best["threshold"] > .8 else "left" if best["threshold"] < .2 else "center",
+                              text=f"best threshold {best['threshold']:g} (mean adj R² {best['mean']:.2f})",
+                              font=dict(family=SANS, size=12, color=INK))
+    figure.update_xaxes(title_text="graph threshold")
+    figure.update_yaxes(title_text="adjusted R² (topology → behavior)")
+    # Horizontal grouped legend = one column per task; clicking toggles the whole task.
+    figure.update_layout(height=820, margin=dict(l=60, r=20, t=72, b=300),
+                         legend=dict(orientation="h", y=-.14, yanchor="top", x=0, groupclick="togglegroup"))
+    return apply_dark(figure) if dark else figure
+
+
 def _stars_by_row(z, bands):
     """Per-row significance stars: each row's own ±1.96/√n_eff band (bands differ by setting)."""
     return [[STAR if (v is not None and not math.isnan(v) and band == band and abs(v) > band) else ""
@@ -907,10 +974,11 @@ def rq2_turnover(rows, log_x=True):
     rows = rows.sort_values("step")
     x, zero_at = axis_positions(rows.step, log_x)
     figure = make_subplots(specs=[[{"secondary_y": True}]])
-    figure.add_trace(go.Scatter(x=x, y=rows.churn, mode="lines", name="hub turnover (churn)",
-                                line=dict(color=PALETTE[3], width=2), customdata=rows.step,
-                                hovertemplate="step %{customdata}<br>churn %{y:.2f}<extra></extra>"), secondary_y=False)
-    if "oriented_clean_score" in rows:
+    if rows.churn.notna().any():
+        figure.add_trace(go.Scatter(x=x, y=rows.churn, mode="lines", name="hub turnover (churn)",
+                                    line=dict(color=PALETTE[3], width=2), customdata=rows.step,
+                                    hovertemplate="step %{customdata}<br>churn %{y:.2f}<extra></extra>"), secondary_y=False)
+    if "oriented_clean_score" in rows and rows.oriented_clean_score.notna().any():
         figure.add_trace(go.Scatter(x=x, y=rows.oriented_clean_score, mode="lines", name="behavioral score (↑ better)",
                                     line=dict(color=PALETTE[0], width=2), customdata=rows.step,
                                     hovertemplate="step %{customdata}<br>score %{y:.3f}<extra></extra>"), secondary_y=True)
@@ -1035,9 +1103,10 @@ def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="central
         signs = [cell["lag0"] > 0 for cell in group if significant(cell)]
         n_sig, n_pos, n_def = len(signs), sum(signs), sum(map(defined, group))
         excluded = f"; {len(flat)} with a constant score excluded" if flat else ""
-        head1.append(html.Th([metric, _sig_count(n_sig, total, n_pos, n_sig - n_pos, dark)],
+        label = f"hub turnover · {metric}" if quantity == "churn" else metric
+        head1.append(html.Th([label, _sig_count(n_sig, total, n_pos, n_sig - n_pos, dark)],
                              colSpan=len(models), style=head_group,
-                             title=f"{metric}: beyond its noise band in {n_sig} of {total} settings "
+                             title=f"{label}: beyond its noise band in {n_sig} of {total} settings "
                                    f"({n_pos} positive, {n_sig - n_pos} negative; correlation defined "
                                    f"in {n_def}{excluded})"))
     # Last column group, as in RQ1: adjusted R² of the joint regression written out below the table.
@@ -1089,7 +1158,7 @@ def rq2_turnover_table(grid, dark=False, quantity="churn", series_label="central
             if fit is None:
                 no_setting = (task, model) not in by_setting
                 row.append(html.Td("", title="no data for this setting" if no_setting
-                                   else "no joint fit (fewer than 5 checkpoints shared by every series)",
+                                   else "no joint fit (too few checkpoints where every series is defined)",
                                    style={**base_td, **({"backgroundColor": missing_bg} if no_setting
                                                         else {"color": muted})}))
                 continue

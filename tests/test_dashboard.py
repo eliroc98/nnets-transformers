@@ -357,6 +357,10 @@ class DashboardBrowser(unittest.TestCase):
             wait = WebDriverWait(driver, 30)
             begin = time.perf_counter()
             driver.get(f"http://127.0.0.1:{port}/")
+            # Plots start collapsed; open every panel, and remember them for the tabs visited below.
+            panels = [f"panel-{key}" for key in ("overview", "trajectories", "heatmap", "compare", "behavior", "network")]
+            driver.execute_script("sessionStorage.setItem('open-panels', arguments[0])", json.dumps(panels))
+            driver.refresh()
             wait.until(lambda d: "Selected: step" in d.find_element(By.ID, "checkpoint-label").text)
             wait.until(lambda d: d.find_elements(By.CSS_SELECTOR, "#overview-graph .main-svg"))
             measurements["overview_load_seconds"] = time.perf_counter()-begin

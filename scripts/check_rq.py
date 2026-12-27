@@ -58,7 +58,7 @@ def main():
     pairs = rq.cross_setting(repository, export_id, trajectory_id, threshold, "task")
     print("RQ1 cross-task cols:", pairs and pairs["cols"], "· rows:", pairs and len(pairs["rows"]))
     if pairs:
-        _fig(figures.rq1_pairs(pairs["matrix"], pairs["rows"], pairs["cols"], pairs["band"], "x"))
+        _fig(figures.rq1_pairs(pairs["matrix"], pairs["rows"], pairs["cols"], pairs["band"], "x", pairs["selected"]))
 
     rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric)
     print(f"RQ2 turnover rows={len(rows)} churn↔score lag0={cc and round(cc['lag0'], 2)}")

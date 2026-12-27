@@ -23,14 +23,12 @@ class SelectedScoreTest(unittest.TestCase):
     def test_capability_column_replaces_margin(self):
         tf = rq._features(_Repo(self.frame), "e", "t", .5, "normp")
         self.assertEqual(list(tf.oriented_clean_score), [.2, .5, .9])
-        self.assertEqual(tf.score_used.iloc[0], "normp")
 
-    def test_missing_capability_column_falls_back_to_margin_and_says_so(self):
+    def test_missing_score_is_undefined_not_the_margin(self):
         tf = rq._features(_Repo(self.frame.drop(columns=["clean_normp"])), "e", "t", .5, "normp")
-        self.assertEqual(list(tf.oriented_clean_score), [-1., 0., 3.])
-        self.assertEqual(tf.score_used.iloc[0], "margin")
+        self.assertTrue(tf.oriented_clean_score.isna().all())
 
-    def test_precomputed_hmm_regimes_follow_the_score_used(self):
+    def test_precomputed_hmm_regimes_follow_the_score(self):
         precomputed = {"behavioral score": {0: 0, 1: 0, 2: 0}, "capability: P(correct)": {0: 1, 1: 1, 2: 2}}
         steps = [0, 1, 2]
         self.assertEqual(rq._labels_for("behavioral score", [0, 0, 0], steps, "hmm", 3, precomputed, "normp"),
@@ -58,26 +56,67 @@ class ScoreBannerTest(unittest.TestCase):
         grid = pd.DataFrame({"export_id": ["new", "old", "gap"], "task": ["ioi", "ioi", "sva"],
                              "model": ["pythia-1.4b", "pythia-70m", "pythia-70m"]})
         patches = (mock.patch.object(rq, "latest_full_exports", return_value=grid),
-                   mock.patch.object(rq, "_representative_trajectory", return_value="t"))
+                   mock.patch.object(rq, "_representative_trajectory",
+                                     side_effect=lambda repo, eid, replacement: None if eid == "gap" else "t"))
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
-    def test_fallbacks_name_settings_using_the_margin(self):
-        fallbacks = rq.score_fallbacks(self.repo, "old", "t", .5, "zero", "normp")
-        self.assertTrue(fallbacks["selected"])
-        self.assertEqual(fallbacks["grid"], [("ioi", "pythia-70m")])
-        # A setting with no rows at this threshold is absent from the grids, so it is not counted.
-        self.assertEqual(fallbacks["settings"], [("ioi", "pythia-1.4b"), ("ioi", "pythia-70m")])
-        banner = figures.score_banner(fallbacks, "P(correct)")
-        text = " ".join(p.children for p in banner.children)
+    def test_banner_names_settings_left_out(self):
+        missing = rq.missing_data(self.repo, "old", "t", .5, "zero", "normp")
+        self.assertTrue(missing["selected"])
+        self.assertEqual(missing["score"], [("ioi", "pythia-70m")])
+        self.assertEqual(missing["replacement"], [("sva", "pythia-70m")])
+        text = " ".join(p.children for p in figures.missing_banner(missing, "zero", "P(correct)").children)
         self.assertIn("selected setting has no P(correct)", text)
-        self.assertIn("1 of 2 grid settings", text)
-        self.assertIn("pythia-70m (all tasks)", text)
+        self.assertIn("1 of 3 grid settings have no replacement zero and are not plotted", text)
+        self.assertIn("pythia-70m (ioi)", text)
 
-    def test_no_banner_when_every_setting_has_the_score(self):
-        fallbacks = rq.score_fallbacks(self.repo, "new", "t", .5, "zero", "margin")
-        self.assertIsNone(figures.score_banner(fallbacks, "margin"))
+    def test_no_banner_when_nothing_is_missing(self):
+        missing = {"selected": False, "replacement": [], "score": [], "settings": [("ioi", "pythia-70m")]}
+        self.assertIsNone(figures.missing_banner(missing, "zero", "margin"))
+
+
+class NoSubstitutionTest(unittest.TestCase):
+    """Missing data stays missing: nothing else is plotted in its place."""
+    def test_missing_replacement_is_not_replaced(self):
+        repo = mock.Mock()
+        repo.trajectories.return_value = pd.DataFrame({"trajectory_id": ["t"], "replacement_condition": ["zero"]})
+        self.assertEqual(rq._representative_trajectory(repo, "e", "zero"), "t")
+        self.assertIsNone(rq._representative_trajectory(repo, "e", "donor"))
+
+    def test_constant_series_correlation_is_undefined(self):
+        cc = rq._cross_correlation([1.] * 8, [0, 1, 0, 2, 1, 3, 2, 5.], 2, "difference")
+        self.assertTrue(all(v != v for v in cc["values"]))
+
+    def test_phase_labels_skip_undefined_steps(self):
+        nan = float("nan")
+        labels = rq.phase_labels([nan, *[0.] * 10, *[9.] * 10], "pelt_l2")
+        self.assertIsNone(labels[0])
+        self.assertNotIn(None, labels[1:])
+        self.assertEqual(rq.phase_labels([nan] * 6), [None] * 6)
+        self.assertIsNone(rq.joint_phase_labels([[nan, 1.], *[[0., 0.]] * 8])[0])
+
+    def test_absent_signal_gives_no_phase_plot(self):
+        with mock.patch.object(rq, "all_signals", return_value=([0, 1], {"density": [1., 2.]})):
+            self.assertIsNone(rq.phase_detail(None, "e", "t", .5, "behavioral score"))
+
+    def test_undefined_churn_is_left_out_of_the_grid(self):
+        import numpy as np
+        rng = np.random.default_rng(1)
+        score, churn = rng.normal(size=(2, 30))
+        churn[:3] = np.nan
+        grid = pd.DataFrame({"export_id": ["e"], "task": ["ioi"], "model": ["pythia-70m"]})
+        features = pd.DataFrame({"step": range(30), "oriented_clean_score": score})
+        for series, present in ((pd.Series(churn), True), (pd.Series([np.nan] * 30), False)):
+            with mock.patch.object(rq, "latest_full_exports", return_value=grid), \
+                    mock.patch.object(rq, "_representative_trajectory", return_value="t"), \
+                    mock.patch.object(rq, "_features", return_value=features):
+                out = rq._series_grid(None, .5, "zero", lambda *_: {"pagerank": series})
+            self.assertEqual(bool(out["cells"]), present)
+            if present:
+                expected = np.corrcoef(np.diff(churn[3:]), np.diff(score[3:]))[0, 1]
+                self.assertAlmostEqual(out["cells"][("ioi", "pythia-70m", "pagerank")]["lag0"], expected)
 
 
 if __name__ == "__main__":

@@ -122,7 +122,7 @@ def main():
     ex0 = base.export_id.iloc[0]
     tid0 = rq._representative_trajectory(repo, ex0, repl)
     pairs = rq.cross_setting(repo, ex0, tid0, threshold, "model", "difference")
-    if pairs and pairs["cols"]:
+    if pairs and len(pairs["cols"]) > 1:  # the selected setting is always a column
         print(f"  rows(metrics) {len(pairs['rows'])} · cols(sizes) {len(pairs['cols'])} · unique {len(set(pairs['cols']))}")
         if len(set(pairs["cols"])) != len(pairs["cols"]):
             warn(f"duplicate model columns in cross-setting: {pairs['cols']}")

@@ -4,6 +4,10 @@ An export is a directory written by `analysis.export.normalize` (or the explicit
 legacy importer) with a completed `normalized-experiment-v1` manifest. Files are
 checksum-verified before use; results are cached per manifest hash, so a new
 artifact version is never served from a stale cache entry.
+
+The exporter splits a training run wherever the tokenizer files of a checkpoint branch differ,
+even when the evaluation data is identical (e.g. pythia-2.8b: steps 0-25000 and 27000-142000).
+Such pieces are joined here into one trajectory, so plots cover every recorded checkpoint.
 """
 from collections import OrderedDict
 import hashlib
@@ -15,6 +19,7 @@ import pandas as pd
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
+from nnets_transformer.analysis.longitudinal import hub_set, set_dynamics
 from .index import group_id, plot_directory, read_index
 
 SCHEMA = "normalized-experiment-v1"
@@ -159,7 +164,8 @@ class Repository:
             entry["_index"] = read_index(entry)
         return entry["_index"]
 
-    def trajectories(self, export_id):
+    def recorded_trajectories(self, export_id):
+        """Trajectories as exported, before joining tokenizer-only splits."""
         index = self._index(export_id)
         if index is not None:
             return pd.DataFrame(index["trajectories"])
@@ -168,6 +174,53 @@ class Repository:
         frame = checkpoints[fields].drop_duplicates("trajectory_id").reset_index(drop=True)
         counts = checkpoints.groupby("trajectory_id").step.nunique()
         frame["checkpoints"] = frame.trajectory_id.map(counts)
+        return frame
+
+    def _joined(self, export_id):
+        """{joined trajectory id: recorded ids}. The id is that of the piece with most checkpoints.
+
+        Pieces are joined only if every recorded condition agrees, the evaluation data hash is known
+        and equal, and no checkpoint occurs twice."""
+        entry = self.entry(export_id)
+        if "_joined" not in entry and "evaluation_sha256" not in pq.read_schema(entry["tables"]["checkpoints"]).names:
+            entry["_joined"] = {}  # Nothing can be joined; do not load the table to find out.
+        if "_joined" not in entry:
+            frame = self.recorded_trajectories(export_id)
+            groups = {}
+            for row in frame.to_dict("records"):
+                tid, evaluation = row["trajectory_id"], row.get("evaluation_sha256")
+                known = isinstance(evaluation, str) and evaluation
+                key = tuple(str(row.get(f)) for f in TRAJECTORY_FIELDS if f != "trajectory_id") if known else tid
+                groups.setdefault(key, []).append(tid)
+            joined = {}
+            for ids in groups.values():
+                if len(ids) > 1:
+                    steps = {tid: self._choices(export_id, "checkpoints", tid, "step") for tid in ids}
+                    if len(set().union(*steps.values())) == sum(map(len, steps.values())):
+                        joined[max(ids, key=lambda tid: len(steps[tid]))] = ids
+                        continue
+                joined.update({tid: [tid] for tid in ids})
+            entry["_joined"] = joined
+        return entry["_joined"]
+
+    def resolve(self, export_id, trajectory_id):
+        """Joined id of a recorded trajectory id (saved views may name any piece); else unchanged."""
+        for joined, ids in self._joined(export_id).items():
+            if trajectory_id in ids:
+                return joined
+        return trajectory_id
+
+    def pieces(self, export_id, trajectory_id):
+        """Recorded trajectory ids that make up a trajectory."""
+        return self._joined(export_id).get(self.resolve(export_id, trajectory_id), [trajectory_id])
+
+    def trajectories(self, export_id):
+        frame, joined = self.recorded_trajectories(export_id), self._joined(export_id)
+        if not joined or len(joined) == len(frame):
+            return frame
+        counts = frame.set_index("trajectory_id").checkpoints
+        frame = frame[frame.trajectory_id.isin(joined)].reset_index(drop=True)
+        frame["checkpoints"] = [int(counts[joined[tid]].sum()) for tid in frame.trajectory_id]
         return frame
 
     def identify(self, export_id):
@@ -215,7 +268,7 @@ class Repository:
         if name == "edges":
             groups = [[trajectory_id]]
         else:
-            metrics = [metric] if metric is not None else self.metrics(export_id, trajectory_id)
+            metrics = [metric] if metric is not None else self._choices(export_id, "components", trajectory_id, "metric")
             groups = [[trajectory_id, m] for m in metrics]
         paths = []
         for group in groups:
@@ -228,6 +281,72 @@ class Repository:
         return paths
 
     def select(self, export_id, name, trajectory_id, columns=None, **equal):
+        """Rows of one trajectory, over all of its recorded pieces."""
+        ids = self.pieces(export_id, trajectory_id)
+        if len(ids) == 1:
+            return self._select(export_id, name, ids[0], columns, **equal)
+        if name == "hmm_regimes":
+            # Fitted per piece, so state numbers do not match across pieces: callers refit instead.
+            return self._select(export_id, name, ids[0], columns, **equal).iloc[:0]
+        relinked = name in {"roles", "trajectory_metric_features"}
+        wanted = {k: equal.pop(k) for k in ("step",) if relinked and equal.get(k) is not None}
+        parts = [self._select(export_id, name, tid, None if relinked else columns, **equal) for tid in ids]
+        rows = pd.concat([p for p in parts if len(p)] or parts[:1], ignore_index=True)
+        if "step" in rows:
+            rows = rows.sort_values("step", kind="stable", ignore_index=True)
+        joined = self.resolve(export_id, trajectory_id)
+        for key in {"trajectory_id"} | ({"run_id"} if name == "roles" else set()):
+            if key in rows:
+                rows[key] = joined
+        if relinked and len(rows):
+            rows = self._relink(export_id, joined, name, rows)
+            for column, value in wanted.items():
+                rows = rows[rows[column].isin(value if isinstance(value, list) else [value])]
+            rows = rows.reset_index(drop=True)
+        return rows[columns] if columns and relinked else rows
+
+    def _relink(self, export_id, trajectory_id, name, rows):
+        """Recompute churn and final overlap, which the export measured within each piece only."""
+        keys = ["threshold", "metric", "quantile"]
+        churn, final = {}, {}
+        for (threshold, metric, quantile), group in rows.groupby(keys):
+            links = self._links(export_id, trajectory_id, threshold, metric, quantile,
+                                group if name == "roles" else None)
+            for index, step in group.step.items():
+                churn[index], final[index] = links.get(int(step), (None, None))
+        return rows.assign(churn=pd.Series(churn, dtype=float), final_jaccard=pd.Series(final, dtype=float))
+
+    def _links(self, export_id, trajectory_id, threshold, metric, quantile, roles=None):
+        """{step: (churn, final overlap)} over a joined run; small, so kept as long as its catalog entry."""
+        cached = self.entry(export_id).setdefault("_links", {}).setdefault((trajectory_id, threshold, quantile), {})
+        if metric not in cached:
+            if roles is None:
+                roles = self._pieces_rows(export_id, "roles", trajectory_id, ["metric", "step", "members"],
+                                          threshold=threshold, quantile=quantile)
+            if len(roles):
+                sets = {m: {int(step): set(members) for step, members in zip(g.step, g.members)}
+                        for m, g in roles.groupby("metric")}
+            else:  # Members are saved for some quantiles only.
+                rows = self._pieces_rows(export_id, "components", trajectory_id, ["metric", "step", "component", "value"],
+                                         threshold=threshold)
+                sets = {m: self._hub_sets(g, quantile) for m, g in rows.groupby("metric")}
+            cached.update({m: set_dynamics(by_step) for m, by_step in sets.items()})
+        return cached.get(metric, {})
+
+    def _pieces_rows(self, export_id, name, trajectory_id, columns, **equal):
+        return pd.concat([self._select(export_id, name, tid, columns, **equal)
+                          for tid in self.pieces(export_id, trajectory_id)], ignore_index=True)
+
+    @staticmethod
+    def _hub_sets(rows, quantile):
+        """hub_set of every step of one metric; upper tails are cut for all steps at once."""
+        wide = rows.pivot(index="step", columns="component", values="value")
+        if not 0 <= quantile <= 1:
+            return {int(step): hub_set(values, quantile) for step, values in wide.iterrows()}
+        above = wide.gt(wide.quantile(quantile, axis=1, interpolation="linear"), axis=0).to_numpy()
+        return {int(step): set(wide.columns[row]) for step, row in zip(wide.index, above)}
+
+    def _select(self, export_id, name, trajectory_id, columns=None, **equal):
         """Apply trajectory and plot filters in Arrow before materializing pandas rows."""
         entry = self.entry(export_id)
         path = self._table_path(entry, name)
@@ -251,6 +370,12 @@ class Repository:
         return self._scanner(groups or path, columns, predicate).to_table().to_pandas(use_threads=False)
 
     def choices(self, export_id, name, trajectory_id, column):
+        ids = self.pieces(export_id, trajectory_id)
+        if len(ids) == 1:
+            return self._choices(export_id, name, ids[0], column)
+        return sorted(set().union(*(self._choices(export_id, name, tid, column) for tid in ids)))
+
+    def _choices(self, export_id, name, trajectory_id, column):
         """Cache only distinct menu values, scanning narrow columns in bounded batches."""
         entry = self.entry(export_id)
         index = self._index(export_id)
@@ -280,11 +405,12 @@ class Repository:
         columns = ["component", "layer", "head"]
         path = self._table_path(self.entry(export_id), "components")
         positions = {}
-        groups = self._plot_files(export_id, "components", trajectory_id, None)
-        scanner = self._scanner(groups or path, columns, ds.field("trajectory_id") == trajectory_id)
-        for batch in scanner.to_batches():
-            for component, layer, head in batch.to_pandas().drop_duplicates("component").itertuples(index=False, name=None):
-                positions.setdefault(component, (layer, head))
+        for tid in self.pieces(export_id, trajectory_id):
+            groups = self._plot_files(export_id, "components", tid, None)
+            scanner = self._scanner(groups or path, columns, ds.field("trajectory_id") == tid)
+            for batch in scanner.to_batches():
+                for component, layer, head in batch.to_pandas().drop_duplicates("component").itertuples(index=False, name=None):
+                    positions.setdefault(component, (layer, head))
         return pd.DataFrame([(name, *position) for name, position in positions.items()], columns=columns)
 
     def steps(self, export_id, trajectory_id):
