@@ -203,6 +203,13 @@ def create_app(repository, config, job=None):
             dcc.Store(id="trajectory"),
             html.Div([html.Label("Threshold"), dcc.Dropdown(id="threshold", clearable=False, style={"width": "110px"})], className="field"),
             html.Div([html.Label("Component metric"), dcc.Dropdown(id="metric", clearable=False, style={"width": "170px"})], className="field"),
+            html.Div([html.Label("Behavioral score"), dcc.Dropdown(id="score", clearable=False,
+                      options=[{"label": "P(correct) ↑", "value": "normp"},
+                               {"label": "accuracy ↑", "value": "accuracy"},
+                               {"label": "margin (logit, overshoots)", "value": "margin"}],
+                      value="normp", style={"width": "190px"})],
+                     className="field", title="Capability axis for the RQ time-series: bounded P(correct)/accuracy "
+                     "(higher = more capable) vs the raw margin, which overshoots mid-training."),
             html.Div([html.Label("Training axis"), dcc.RadioItems(id="axis", options=[{"label": "steps", "value": "step"},
                       {"label": "tokens seen", "value": "tokens"}], value="step", inline=True),
                       dcc.Checklist(id="log-x", options=[{"label": "log x (step 0 marked)", "value": "log"}], value=["log"])], className="field"),
@@ -776,10 +783,10 @@ def create_app(repository, config, job=None):
                   Output("rq1-equations", "children"), Output("rq1-fit-quality", "figure"),
                   Output("rq1-fit-quality-note", "children"),
                   Output("rq1-crosscorr", "children"), Output("rq1-pairs", "figure"),
-                  *selection, Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
+                  *selection, Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
                   Input("rq1-pairs-axis", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq1")
-    def rq1_view(export_id, trajectory_id, threshold, metric, index, max_lag, prewhiten, pairs_axis, theme, active_tab):
+    def rq1_view(export_id, trajectory_id, threshold, metric, index, score, max_lag, prewhiten, pairs_axis, theme, active_tab):
         if active_tab != "rq1_topology":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
@@ -790,7 +797,7 @@ def create_app(repository, config, job=None):
         dark = theme == "dark"
         current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
         replacement = current.get("replacement_condition") or current.get("replacement")
-        grid = rq.grid_system(repository, threshold, replacement, prewhiten, int(max_lag))
+        grid = rq.grid_system(repository, threshold, replacement, prewhiten, int(max_lag), score=score)
         regression = grid["regression"]
         table = figures.rq1_regression_table(regression, dark=dark)
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
@@ -807,7 +814,7 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten)
+        pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten, score=score)
         label = "across tasks (same model size)" if pairs_axis == "task" else "across sizes (same task)"
         pairs = (figures.rq1_pairs(pairs_data["matrix"], pairs_data["rows"], pairs_data["cols"],
                                    pairs_data["band"], f"RQ1 — all metrics, {label}")
@@ -824,11 +831,11 @@ def create_app(repository, config, job=None):
                   Output("rq2-composition-equations", "children"),
                   Output("rq2-composition-crosscorr", "children"), Output("rq2-overlap", "figure"),
                   Output("rq2-overlap-members", "children"),
-                  *selection, Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
+                  *selection, Input("score", "value"), Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
                   Input("rq2-maxlag", "value"), Input("rq2-composition-order", "value"),
                   Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq2")
-    def rq2_view(export_id, trajectory_id, threshold, metric, index, quantile, fixed_k, max_lag,
+    def rq2_view(export_id, trajectory_id, threshold, metric, index, score, quantile, fixed_k, max_lag,
                  comp_order, log_x, theme, active_tab):
         if active_tab != "rq2_hubs":
             raise dash.exceptions.PreventUpdate
@@ -846,13 +853,13 @@ def create_app(repository, config, job=None):
         replacement = meta.get("replacement_condition") or meta.get("replacement")
 
         # Per-setting series (intuition) + the grid cross-correlation (the actual result, like RQ1).
-        rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile)
+        rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile, score=score)
         turnover = figures.rq2_turnover(rows, state.log_x) if not rows.empty else figures.empty("RQ2 — hub turnover")
         if cc is not None:
             turnover.add_annotation(text=f"selected setting — churn ↔ score lag-0 {cc['lag0']:.2f}, peak lag "
                                     f"{cc['peak_lag']} ({cc['peak_value']:.2f}; band ±{cc['band']:.2f})",
                                     showarrow=False, x=0, y=1.1, xref="paper", yref="paper", font_size=11)
-        grid = rq.grid_turnover(repository, threshold, replacement, quantile, "difference", int(max_lag))
+        grid = rq.grid_turnover(repository, threshold, replacement, quantile, "difference", int(max_lag), score=score)
         turnover_table = figures.rq2_turnover_table(grid, dark=dark)
         turnover_equations = figures.rq2_equations(grid, "turnover", dark=dark)
         turnover_cc = [dcc.Graph(figure=figures.rq1_crosscorr_task(
@@ -868,7 +875,7 @@ def create_app(repository, config, job=None):
 
         # Time-series analysis of the composition panel: each hub component-type fraction ↔ score.
         comp_grid = rq.grid_composition_dynamics(repository, threshold, replacement, metric, quantile,
-                                                 "difference", int(max_lag))
+                                                 "difference", int(max_lag), score=score)
         composition_table = figures.rq2_turnover_table(comp_grid, dark=dark, quantity="hub composition fraction",
                                                        series_label="component-type share")
         composition_equations = figures.rq2_equations(comp_grid, "composition", dark=dark)
@@ -888,11 +895,11 @@ def create_app(repository, config, job=None):
 
     @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
                   Output("rq3-joint-grid", "children"),
-                  *selection, Input("rq3-signal", "value"), Input("rq3-method", "value"),
+                  *selection, Input("score", "value"), Input("rq3-signal", "value"), Input("rq3-method", "value"),
                   Input("rq3-states", "value"), Input("log-x", "value"), Input("theme", "data"),
                   Input("tabs", "value"))
     @logged("rq3")
-    def rq3_view(export_id, trajectory_id, threshold, metric, index, signal, method, k, log_x, theme, active_tab):
+    def rq3_view(export_id, trajectory_id, threshold, metric, index, score, signal, method, k, log_x, theme, active_tab):
         if active_tab != "rq3_phases":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
@@ -902,7 +909,7 @@ def create_app(repository, config, job=None):
             return (figures.apply_dark(note) if dark else note), [], []
         log = bool(log_x and "log" in log_x)
         method_label = rq.PHASE_METHOD_LABELS.get(method, method)
-        detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, signal, method, int(k))
+        detail = rq.phase_detail(repository, export_id, trajectory_id, threshold, signal, method, int(k), score=score)
         if detail is None:
             note = figures.empty("RQ3 — phases")
             return (figures.apply_dark(note) if dark else note), [], []
