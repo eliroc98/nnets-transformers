@@ -1180,7 +1180,9 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
                         f"lags {lobe['peak_lag']}" if lobe["peak_lag"] < 0 else "coincident (lag 0)")
                 figure.add_trace(go.Scatter(
                     x=[lobe["peak_lag"]], y=[row["label"]], mode="markers",
-                    marker=dict(size=11, color=color if lobe["significant"] else "rgba(0,0,0,0)",
+                    # Dot area grows with |r| so strong effects read as large, weak ones as small.
+                    marker=dict(size=6 + 16 * min(1.0, abs(lobe["peak_value"])),
+                                color=color if lobe["significant"] else "rgba(0,0,0,0)",
                                 line=dict(color=color, width=2)),
                     customdata=[[lobe["peak_value"], lead, "✶" if lobe["significant"] else "n.s."]],
                     hovertemplate=f"{facet['title']} · {row['label']}<br>peak r "

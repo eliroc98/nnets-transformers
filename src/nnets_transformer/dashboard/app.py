@@ -395,6 +395,11 @@ def create_app(repository, config, job=None):
                               html.Label("Max lag (checkpoints)"),
                               dcc.Slider(id="rq2-maxlag", min=1, max=10, step=1, value=10,
                                          marks={1: "1", 5: "5", 10: "10"}),
+                              html.Label("Prewhiten"),
+                              dcc.RadioItems(id="rq2-prewhiten", inline=True, value="ar1",
+                                  options=[{"label": "AR(1) residual", "value": "ar1"},
+                                           {"label": "first difference", "value": "difference"},
+                                           {"label": "raw levels", "value": "none"}]),
                               html.Label("Composition grid order"),
                               dcc.RadioItems(id="rq2-composition-order", inline=True, value="task",
                                   options=[{"label": "group by task", "value": "task"},
@@ -1074,11 +1079,12 @@ def create_app(repository, config, job=None):
                   Output("rq2-composition-crosscorr", "children"), Output("rq2-overlap", "figure"),
                   Output("rq2-overlap-members", "children"), Output("rq2-churn-summary", "figure"),
                   *selection, Input("score", "value"), Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
-                  Input("rq2-maxlag", "value"), Input("rq2-composition-order", "value"),
+                  Input("rq2-maxlag", "value"), Input("rq2-prewhiten", "value"),
+                  Input("rq2-composition-order", "value"),
                   Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq2")
     def rq2_view(export_id, trajectory_id, threshold, metric, index, score, quantile, fixed_k, max_lag,
-                 comp_order, log_x, theme, active_tab):
+                 prewhiten, comp_order, log_x, theme, active_tab):
         if active_tab != "rq2_hubs":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
@@ -1097,13 +1103,13 @@ def create_app(repository, config, job=None):
 
         # Per-setting series (intuition) + the grid cross-correlation (the actual result, like RQ1).
         rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile,
-                                   method="ar1", score=score)
+                                   method=prewhiten, score=score)
         turnover = figures.rq2_turnover(rows, state.log_x) if not rows.empty else figures.empty("RQ2 — hub turnover")
         if cc is not None:
             turnover.add_annotation(text=f"selected setting — churn ↔ score lag-0 {cc['lag0']:.2f}, peak lag "
                                     f"{cc['peak_lag']} ({cc['peak_value']:.2f}; band ±{cc['band']:.2f})",
                                     showarrow=False, x=0, y=1.1, xref="paper", yref="paper", font_size=11)
-        grid = rq.grid_turnover(repository, threshold, replacement, quantile, "ar1", int(max_lag), score=score)
+        grid = rq.grid_turnover(repository, threshold, replacement, quantile, prewhiten, int(max_lag), score=score)
         turnover_table = figures.rq2_turnover_table(grid, dark=dark)
         turnover_equations = figures.rq2_equations(grid, "turnover", dark=dark)
         turnover_dots = dcc.Graph(figure=figures.leadlag_dots(
@@ -1124,7 +1130,7 @@ def create_app(repository, config, job=None):
 
         # Time-series analysis of the composition panel: each hub component-type fraction ↔ score.
         comp_grid = rq.grid_composition_dynamics(repository, threshold, replacement, metric, quantile,
-                                                 "ar1", int(max_lag), score=score)
+                                                 prewhiten, int(max_lag), score=score)
         composition_table = figures.rq2_turnover_table(comp_grid, dark=dark, quantity="hub composition fraction",
                                                        series_label="component-type share")
         composition_equations = figures.rq2_equations(comp_grid, "composition", dark=dark)
