@@ -52,11 +52,28 @@ def task_key(task):
     return (TASK_ORDER.index(task) if task in TASK_ORDER else len(TASK_ORDER), task)
 
 
+# Hub-turnover predictors folded into the combined topology+hub regression: the elbow top-k churn of
+# each centrality (one per metric). Named so they sort after the topology block and read clearly.
+HUB_CHURN_PREFIX = "hub churn"
+
+
+def hub_churn_name(metric):
+    return f"{HUB_CHURN_PREFIX}: {metric}"
+
+
+HUB_CHURN_NAMES = [hub_churn_name(metric) for metric in CENTRALITY_METRICS]
+
+
 def predictor_key(name):
-    """Group topology predictors so each coefficient type is adjacent: graph features first (in
-    their canonical order), then centrality metrics with mean and median of a metric side by side."""
+    """Group predictors so each coefficient type is adjacent: graph features first (in their canonical
+    order), then centrality metrics with mean and median of a metric side by side, then the hub-churn
+    turnover of each centrality last (in the fixed centrality order)."""
     if name in GRAPH_FEATURES:
         return (0, GRAPH_FEATURES.index(name), "", 0)
+    if name.startswith(f"{HUB_CHURN_PREFIX}: "):
+        metric = name.split(": ", 1)[1]
+        index = CENTRALITY_METRICS.index(metric) if metric in CENTRALITY_METRICS else len(CENTRALITY_METRICS)
+        return (2, index, metric, 0)
     base, _, rest = name.partition(" (")
     stat = rest.rstrip(")")
     return (1, 0, base, {"mean": 0, "median": 1}.get(stat, 2))
@@ -260,6 +277,92 @@ def grid_system(repository, threshold, replacement, method="difference", max_lag
                   "live": float(np.mean(lives)) if lives else 1.0}
     crosscorr = {"tasks": tasks, "lags": lags or [], "per_task": per_task}
     return {"regression": regression, "crosscorr": crosscorr}
+
+
+def _elbow_churn_series(repository, export_id, trajectory_id, threshold):
+    """{hub-churn predictor name: pd.Series indexed by step} using the parameter-free elbow top-k hub
+    set, one series per centrality metric. Churn is undefined at the first checkpoint and wherever
+    consecutive elbow sets are empty (a flat centrality), so those steps are NaN and dropped later."""
+    mf = repository.select(export_id, "trajectory_metric_features", trajectory_id,
+                           threshold=threshold, quantile=ELBOW_QUANTILE)
+    if mf.empty:
+        return {}
+    return {hub_churn_name(metric): group.sort_values("step").set_index("step").churn
+            for metric, group in mf.groupby("metric")}
+
+
+def _topology_hub_columns(repository, export_id, trajectory_id, threshold, score="margin"):
+    """(y, columns, steps, live) for the combined topology+hub regression of one setting, or None.
+
+    The design matrix is the RQ1 topology block plus one elbow top-k churn per centrality, aligned on
+    the checkpoints where the score and every retained predictor are all defined (predictors undefined
+    at every step are dropped; the churn's first-checkpoint and flat-centrality gaps are dropped as
+    shared missing rows). Columns keep topology first, then the hub-churn block (canonical order)."""
+    data = _setting_columns(repository, export_id, trajectory_id, threshold, score)
+    if data is None or not _has_values(data["y"]):
+        return None
+    steps = data["steps"]
+    frame = pd.DataFrame({name: values for name, values in data["columns"].items()}, index=steps)
+    frame.insert(0, "__y__", data["y"])
+    churn = _elbow_churn_series(repository, export_id, trajectory_id, threshold)
+    for name in HUB_CHURN_NAMES:
+        if name in churn:
+            frame[name] = churn[name].reindex(steps)
+    frame = frame.dropna(axis=1, how="all").dropna(axis=0, how="any")  # shared defined checkpoints
+    if "__y__" not in frame or len(frame) < 5:
+        return None
+    y = frame.pop("__y__").to_numpy(float)
+    columns = {name: frame[name].to_numpy(float) for name in order_predictors(frame.columns)}
+    return {"y": y, "columns": columns, "steps": frame.index.tolist(), "live": data["live"]}
+
+
+def grid_topology_hub(repository, threshold, replacement, method="ar1", score="margin"):
+    """RQ1b across the grid: one standardized regression of the score on topology AND hub-turnover.
+
+    Identical per-setting machinery to grid_system, but the design matrix also carries the elbow
+    top-k churn of every centrality. standardized_ols drops constant or collinear predictors and
+    reports a per-predictor status, so the dashboard shows a coefficient that was excluded because it
+    never varied ('constant') rather than silently omitting it. Returns the grid_system-shaped dict."""
+    frame = latest_full_exports(repository)
+    cells, names, lives = {}, [], []
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        data = _topology_hub_columns(repository, row.export_id, tid, threshold, score)
+        if data is None:
+            continue
+        lives.append(data["live"])
+        result = ts.standardized_ols(data["y"], data["columns"], method)
+        finite = data["y"][np.isfinite(data["y"])]
+        cells[(row.task, row.model)] = {
+            "coef": dict(zip(result["names"], (float(c) for c in result["coef"]))),
+            "t": dict(zip(result["names"], (float(t) for t in result["t"]))),
+            "status": dict(zip(result["names"], result.get("status", []))),
+            "adj_r2": result["adj_r2"], "n": result["n"], "rank": result.get("rank"),
+            "init_score": float(finite[0]) if finite.size else float("nan"),
+            "final_score": float(finite[-1]) if finite.size else float("nan")}
+        names.extend(result["names"])
+    regression = {"cells": cells, "models": sorted({m for _, m in cells}, key=model_size_key),
+                  "tasks": sorted({t for t, _ in cells}, key=task_key),
+                  "predictors": order_predictors(names), "n_settings": len(cells),
+                  "live": float(np.mean(lives)) if lives else 1.0}
+    return {"regression": regression}
+
+
+def significant_hub_churn(repository, export_id, trajectory_id, threshold, score="margin",
+                          method="ar1", alpha=1.96):
+    """Hub-churn predictors established in this setting's combined regression: the names whose
+    coefficient is significant (|t| >= alpha, ~95% at the default) in the topology+hub fit. Empty when
+    the setting has no fit. RQ3 folds only these into the phase analysis, so a hub signal is segmented
+    only where it actually co-moves with capability beyond topology."""
+    data = _topology_hub_columns(repository, export_id, trajectory_id, threshold, score)
+    if data is None:
+        return []
+    result = ts.standardized_ols(data["y"], data["columns"], method)
+    tstat = dict(zip(result["names"], result["t"]))
+    return [name for name in HUB_CHURN_NAMES
+            if name in tstat and np.isfinite(tstat[name]) and abs(tstat[name]) >= alpha]
 
 
 PREWHITEN_METHODS = ("difference", "ar1", "none")
@@ -936,8 +1039,11 @@ def joint_phase_labels(matrix, method="pelt_rbf", k=3):
     return _segment_labels(breaks, n)
 
 
-def all_signals(repository, export_id, trajectory_id, threshold, score="margin"):
-    """(steps, {name: values}) for every RQ3 signal: behavioral score + the topology coefficients.
+def all_signals(repository, export_id, trajectory_id, threshold, score="margin", method="ar1"):
+    """(steps, {name: values}) for every RQ3 signal: behavioral score + the topology coefficients, plus
+    the hub-turnover (elbow churn) of each centrality that is significant in this setting's combined
+    topology+hub regression (|t| >= 1.96). Hub signals are therefore segmented only where they
+    actually co-move with capability beyond topology; undefined checkpoints stay NaN (left unlabeled).
 
     The behavioral score is absent when the export lacks the selected score type."""
     data = _setting_columns(repository, export_id, trajectory_id, threshold, score)
@@ -945,6 +1051,12 @@ def all_signals(repository, export_id, trajectory_id, threshold, score="margin")
         return None, {}
     signals = {"behavioral score": data["y"]} if _has_values(data["y"]) else {}
     signals.update(data["columns"])
+    established = significant_hub_churn(repository, export_id, trajectory_id, threshold, score, method)
+    if established:
+        churn = _elbow_churn_series(repository, export_id, trajectory_id, threshold)
+        for name in established:
+            if name in churn:
+                signals[name] = churn[name].reindex(data["steps"]).to_numpy(float)
     return data["steps"], signals
 
 

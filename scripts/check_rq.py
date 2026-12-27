@@ -55,6 +55,18 @@ def main():
     _fig(figures.rq1_lag_metric(grid["crosscorr"], "num_edges"))
     print("RQ1 crosscorr tasks:", grid["crosscorr"]["tasks"])
 
+    th_grid = rq.grid_topology_hub(repository, threshold, repl, "ar1")
+    thr_reg = th_grid["regression"]
+    n_hub = sum(p.startswith(rq.HUB_CHURN_PREFIX) for p in thr_reg["predictors"])
+    print(f"Topology+Hub grid: {thr_reg['n_settings']} settings · {len(thr_reg['predictors'])} predictors "
+          f"({n_hub} hub-churn) · live {thr_reg['live']:.2f}")
+    assert figures.rq1_regression_table(thr_reg) is not None
+    assert figures.rq1_equations(thr_reg, "ar1") is not None
+    sig = rq.significant_hub_churn(repository, export_id, trajectory_id, threshold, method="ar1")
+    _, sigs = rq.all_signals(repository, export_id, trajectory_id, threshold)
+    print(f"Topology+Hub phase signals: significant hub churn={sig} · "
+          f"{sum(s.startswith(rq.HUB_CHURN_PREFIX) for s in sigs)} folded into all_signals")
+
     pairs = rq.cross_setting(repository, export_id, trajectory_id, threshold, "task")
     print("RQ1 cross-task cols:", pairs and pairs["cols"], "· rows:", pairs and len(pairs["rows"]))
     if pairs:

@@ -24,7 +24,7 @@ from .state import ViewState, metric_options, reconcile
 from .status import attempts, tail
 
 TABS = ("overview", "components", "roles", "compare", "network", "status",
-        "rq1_topology", "rq2_hubs", "rq3_phases")
+        "rq1_topology", "rq_topo_hub", "rq2_hubs", "rq3_phases")
 
 
 def _help(key):
@@ -116,9 +116,9 @@ def trajectory_levels(frame):
     return pd.DataFrame(rows, columns=["trajectory_id", "checkpoints", "model", "task", "replacement", "graph"])
 
 
-# Preferred default for each trajectory level when nothing is chosen yet. donor/noising/resample
-# is the intended default ablation; the donor/*/matched conditions are degenerate (empty graphs).
-LEVEL_DEFAULTS = {"replacement": "donor/noising/resample"}
+# Preferred default for each trajectory level when nothing is chosen yet. The global-valid-position
+# mean ablation is the intended default; the donor/*/matched conditions are degenerate (empty graphs).
+LEVEL_DEFAULTS = {"replacement": "mean/noising/global-valid-position-mean-v1"}
 
 
 def cascade(levels, chosen, preferred=None, defaults=None):
@@ -311,7 +311,7 @@ def create_app(repository, config, job=None):
                               dcc.Slider(id="rq1-maxlag", min=1, max=20, step=1, value=10,
                                          marks={1: "1", 5: "5", 10: "10", 15: "15", 20: "20"}),
                               html.Label("Prewhiten"),
-                              dcc.RadioItems(id="rq1-prewhiten", inline=True, value="difference",
+                              dcc.RadioItems(id="rq1-prewhiten", inline=True, value="ar1",
                                   options=[{"label": "first difference", "value": "difference"},
                                            {"label": "AR(1) residual", "value": "ar1"},
                                            {"label": "raw levels", "value": "none"}])],
@@ -326,7 +326,7 @@ def create_app(repository, config, job=None):
                     _panel("rq1-threshold-fit", "Fit (adjusted R²) vs graph threshold",
                            _help("rq1_threshold_fit"),
                            html.Div([html.Label("Prewhiten (this plot only)"),
-                                     dcc.RadioItems(id="rq1-threshold-prewhiten", inline=True, value="difference",
+                                     dcc.RadioItems(id="rq1-threshold-prewhiten", inline=True, value="ar1",
                                          options=[{"label": "first difference", "value": "difference"},
                                                   {"label": "AR(1) residual", "value": "ar1"},
                                                   {"label": "raw levels", "value": "none"}])]),
@@ -349,6 +349,27 @@ def create_app(repository, config, job=None):
                                options=[{"label": "across tasks (same size)", "value": "task"},
                                         {"label": "across sizes (same task)", "value": "model"}]),
                            dcc.Graph(id="rq1-pairs"))], className="tab-pad")]),
+            dcc.Tab(label="Topology + Hub", value="rq_topo_hub", children=[
+                html.Div([
+                    html.P("One standardized regression per (task, size) of the behavioral score on "
+                           "BOTH the topology metrics AND the hub turnover (elbow top-k churn) of "
+                           "every centrality. Threshold, ablation and score are the global selectors "
+                           "above. A predictor that never varies in a setting is excluded from the "
+                           "fit and shown as × (constant); one collinear with a kept predictor as · "
+                           "(aliased).", className="note"),
+                    html.Div(id="rqth-score-banner"),
+                    html.Div(id="rqth-liveness", className="note"),
+                    html.Div([html.Label("Prewhiten"),
+                              dcc.RadioItems(id="rqth-prewhiten", inline=True, value="ar1",
+                                  options=[{"label": "AR(1) residual", "value": "ar1"},
+                                           {"label": "first difference", "value": "difference"},
+                                           {"label": "raw levels", "value": "none"}])],
+                             className="tab-pad", style={"width": "55%"}),
+                    _panel("rqth-table", "Topology + hub → behavior regression (table)",
+                           _help("rq1_regression"), html.Div(id="rqth-table", className="rq-table-wrap")),
+                    _panel("rqth-equations", "Regression equations",
+                           _help("rq1_equations"), html.Div(id="rqth-equations", className="rq-table-wrap"))],
+                    className="tab-pad")]),
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
                     html.Div([html.Label("Hub-set definition"),
@@ -829,7 +850,7 @@ def create_app(repository, config, job=None):
         return elements, text, details
 
     # -- research-question tabs ----------------------------------------------
-    RQ_TABS = {"rq1_topology": "rq1", "rq2_hubs": "rq2", "rq3_phases": "rq3"}
+    RQ_TABS = {"rq1_topology": "rq1", "rq_topo_hub": "rqth", "rq2_hubs": "rq2", "rq3_phases": "rq3"}
 
     @app.callback(*[Output(f"{prefix}-score-banner", "children") for prefix in RQ_TABS.values()],
                   *selection, Input("score", "value"), Input("tabs", "value"))
@@ -880,6 +901,35 @@ def create_app(repository, config, job=None):
             f"or another threshold.", className="warn")
         return banner, table, equations, fit_figure, fit_note, lag_overview
 
+    @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
+                  Output("rqth-equations", "children"),
+                  *selection, Input("score", "value"), Input("rqth-prewhiten", "value"),
+                  Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq_topo_hub")
+    def rq_topo_hub_view(export_id, trajectory_id, threshold, metric, index, score, prewhiten, theme, active_tab):
+        if active_tab != "rq_topo_hub":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        if not repository.available(export_id, "trajectory_features"):
+            note = html.Span("Feature tables are not built for this export yet — run "
+                             "scripts/build_features.py (see RQ docs).", className="warn")
+            return note, no_update, no_update
+        dark = theme == "dark"
+        replacement = selected_replacement(export_id, trajectory_id)
+        grid = rq_topo_hub_grid(threshold, replacement, prewhiten, score, grid_manifests())
+        regression = grid["regression"]
+        table = figures.rq1_regression_table(regression, dark=dark)
+        equations = figures.rq1_equations(regression, prewhiten, dark=dark)
+        live = regression["live"]
+        banner = html.Span(
+            f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
+            f"live settings · score on topology + hub-turnover predictors.",
+            className="note") if live > .5 else html.Span(
+            f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
+            f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
+            f"or another threshold.", className="warn")
+        return banner, table, equations
+
     @app.callback(Output("rq1-lag-metric-graph", "figure"),
                   *selection[:3], Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
                   Input("rq1-lag-metric", "value"), Input("theme", "data"), Input("tabs", "value"))
@@ -928,6 +978,10 @@ def create_app(repository, config, job=None):
     @functools.lru_cache(maxsize=8)
     def rq1_grid(threshold, replacement, prewhiten, max_lag, score, manifests):
         return rq.grid_system(repository, threshold, replacement, prewhiten, max_lag, score=score)
+
+    @functools.lru_cache(maxsize=8)
+    def rq_topo_hub_grid(threshold, replacement, prewhiten, score, manifests):
+        return rq.grid_topology_hub(repository, threshold, replacement, prewhiten, score=score)
 
     @functools.lru_cache(maxsize=8)
     def rq1_pairs_grid(threshold, replacement, axis, prewhiten, manifests):
@@ -1017,13 +1071,14 @@ def create_app(repository, config, job=None):
         replacement = meta.get("replacement_condition") or meta.get("replacement")
 
         # Per-setting series (intuition) + the grid cross-correlation (the actual result, like RQ1).
-        rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile, score=score)
+        rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile,
+                                   method="ar1", score=score)
         turnover = figures.rq2_turnover(rows, state.log_x) if not rows.empty else figures.empty("RQ2 — hub turnover")
         if cc is not None:
             turnover.add_annotation(text=f"selected setting — churn ↔ score lag-0 {cc['lag0']:.2f}, peak lag "
                                     f"{cc['peak_lag']} ({cc['peak_value']:.2f}; band ±{cc['band']:.2f})",
                                     showarrow=False, x=0, y=1.1, xref="paper", yref="paper", font_size=11)
-        grid = rq.grid_turnover(repository, threshold, replacement, quantile, "difference", int(max_lag), score=score)
+        grid = rq.grid_turnover(repository, threshold, replacement, quantile, "ar1", int(max_lag), score=score)
         turnover_table = figures.rq2_turnover_table(grid, dark=dark)
         turnover_equations = figures.rq2_equations(grid, "turnover", dark=dark)
         turnover_cc = [dcc.Graph(figure=figures.rq1_crosscorr_task(
@@ -1039,7 +1094,7 @@ def create_app(repository, config, job=None):
 
         # Time-series analysis of the composition panel: each hub component-type fraction ↔ score.
         comp_grid = rq.grid_composition_dynamics(repository, threshold, replacement, metric, quantile,
-                                                 "difference", int(max_lag), score=score)
+                                                 "ar1", int(max_lag), score=score)
         composition_table = figures.rq2_turnover_table(comp_grid, dark=dark, quantity="hub composition fraction",
                                                        series_label="component-type share")
         composition_equations = figures.rq2_equations(comp_grid, "composition", dark=dark)

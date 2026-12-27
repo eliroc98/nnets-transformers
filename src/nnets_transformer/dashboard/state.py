@@ -98,7 +98,7 @@ def metric_options(state, repository, notes):
     if state.threshold not in thresholds:
         if state.threshold is not None:
             notes.append(f"Threshold {state.threshold} is unavailable; precomputed thresholds: {thresholds}.")
-        state.threshold = 0.7 if 0.7 in thresholds else (thresholds[-1] if thresholds else None)
+        state.threshold = 1.0 if 1.0 in thresholds else (thresholds[-1] if thresholds else None)
     metrics = repository.metrics(state.export_id, state.trajectory_id)
     if state.metric not in metrics:
         if state.metric is not None:
