@@ -869,6 +869,37 @@ def grid_turnover(repository, threshold, replacement, quantile=.95, method="diff
                         mean_name=OVERALL_TURNOVER)
 
 
+def grid_churn_level(repository, threshold, replacement, quantile=.95, score="margin"):
+    """RQ2 headline: how much hub membership is reassigned over training, per (task, size).
+
+    The direct read on "do the same components keep upper-tail positions, or is prominence
+    reassigned?": for each setting the per-checkpoint churn (1 − Jaccard to the previous hub set) is
+    averaged over the centralities' hub sets, then summarised as the mean over the first third and the
+    last third of recorded checkpoints (does reassignment settle?) and the median overall. Reads only
+    the compact metric-feature table through the bounded Repository.select, one setting at a time."""
+    frame = latest_full_exports(repository)
+    cells = {}
+    for row in frame.itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        mf = repository.select(row.export_id, "trajectory_metric_features", tid,
+                               threshold=threshold, quantile=quantile)
+        if mf.empty or "churn" not in mf:
+            continue
+        # Overall churn per step = mean over the centralities (each has its own upper-tail hub set).
+        series = mf.dropna(subset=["churn"]).groupby("step").churn.mean().sort_index()
+        if series.empty:
+            continue
+        values = series.to_numpy(float)
+        third = max(1, len(values) // 3)
+        cells[(row.task, row.model)] = {
+            "early": float(values[:third].mean()), "late": float(values[-third:].mean()),
+            "median": float(np.median(values)), "n": int(values.size)}
+    return {"cells": cells, "tasks": sorted({t for t, _ in cells}, key=task_key),
+            "models": sorted({m for _, m in cells}, key=model_size_key)}
+
+
 def grid_composition_dynamics(repository, threshold, replacement, metric, quantile=.95,
                               method="difference", max_lag=5, score="margin"):
     """RQ2: prewhitened cross-correlation of each hub component-TYPE fraction against the behavioral

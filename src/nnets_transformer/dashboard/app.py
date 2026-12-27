@@ -406,6 +406,8 @@ def create_app(repository, config, job=None):
                            "distribution (e.g. a centrality that is 0 everywhere). Fixed k is a scree "
                            "comparison only.", className="note"),
                     html.Div(id="rq2-score-banner"),
+                    _panel("rq2-churn", "Hub reassignment across the grid (how much roles churn)",
+                           dcc.Graph(id="rq2-churn-summary")),
                     _panel("rq2-turnover", "Hub turnover: selected setting", _help("rq2_turnover"),
                            dcc.Graph(id="rq2-turnover")),
                     _panel("rq2-turnover-table", "Hub turnover ↔ score (table)",
@@ -1068,7 +1070,7 @@ def create_app(repository, config, job=None):
                   Output("rq2-composition", "figure"), Output("rq2-composition-table", "children"),
                   Output("rq2-composition-equations", "children"),
                   Output("rq2-composition-crosscorr", "children"), Output("rq2-overlap", "figure"),
-                  Output("rq2-overlap-members", "children"),
+                  Output("rq2-overlap-members", "children"), Output("rq2-churn-summary", "figure"),
                   *selection, Input("score", "value"), Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
                   Input("rq2-maxlag", "value"), Input("rq2-composition-order", "value"),
                   Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
@@ -1083,7 +1085,8 @@ def create_app(repository, config, job=None):
             if theme == "dark":
                 figures.apply_dark(note)
             empty_note = html.Span("Feature tables not built.", className="warn")
-            return note, empty_note, empty_note, [], note, note, empty_note, empty_note, [], note, empty_note
+            return (note, empty_note, empty_note, [], note, note, empty_note, empty_note, [], note,
+                    empty_note, note)
         dark = theme == "dark"
         quantile = float(quantile)
         state = current(export_id, trajectory_id, threshold, metric, index, log_x=log_x, quantile=quantile)
@@ -1136,11 +1139,13 @@ def create_app(repository, config, job=None):
         overlap_fig = figures.rq2_overlap_heatmap(overlap, dark=dark)
         members = figures.rq2_members_table(overlap, metric, quantile, dark=dark)
 
+        churn_summary = rq.grid_churn_level(repository, threshold, replacement, quantile, score=score)
+        churn_fig = figures.rq2_churn_summary(churn_summary, dark=dark)
         if dark:
             for figure in (turnover, scree):
                 figures.apply_dark(figure)
         return (turnover, turnover_table, turnover_equations, turnover_cc, scree, composition,
-                composition_table, composition_equations, composition_cc, overlap_fig, members)
+                composition_table, composition_equations, composition_cc, overlap_fig, members, churn_fig)
 
     @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
                   Output("rq3-joint-grid", "children"),

@@ -1212,6 +1212,39 @@ def rq1_lag_dots(overview, dark=False):
     return leadlag_dots(overview, "RQ1 — lead-lag timing with the score (peak lag per metric)", dark=dark)
 
 
+def rq2_churn_summary(summary, dark=False):
+    """RQ2 headline heatmap: how much the hub set is reassigned over training, per (task, size).
+
+    Colour is the late-training churn (mean over the last third of checkpoints) — low = roles have
+    settled, high = prominence is still being reassigned. The in-cell text reads early→late so the
+    settling is visible directly, and hover adds the median and checkpoint count."""
+    title = "RQ2 — hub reassignment: churn early → late (low late = roles settle)"
+    cells, tasks, models = summary["cells"], summary["tasks"], summary["models"]
+    if not cells:
+        figure = empty(title, "No hub churn for this threshold / ablation / quantile")
+        return apply_dark(figure) if dark else figure
+    late = [[cells.get((t, m), {}).get("late", float("nan")) for m in models] for t in tasks]
+    # Churn is in [0, 1]; most settles low, so stretch the scale to the data for contrast.
+    finite = [v for row in late for v in row if v == v]
+    vmax = max(.2, math.ceil(max(finite) * 10) / 10) if finite else 1.0
+    text = [["" if (t, m) not in cells else f"{cells[(t, m)]['early']:.2f}→{cells[(t, m)]['late']:.2f}"
+             for m in models] for t in tasks]
+    customdata = [[[cells.get((t, m), {}).get("early", float("nan")),
+                    cells.get((t, m), {}).get("median", float("nan")),
+                    cells.get((t, m), {}).get("n", 0)] for m in models] for t in tasks]
+    figure = go.Figure(go.Heatmap(
+        z=late, x=[_size_label(m) for m in models], y=tasks, zmin=0, zmax=vmax,
+        colorscale="Blues", colorbar=dict(title="late churn"), text=text, texttemplate="%{text}",
+        customdata=customdata,
+        hovertemplate="%{y} · %{x}<br>late churn %{z:.2f} (early %{customdata[0]:.2f})"
+                      "<br>median %{customdata[1]:.2f} · %{customdata[2]} checkpoints<extra></extra>"))
+    figure.update_xaxes(type="category", title_text="model size")
+    figure.update_yaxes(type="category", autorange="reversed")
+    _theme(figure, title)
+    figure.update_layout(height=max(260, 32 * len(tasks) + 170), margin=dict(l=130, r=20, t=60, b=46))
+    return apply_dark(figure) if dark else figure
+
+
 def rq2_turnover(rows, log_x=True):
     """Hub turnover (churn) against oriented behavioral score on a shared training axis."""
     rows = rows.sort_values("step")
