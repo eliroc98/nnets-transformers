@@ -1812,6 +1812,13 @@ def rq3_universal_cut(universal, log_x=True, dark=False):
                                   font=dict(family=SANS, size=10, color=muted))
     figure.update_xaxes(type="log" if log_x else "linear",
                         title_text="training step" + (" (log scale)" if log_x else ""))
+    # Pin the range to the real step span: Plotly's log auto-range can otherwise blow the axis out
+    # to absurd decades for some settings. Steps never exceed the last checkpoint, so this is exact.
+    positive = [s for s in steps if s > 0]
+    if positive:
+        low = (zero_at if zero_at is not None else min(positive)) * .6
+        figure.update_xaxes(range=[math.log10(low), math.log10(max(positive) * 1.4)] if log_x
+                            else [min(steps) - 1, max(steps) * 1.02])
     if zero_at is not None:
         figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
     figure.update_yaxes(title_text=ref["label"])
