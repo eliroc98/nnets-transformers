@@ -156,6 +156,7 @@ celerybeat.pid
 .cursorindexingignore
 .pypirc
 .DS_Store
+._*
 Thumbs.db
 *.swp
 *.swo
