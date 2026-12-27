@@ -317,7 +317,12 @@ def create_app(repository, config, job=None):
                                            {"label": "raw levels", "value": "none"}])],
                              className="tab-pad", style={"width": "55%"}),
                     _panel("rq1-table", "Topology → behavior regression (table)",
-                           _help("rq1_regression"), html.Div(id="rq1-table", className="rq-table-wrap")),
+                           _help("rq1_regression"),
+                           html.Div([html.Label("Predictors"),
+                                     dcc.RadioItems(id="rq1-table-predictors", inline=True, value="significant",
+                                         options=[{"label": "significant only", "value": "significant"},
+                                                  {"label": "all", "value": "all"}])], className="field"),
+                           html.Div(id="rq1-table", className="rq-table-wrap")),
                     _panel("rq1-equations", "Regression equations",
                            _help("rq1_equations"), html.Div(id="rq1-equations", className="rq-table-wrap")),
                     _panel("rq1-fit-quality", "Fit (adjusted R²) vs model size and performance",
@@ -875,9 +880,10 @@ def create_app(repository, config, job=None):
                   Output("rq1-fit-quality-note", "children"),
                   Output("rq1-lag-overview", "figure"), Output("rq1-lag-dots", "figure"),
                   *selection, Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
-                  Input("theme", "data"), Input("tabs", "value"))
+                  Input("rq1-table-predictors", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq1")
-    def rq1_view(export_id, trajectory_id, threshold, metric, index, score, max_lag, prewhiten, theme, active_tab):
+    def rq1_view(export_id, trajectory_id, threshold, metric, index, score, max_lag, prewhiten,
+                 table_predictors, theme, active_tab):
         if active_tab != "rq1_topology":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
@@ -889,7 +895,8 @@ def create_app(repository, config, job=None):
         replacement = selected_replacement(export_id, trajectory_id)
         grid = rq1_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
         regression = grid["regression"]
-        table = figures.rq1_regression_table(regression, dark=dark)
+        table = figures.rq1_regression_table(regression, dark=dark,
+                                             significant_only=table_predictors == "significant")
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
         fit = rq.fit_quality(regression)
         fit_figure = figures.rq1_fit_quality(fit, dark=dark)

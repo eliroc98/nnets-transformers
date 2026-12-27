@@ -607,31 +607,21 @@ def _sig_count(n_sig, total, n_pos, n_neg, dark=False):
                       html.Span(f"−{n_neg}", style={"color": palette[3]}), ")"], style={"fontWeight": "400"})
 
 
-def rq1_regression_table(regression, dark=False):
+def rq1_regression_table(regression, dark=False, significant_only=False):
     """RQ1 regression as a heatmap-coloured, horizontally scrollable table.
 
-    Rows are tasks; columns are grouped by coefficient type (each topology predictor, then adjusted
-    R²), with one sub-column per model size so coefficients of the same type sit together. A star and
-    bold mark |t| > 2. Returns Dash html so cells can be individually colour-mapped."""
+    Rows are tasks; columns lead with the adjusted R² (how much of the behavioral change topology
+    explains — the trustworthy headline under collinearity) and then one group per topology predictor,
+    each with a sub-column per model size. Significant coefficients (|t| > 2) are sign-coloured, bold
+    and starred; non-significant ones are shown muted and unshaded so the robust signal leads over raw
+    magnitude. With `significant_only`, predictor columns are limited to those significant in at least
+    one setting. Returns Dash html so cells can be individually colour-mapped."""
     cells, models = regression["cells"], regression["models"]
-    tasks, predictors = regression["tasks"], regression["predictors"]
+    tasks, all_predictors = regression["tasks"], regression["predictors"]
     if not cells or not models:
         return html.Div("No settings with feature tables for this threshold / ablation.", className="note")
     border = GRID_DARK if dark else GRID
     muted = MUTED_DARK if dark else MUTED
-    coef_values = [abs(v) for cell in cells.values() for v in (cell["coef"].get(p) for p in predictors)
-                   if v is not None and not math.isnan(v)]
-    # Robust colour scale: a single ill-conditioned cell shouldn't wash every other cell to white,
-    # so clamp the heatmap range to a high percentile rather than the raw maximum.
-    vmax = max(float(np.percentile(coef_values, 98)) if coef_values else .3, .3)
-    groups = [(p, "div", p) for p in predictors] + [("adjusted R²", "seq", None)]
-
-    base_td = {"padding": "3px 7px", "fontSize": "11px", "textAlign": "center",
-               "whiteSpace": "nowrap", "border": f"1px solid {border}"}
-    head_group = {**base_td, "fontFamily": SANS, "fontWeight": "600", "color": muted,
-                  "borderBottom": f"2px solid {border}"}
-    head_sub = {**base_td, "fontFamily": SANS, "color": muted}
-    corner = {**base_td, "textAlign": "left", "fontWeight": "600", "color": muted}
 
     def significant(t):
         return t is not None and not math.isnan(t) and abs(t) > 2
@@ -640,6 +630,25 @@ def rq1_regression_table(regression, dark=False):
     # no predictor could ever be significant there.
     fitted = [cell for cell in cells.values()
               if cell.get("adj_r2") is not None and not math.isnan(cell["adj_r2"])]
+    predictors = all_predictors
+    if significant_only:
+        kept = [p for p in all_predictors if any(significant(cell["t"].get(p)) for cell in fitted)]
+        predictors = kept or all_predictors  # never blank the table if nothing clears |t| > 2
+    coef_values = [abs(v) for cell in cells.values() for v in (cell["coef"].get(p) for p in predictors)
+                   if v is not None and not math.isnan(v)]
+    # Robust colour scale: a single ill-conditioned cell shouldn't wash every other cell to white,
+    # so clamp the heatmap range to a high percentile rather than the raw maximum.
+    vmax = max(float(np.percentile(coef_values, 98)) if coef_values else .3, .3)
+    # Lead with adjusted R² (how much topology explains), then one group per predictor.
+    groups = [("adjusted R²", "seq", None)] + [(p, "div", p) for p in predictors]
+
+    base_td = {"padding": "3px 7px", "fontSize": "11px", "textAlign": "center",
+               "whiteSpace": "nowrap", "border": f"1px solid {border}"}
+    head_group = {**base_td, "fontFamily": SANS, "fontWeight": "600", "color": muted,
+                  "borderBottom": f"2px solid {border}"}
+    head_sub = {**base_td, "fontFamily": SANS, "color": muted}
+    corner = {**base_td, "textAlign": "left", "fontWeight": "600", "color": muted}
+
     total, unfitted = len(fitted), len(cells) - len(fitted)
     head1 = [html.Th("Task", rowSpan=2, style=corner)]
     for label, kind, predictor in groups:
@@ -684,23 +693,29 @@ def rq1_regression_table(regression, dark=False):
                     glyph, tip = dropped.get(cell.get("status", {}).get(predictor), ("", "not in this fit"))
                     row.append(html.Td(glyph, title=tip, style={**base_td, "color": muted}))
                     continue
-                background, text_color = _heat_rgba(value, vmax, dark, "div")
-                significant = tstat is not None and abs(tstat) > 2
-                style = {**base_td, "backgroundColor": background, "color": text_color}
-                if significant:
-                    style["fontWeight"] = "700"
-                row.append(html.Td(f"{value:.2f}{STAR if significant else ''}", title=f"t = {tstat:.1f}" if tstat is not None else None, style=style))
+                tip = f"t = {tstat:.1f}" if tstat is not None else None
+                if significant(tstat):  # robust signal: sign-coloured, bold, starred
+                    background, text_color = _heat_rgba(value, vmax, dark, "div")
+                    row.append(html.Td(f"{value:.2f}{STAR}", title=tip, style={
+                        **base_td, "backgroundColor": background, "color": text_color, "fontWeight": "700"}))
+                else:  # not significant: unshaded + muted so it recedes behind the significant cells
+                    row.append(html.Td(f"{value:.2f}", title=tip, style={**base_td, "color": muted}))
         body.append(html.Tr(row))
 
     table = html.Table([html.Thead([html.Tr(head1), html.Tr(head2)]), html.Tbody(body)],
                        style={"borderCollapse": "collapse", "fontFamily": SANS})
     survived = [c["rank"] for c in cells.values() if c.get("rank")]
-    rank_note = (f" · typically {int(np.median(survived))}/{len(predictors)} predictors survive "
+    rank_note = (f" · typically {int(np.median(survived))}/{len(all_predictors)} predictors survive "
                  f"collinearity pruning" if survived else "")
+    shown_note = (html.Span(f"showing {len(predictors)} of {len(all_predictors)} predictors significant "
+                            "somewhere", title="toggle the control above to show all predictors")
+                  if significant_only and len(predictors) < len(all_predictors)
+                  else html.Span(f"{len(all_predictors)} predictors"))
     caption = html.Div([
-        f"{regression['n_settings']} settings · standardized coefficients (first-differenced unless "
-        f"noted){rank_note}. ",
-        html.Span(f"{STAR} = |t|>2", title="significant"), " · ",
+        f"{regression['n_settings']} settings · adjusted R² leads, then standardized coefficients "
+        f"(first-differenced unless noted){rank_note}. ",
+        shown_note, " · ",
+        html.Span(f"{STAR} = |t|>2 (bold, shaded); plain muted = not significant", title="significant"), " · ",
         html.Span("(x/tot · +p −n) in a header = significant in x of tot configurations, p positive and n negative",
                   title="tot = (task, size) settings with a fit; constant-score settings are excluded"), " · ",
         html.Span("· = aliased", title="collinear with a kept predictor — read its effect from that one"), " · ",
@@ -1152,7 +1167,8 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
     figure.update_xaxes(range=[lags[0] - .5, lags[-1] + .5], dtick=2 if len(lags) <= 21 else 5,
                         zeroline=False)
     figure.update_xaxes(title_text=LAG_AXIS, row=rows_n, col=2 if cols >= 2 else 1)
-    figure.update_yaxes(categoryorder="array", categoryarray=list(reversed(labels)), type="category")
+    figure.update_yaxes(categoryorder="array", categoryarray=list(reversed(labels)), type="category",
+                        range=[-.8, len(labels) - .2])  # pad so top/bottom dots clear the panel frame
     _theme(figure, title)
     figure.update_layout(height=max(320, 24 * len(labels) * rows_n + 150),
                          margin=dict(l=170, r=30, t=70, b=70))

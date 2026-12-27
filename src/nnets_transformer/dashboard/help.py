@@ -11,8 +11,10 @@ HELP_TEXT = {
                   "X = the topology metrics from the Overview tab (graph-level features plus each "
                   "centrality metric's mean and median). X is z-scored and both sides are prewhitened, "
                   "then fit by ordinary least squares. The table collects every setting at the selected "
-                  "threshold and ablation — one row per task, columns grouped by coefficient type and "
-                  "then model size, with adjusted R² at the right.",
+                  "threshold and ablation — one row per task; columns lead with the adjusted R² (how much "
+                  "topology explains), then one group per coefficient type, each split by model size. The "
+                  "Predictors control limits the columns to predictors significant in at least one setting "
+                  "(switch to 'all' to show every predictor).",
         "how": "Prewhitening removes the shared training trend so a coefficient reflects genuine "
                "co-movement rather than both quantities rising over time. The 'first difference' option "
                "subtracts each step from the next; 'AR(1) residual' instead removes each series' own "
@@ -20,8 +22,9 @@ HELP_TEXT = {
                "as well as a linear trend; 'raw levels' applies no prewhitening, correlating the original "
                "non-stationary series (shows overall association but is confounded by the training trend, "
                "so coefficients are usually inflated). Standardizing X makes coefficients comparable.",
-        "read": "Each coloured cell is a standardized coefficient (blue positive, red negative); bold and "
-                "a star mark |t| > 2, and the (x/tot · +p −n) next to each coefficient name in the header "
+        "read": "Significant coefficients (|t| > 2) are sign-coloured (blue positive, red negative), bold "
+                "and starred; non-significant ones are shown muted and unshaded, so the robust signs lead "
+                "over raw magnitude. The (x/tot · +p −n) next to each coefficient name in the header "
                 "counts in how many of the table's configurations (task × size) that predictor is "
                 "significant, and how many of those significant coefficients are positive and negative. "
                 "Empty cells are read by their marker: “·” = aliased (that predictor "
