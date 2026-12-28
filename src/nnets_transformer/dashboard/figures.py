@@ -1191,6 +1191,52 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+def explained_variance_overall(contrib, dark=False, top=24):
+    """Overall contribution to explained variance per coefficient (Pratt: standardized beta * corr with
+    the score, summing to R²), averaged over settings. Answers which coefficients explain most variance."""
+    items = contrib["overall"][:top]
+    if not items:
+        figure = empty("Contribution to explained variance", "No fits for this selection.")
+        return apply_dark(figure) if dark else figure
+    names = [name for name, _ in items][::-1]
+    values = [value for _, value in items][::-1]
+    colors = [PALETTE[0] if value >= 0 else PALETTE[3] for value in values]
+    figure = go.Figure(go.Bar(x=values, y=names, orientation="h", marker_color=colors,
+        hovertemplate="%{y}<br>mean contribution to R² %{x:+.3f}<extra></extra>"))
+    _theme(figure, "Contribution to explained variance (overall, mean over settings)")
+    figure.update_xaxes(title_text="mean  β · corr(predictor, score)   (contributions sum to R²)")
+    figure.update_layout(height=max(360, 22 * len(names) + 130), margin=dict(l=210, r=20, t=80, b=56))
+    return apply_dark(figure) if dark else figure
+
+
+def explained_variance_grid(contrib, dark=False):
+    """Per-setting contribution to explained variance: small multiple (cols = task, rows = size) of each
+    setting's top coefficients by |contribution| (Pratt beta * corr). Answers which coefficients explain
+    the most variance in each experimental setting."""
+    tasks, models, per_setting = contrib["tasks"], contrib["models"], contrib["per_setting"]
+    if not per_setting or not tasks:
+        figure = empty("Explained variance per setting", "No fits for this selection.")
+        return apply_dark(figure) if dark else figure
+    figure = make_subplots(rows=len(models), cols=len(tasks), column_titles=list(tasks),
+                           row_titles=[_size_label(model) for model in models],
+                           vertical_spacing=min(.035, .9 / max(1, len(models))), horizontal_spacing=.14)
+    for row_index, model in enumerate(models, 1):
+        for col_index, task in enumerate(tasks, 1):
+            items = per_setting.get((task, model)) or []
+            if not items:
+                continue
+            names = [name for name, _ in items][::-1]
+            values = [value for _, value in items][::-1]
+            colors = [PALETTE[0] if value >= 0 else PALETTE[3] for value in values]
+            figure.add_trace(go.Bar(x=values, y=names, orientation="h", marker_color=colors, showlegend=False,
+                hovertemplate="%{y}<br>contribution to R² %{x:+.3f}<extra></extra>"), row=row_index, col=col_index)
+    _theme(figure, "Contribution to explained variance per setting — top coefficients  (row = size · column = task)")
+    figure.update_yaxes(tickfont=dict(size=8))
+    figure.update_layout(height=max(400, 175 * len(models)), margin=dict(l=40, r=60, t=96, b=40))
+    figure.update_annotations(font=dict(family=SANS, size=11))
+    return apply_dark(figure) if dark else figure
+
+
 def topology_trend_grid(trends, dark=False, log_x=True, title=None):
     """Small multiples: rows = metric, columns = task; one line per model size per cell, showing that
     metric's trajectory over training. Shared by RQ1 topology trends and the RQ2 churn/persistence grids."""

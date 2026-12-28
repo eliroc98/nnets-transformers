@@ -521,6 +521,38 @@ def fit_vs_factors(fits, score, method, threshold, replacement):
     return out
 
 
+def coefficient_contributions(grid, top=12):
+    """Pratt decomposition of each setting's explained variance: contribution_i = standardized beta_i *
+    corr(x_i, score), which sums to the setting's R². Uses the grid's lag-0 cross-correlations as the
+    zero-order correlations. Returns {"overall": [(predictor, mean contribution)] ordered by
+    contribution, "per_setting": {(task, model): [(predictor, contribution)] top `top` by |value|]},
+    "models", "tasks"} — which coefficients explain the most variance, overall and per setting."""
+    regression, crosscorr = grid["regression"], grid["crosscorr"]
+    lags = crosscorr.get("lags") or []
+    zero = lags.index(0) if 0 in lags else (len(lags) // 2 if lags else 0)
+    correlation = {}
+    for task, entries in crosscorr["per_task"].items():
+        for entry in entries:
+            values = entry["values"]
+            correlation[(task, entry["model"], entry["metric"])] = (
+                values[zero] if values and zero < len(values) else float("nan"))
+    per_setting, totals = {}, {}
+    for (task, model), cell in regression["cells"].items():
+        contributions = {}
+        for predictor, coef in cell["coef"].items():
+            r = correlation.get((task, model, predictor), float("nan"))
+            if coef is not None and np.isfinite(coef) and np.isfinite(r):
+                contributions[predictor] = float(coef) * float(r)
+        per_setting[(task, model)] = sorted(contributions.items(), key=lambda item: -abs(item[1]))[:top]
+        for predictor, value in contributions.items():
+            totals[predictor] = totals.get(predictor, 0.0) + value
+    settings = max(1, len(regression["cells"]))
+    overall = sorted(((predictor, total / settings) for predictor, total in totals.items()),
+                     key=lambda item: -item[1])
+    return {"overall": overall, "per_setting": per_setting,
+            "models": regression["models"], "tasks": regression["tasks"]}
+
+
 def setting_coefficients(regression, threshold, replacement):
     """The same summary for one threshold/replacement, from a grid_topology_hub regression."""
     fits = []

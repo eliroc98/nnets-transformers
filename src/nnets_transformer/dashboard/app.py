@@ -349,7 +349,13 @@ def create_app(repository, config, job=None):
                     _panel("reg-fit-factors", "Fit vs threshold, ablation, task and behavioural score",
                            dcc.Interval(id="reg-fit-poll", interval=3000, disabled=True),
                            dcc.Graph(id="reg-fit-factors"), html.Div(id="reg-fit-note", className="note"),
-                           question="Where does the combined fit best explain capability — which threshold, ablation, task and score?")],
+                           question="Where does the combined fit best explain capability — which threshold, ablation, task and score?"),
+                    _panel("reg-ev-overall", "Contribution to explained variance (overall)",
+                           dcc.Graph(id="reg-ev-overall"),
+                           question="Which coefficients explain the most variance in capability, pooled over all settings?"),
+                    _panel("reg-ev-grid", "Contribution to explained variance (per setting)",
+                           dcc.Graph(id="reg-ev-grid"),
+                           question="Which coefficients explain the most variance in each experimental setting?")],
                     className="tab-pad")]),
             dcc.Tab(label="RQ1 · Topology", value="rq1_topology", children=[
                 html.Div([
@@ -932,6 +938,7 @@ def create_app(repository, config, job=None):
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
                   Output("rqth-lag-dots", "figure"), Output("rqth-equations", "children"),
                   Output("reg-fit-quality", "figure"), Output("reg-fit-quality-note", "children"),
+                  Output("reg-ev-overall", "figure"), Output("reg-ev-grid", "figure"),
                   *selection, Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("rqth-maxlag", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq_topo_hub")
@@ -943,7 +950,7 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update, no_update, no_update
+            return note, no_update, no_update, no_update, no_update, no_update, no_update, no_update
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
         grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
@@ -955,6 +962,9 @@ def create_app(repository, config, job=None):
         fit = rq.fit_quality(regression)
         fit_figure = figures.rq1_fit_quality(fit, dark=dark)
         fit_note = figures.rq1_fit_quality_note(fit)
+        contrib = rq.coefficient_contributions(grid)
+        ev_overall = figures.explained_variance_overall(contrib, dark=dark)
+        ev_grid = figures.explained_variance_grid(contrib, dark=dark)
         live = regression["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
@@ -963,7 +973,7 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, dots, equations, fit_figure, fit_note
+        return banner, table, dots, equations, fit_figure, fit_note, ev_overall, ev_grid
 
     @app.callback(Output("rqth-coefs", "figure"), Output("rqth-coef-note", "children"),
                   Output("rqth-coef-poll", "disabled"),
