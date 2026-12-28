@@ -149,7 +149,7 @@ Every command below runs from the repository root after `source scripts/cluster_
    - **Network:** bounded display with a truncation label and a checkpoint difference view.
    - **Run status / logs:** live sweep progress.
 
-   In the trajectory plots, each measured line is drawn unsmoothed over a translucent rolling median and a shaded band of ± 1 SD around it (centred window of 9 checkpoints, `SPREAD_WINDOW`). The band shows variation along training, including any trend inside the window; it is not a confidence interval. Component-metric panels in the overview show the mean ± SD, median and IQR across components instead.
+   Trajectory lines are unsmoothed. A median and a shaded SD are drawn only where values vary at a checkpoint: over model sizes in the RQ1/RQ2 trend grids, and across components in the overview's component-metric panels. A line for one experimental setting has neither.
 
    The buttons export the view JSON, the overview chart HTML, the ranking CSV and the checkpoint Parquet, all with provenance. **Load saved view** restores a view, and the share box gives a URL for small selections. **Refresh artifacts** picks up newly completed exports. Browsing never loads models or launches experiments.
 
