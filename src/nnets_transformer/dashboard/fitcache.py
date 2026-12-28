@@ -6,10 +6,12 @@ A change in any of them gives another name, so an outdated file is never read. T
 keep the cache directory private to the user running the dashboard.
 """
 import hashlib
+import inspect
 import json
 import os
 import pickle
 from pathlib import Path
+from types import CodeType
 
 from nnets_transformer.analysis import longitudinal, timeseries
 from . import index, repository, rq, state
@@ -17,9 +19,34 @@ from . import index, repository, rq, state
 KEEP = 3  # most recently used files kept; each belongs to one set of exports and one code version
 
 
+def _names(code):
+    """Every name used by a code object, including its nested functions and comprehensions."""
+    return set(code.co_names).union(*(_names(c) for c in code.co_consts if isinstance(c, CodeType)))
+
+
+def used_sources(function):
+    """{name: source or value} of `function` and all it uses, directly or not, from its own module."""
+    module, found, todo = inspect.getmodule(function), {}, [function]
+    while todo:
+        current = inspect.unwrap(todo.pop())
+        found[current.__name__] = inspect.getsource(current)
+        for name in _names(current.__code__):
+            value = vars(module).get(name)
+            if name in found or name.startswith("__") or value is None or inspect.ismodule(value):
+                continue
+            if inspect.isfunction(inspect.unwrap(value)):
+                if inspect.unwrap(value).__module__ == module.__name__:
+                    todo.append(value)
+            else:
+                found[name] = repr(sorted(value) if isinstance(value, (set, frozenset)) else value)
+    return found
+
+
 def _code_hash():
-    digest = hashlib.sha256()
-    for module in (rq, repository, index, state, timeseries, longitudinal):
+    """The fitting function with what it uses in rq (so that editing the plots' summaries there keeps
+    the saved fits), and the whole of the other modules it relies on."""
+    digest = hashlib.sha256(json.dumps(used_sources(rq.topology_hub_coefficients), sort_keys=True).encode())
+    for module in (repository, index, state, timeseries, longitudinal):
         digest.update(Path(module.__file__).read_bytes())
     return digest.hexdigest()
 
@@ -40,7 +67,7 @@ def load(path):
         os.utime(path)
     except Exception:  # missing, truncated, or written by an incompatible library version: refit
         return None
-    return value if isinstance(value, dict) and {"pooled", "fits"} <= set(value) else None
+    return value if isinstance(value, dict) and {"pooled", "fits", "contribution_sd"} <= set(value) else None
 
 
 def save(path, value):

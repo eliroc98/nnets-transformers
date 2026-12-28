@@ -421,14 +421,16 @@ def topology_hub_coefficients(repository, scores=("margin",), methods=("ar1",), 
 
     Returns {"pooled": {(score, method): {"coefs": {predictor: array}, "t": {predictor: array},
     "settings": {predictor: [(task, model)]}, "n_fits", "n_settings", "n_thresholds", "n_replacements"}},
-    "fits": [{"task", "model", "threshold", "replacement", "score", "method", "adj_r2", "n", "live"}]}.
+    "fits": [{"task", "model", "threshold", "replacement", "score", "method", "adj_r2", "n", "live"}],
+    "contribution_sd": {(score, method, replacement): {(task, model): {predictor: SD over thresholds of its
+    contribution to R²}}}} (contributions as in coefficient_contributions, where the predictor was kept).
     The `fits` records back the Regression tab's fit-vs-{threshold,replacement,task,score} panels.
     Reads each trajectory once. `progress(done, total)` is called after each one."""
     todo = [(row.task, row.model, row.export_id, name, tid)
             for row in latest_full_exports(repository).itertuples()
             for name, tid in _replacements(repository, row.export_id).items()]
     found = {(score, method): [] for score in scores for method in methods}
-    records = []
+    records, contribution_sd = [], {}
     for done, (task, model, export_id, replacement, tid) in enumerate(todo, 1):
         designs = _threshold_designs(repository, export_id, tid)
         hub = {}
@@ -439,6 +441,7 @@ def topology_hub_coefficients(repository, scores=("margin",), methods=("ar1",), 
             comp = repository.composition_by_threshold(export_id, tid, ELBOW_QUANTILE)
             for threshold, group in comp.groupby("threshold"):
                 hub.setdefault(float(threshold), {}).update(_composition_series(group))
+        contributions = {}
         for threshold, rows, columns in designs:
             live = float(rows.is_live.mean()) if "is_live" in rows else 1.0
             for score in scores:
@@ -456,9 +459,27 @@ def topology_hub_coefficients(repository, scores=("margin",), methods=("ar1",), 
                                     "adj_r2": result["adj_r2"], "n": result["n"], "live": live})
                     if result["kept"]:
                         found[score, method].append(((task, model), threshold, replacement, result))
+                        values = contributions.setdefault((score, method, replacement), {})
+                        for name, value in _fit_contributions(result, design["columns"], method).items():
+                            values.setdefault(name, []).append(value)
+        for key, values in contributions.items():
+            contribution_sd.setdefault(key, {})[task, model] = {
+                name: float(np.std(v, ddof=1)) for name, v in values.items() if len(v) > 1}
         if progress is not None:
             progress(done, len(todo))
-    return {"pooled": {key: _pool_coefficients(fits) for key, fits in found.items()}, "fits": records}
+    return {"pooled": {key: _pool_coefficients(fits) for key, fits in found.items()}, "fits": records,
+            "contribution_sd": contribution_sd}
+
+
+def _fit_contributions(result, columns, method):
+    """{kept predictor: standardized beta * lag-0 correlation with the score} of one standardized_ols
+    result, with the same correlation as _cross_correlation."""
+    y = result["y"]
+    return {name: float(coef) * float(np.dot(ts._standardize(ts.prewhiten(columns[name], method))[:len(y)], y) / len(y))
+            for name, coef in zip(result["names"], result["coef"]) if np.isfinite(coef)}
+
+
+SIGNIFICANT_T = 2  # |t| above this counts as significant, as in the regression table
 
 
 def _pool_coefficients(fits):
@@ -474,8 +495,12 @@ def _pool_coefficients(fits):
         array = np.abs(np.asarray(coefs[name], dtype=float))
         return -float(np.nanmean(array)) if np.isfinite(array).any() else float("inf")
 
-    # Ridgelines read best ordered by effect size: biggest mean |coefficient| first, never-kept last.
-    names = sorted(coefs, key=lambda name: (magnitude(name), predictor_key(name)))
+    def significant(name):
+        return -int((np.abs(np.asarray(tstats[name], dtype=float)) > SIGNIFICANT_T).sum())
+
+    # Most often significant first (number of fits, so that 1 of 1 does not outrank 8 of 33), then the
+    # biggest mean |coefficient|; never-kept predictors last.
+    names = sorted(coefs, key=lambda name: (significant(name), magnitude(name), predictor_key(name)))
     coefs = {name: np.asarray(coefs[name], dtype=float) for name in names}
     kept = {name: np.isfinite(coefs[name]) for name in names}
     return {"coefs": {name: coefs[name][kept[name]] for name in names},
@@ -492,7 +517,7 @@ def fit_vs_factors(fits, score, method, threshold, replacement):
     """Adjusted R² of the combined fit by each factor, broken down per task, from the `fits` records.
 
     Returns {factor: {"labels", "tasks", "by_task": {task: [mean adj R² per label]}, "sd": {task: [SD over
-    model sizes per label]}, "mean": [mean of the task means per label], "mean_sd": [SD of the task means]}}
+    model sizes per label]}, "values": {task: [{model: adj R²} per label]}, "mean": [mean of the task means per label], "mean_sd": [SD of the task means]}}
     for FIT_FACTORS. SDs are sample SDs, NaN with fewer than two values.
     Each factor sweeps its own values while holding the other knobs at the selected setting (method
     always fixed; fit-vs-task holds all of threshold/replacement/score). Each per-(task, label) mean is
@@ -500,7 +525,7 @@ def fit_vs_factors(fits, score, method, threshold, replacement):
     flattered), so every plot is grouped by task like the size/performance view."""
     frame = pd.DataFrame(fits)
     if frame.empty:
-        return {factor: {"labels": [], "tasks": [], "by_task": {}, "sd": {}, "mean": [], "mean_sd": []}
+        return {factor: {"labels": [], "tasks": [], "by_task": {}, "sd": {}, "values": {}, "mean": [], "mean_sd": []}
                 for factor in FIT_FACTORS}
     frame = frame.assign(adj_r2=frame.adj_r2.where(np.isfinite(frame.adj_r2)))
     frame = frame[frame.method == method]
@@ -515,17 +540,18 @@ def fit_vs_factors(fits, score, method, threshold, replacement):
                 subset = subset[subset[key] == value]
         labels = orders[factor](subset[factor].unique())
         tasks = sorted(subset.task.unique(), key=task_key)
-        by_task, sd = {}, {}
+        by_task, sd, per_model = {}, {}, {}
         for task in tasks:
             task_rows = subset[subset.task == task]
-            row, spread = [], []
+            row, spread, values = [], [], []
             for label in labels:
                 per_size = task_rows[task_rows[factor] == label].groupby("model").adj_r2.mean().fillna(0.0)
                 row.append(float(per_size.mean()) if len(per_size) else float("nan"))
                 spread.append(float(per_size.std(ddof=1)) if len(per_size) > 1 else float("nan"))
-            by_task[task], sd[task] = row, spread
+                values.append({model: float(value) for model, value in per_size.items()})
+            by_task[task], sd[task], per_model[task] = row, spread, values
         across = pd.DataFrame(by_task, index=range(len(labels)), dtype=float)  # labels x tasks
-        out[factor] = {"labels": labels, "tasks": tasks, "by_task": by_task, "sd": sd,
+        out[factor] = {"labels": labels, "tasks": tasks, "by_task": by_task, "sd": sd, "values": per_model,
                        "mean": across.mean(axis=1).tolist(), "mean_sd": across.std(axis=1, ddof=1).tolist()}
     return out
 
@@ -534,8 +560,9 @@ def coefficient_contributions(grid, top=12):
     """Pratt decomposition of each setting's explained variance: contribution_i = standardized beta_i *
     corr(x_i, score), which sums to the setting's R². Uses the grid's lag-0 cross-correlations as the
     zero-order correlations. Returns {"overall": [(predictor, mean contribution)] ordered by
-    contribution, "per_setting": {(task, model): [(predictor, contribution)] top `top` by |value|]},
-    "models", "tasks"} — which coefficients explain the most variance, overall and per setting."""
+    contribution, "overall_sd": {predictor: SD over settings}, "per_setting": {(task, model): [(predictor, contribution)] top `top` by |value|]},
+    "models", "tasks"} — which coefficients explain the most variance, overall and per setting. A
+    predictor left out of a setting's fit contributes 0 there, in both the mean and the SD."""
     regression, crosscorr = grid["regression"], grid["crosscorr"]
     lags = crosscorr.get("lags") or []
     zero = lags.index(0) if 0 in lags else (len(lags) // 2 if lags else 0)
@@ -554,11 +581,14 @@ def coefficient_contributions(grid, top=12):
                 contributions[predictor] = float(coef) * float(r)
         per_setting[(task, model)] = sorted(contributions.items(), key=lambda item: -abs(item[1]))[:top]
         for predictor, value in contributions.items():
-            totals[predictor] = totals.get(predictor, 0.0) + value
+            totals.setdefault(predictor, []).append(value)
     settings = max(1, len(regression["cells"]))
-    overall = sorted(((predictor, total / settings) for predictor, total in totals.items()),
+    filled = {predictor: np.array(values + [0.0] * (settings - len(values))) for predictor, values in totals.items()}
+    overall = sorted(((predictor, float(values.mean())) for predictor, values in filled.items()),
                      key=lambda item: -item[1])
-    return {"overall": overall, "per_setting": per_setting,
+    overall_sd = {predictor: float(values.std(ddof=1)) if settings > 1 else float("nan")
+                  for predictor, values in filled.items()}
+    return {"overall": overall, "overall_sd": overall_sd, "per_setting": per_setting,
             "models": regression["models"], "tasks": regression["tasks"]}
 
 
@@ -836,7 +866,7 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
 
 
 def _nan_summary(values, bands):
-    """Mean, range, count, share beyond the noise band, and a pooled band of the defined correlations.
+    """Mean, SD, range, count, share beyond the noise band, and a pooled band of the defined correlations.
 
     `share` is the fraction of settings beyond their own band (a majority vote). `band` is the noise
     band for the *mean*: each setting's band ≈ 1.96/√n_eff, so the mean of k of them has band
@@ -846,11 +876,12 @@ def _nan_summary(values, bands):
     ok = np.isfinite(values)
     if not ok.any():
         nan = float("nan")
-        return {"mean": nan, "low": nan, "high": nan, "share": nan, "n": 0, "band": nan}
+        return {"mean": nan, "sd": nan, "low": nan, "high": nan, "share": nan, "n": 0, "band": nan}
     values, bands = values[ok], bands[ok]
     finite = np.isfinite(bands)
     pooled = float(np.sqrt((bands[finite] ** 2).mean() / finite.sum())) if finite.any() else float("nan")
-    return {"mean": float(values.mean()), "low": float(values.min()), "high": float(values.max()),
+    return {"mean": float(values.mean()), "sd": float(values.std(ddof=1)) if values.size > 1 else float("nan"),
+            "low": float(values.min()), "high": float(values.max()),
             "share": float((np.abs(values) > bands).mean()), "n": int(values.size), "band": pooled}
 
 
@@ -952,7 +983,9 @@ def metric_comovement(repository, threshold, replacement, method="ar1", scope="s
     """RQ1 co-movement: lower-triangular metric×metric correlation of topology-metric trajectories.
 
     scope='selected' uses the one selected setting; scope='all' averages the pairwise correlation over
-    every grid setting. Returns {"metrics": ordered names, "matrix": lower-triangular (upper = NaN)}."""
+    every grid setting. Returns {"metrics": ordered names, "matrix": lower-triangular (upper = NaN)}, and
+    for 'all' also "sd", the SD over settings in the same layout."""
+    spreads = {}
     if scope == "all":
         accumulated = {}
         for row in latest_full_exports(repository).itertuples():
@@ -965,7 +998,9 @@ def metric_comovement(repository, threshold, replacement, method="ar1", scope="s
         pairs = {}
         for pair, values in accumulated.items():
             array = np.asarray(values, dtype=float)
-            pairs[pair] = float(np.nanmean(array)) if np.isfinite(array).any() else float("nan")
+            array = array[np.isfinite(array)]
+            pairs[pair] = float(array.mean()) if array.size else float("nan")
+            spreads[pair] = float(array.std(ddof=1)) if array.size > 1 else float("nan")
         names = distinct_metrics(list({name for pair in pairs for name in pair}))
     else:
         data = None if export_id is None else _setting_columns(repository, export_id, trajectory_id, threshold)
@@ -974,12 +1009,15 @@ def metric_comovement(repository, threshold, replacement, method="ar1", scope="s
         pairs = _comovement_pairs(data["columns"], method)
         names = distinct_metrics(list(data["columns"]))
     index = {name: position for position, name in enumerate(names)}
-    matrix = [[float("nan")] * len(names) for _ in names]
-    for (a, b), value in pairs.items():
-        if a in index and b in index:
-            low, high = sorted((index[a], index[b]))
-            matrix[high][low] = value  # lower triangle (row > col)
-    return {"metrics": names, "matrix": matrix}
+    def lower(values):
+        matrix = [[float("nan")] * len(names) for _ in names]
+        for (a, b), value in values.items():
+            if a in index and b in index:
+                low, high = sorted((index[a], index[b]))
+                matrix[high][low] = value  # lower triangle (row > col)
+        return matrix
+
+    return {"metrics": names, "matrix": lower(pairs), **({"sd": lower(spreads)} if spreads else {})}
 
 
 def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference", score="margin"):
@@ -1155,7 +1193,7 @@ def grid_churn_level(repository, threshold, replacement, quantile=.95, score="ma
     The direct read on "do the same components keep upper-tail positions, or is prominence
     reassigned?": for each setting the per-checkpoint churn (1 − Jaccard to the previous hub set) is
     averaged over the centralities' hub sets, then summarised as the mean over the first third and the
-    last third of recorded checkpoints (does reassignment settle?) and the median overall. Reads only
+    last third of recorded checkpoints (does reassignment settle?), each with its SD over checkpoints, and the median overall. Reads only
     the compact metric-feature table through the bounded Repository.select, one setting at a time."""
     frame = latest_full_exports(repository)
     cells = {}
@@ -1175,6 +1213,8 @@ def grid_churn_level(repository, threshold, replacement, quantile=.95, score="ma
         third = max(1, len(values) // 3)
         cells[(row.task, row.model)] = {
             "early": float(values[:third].mean()), "late": float(values[-third:].mean()),
+            "early_sd": float(values[:third].std(ddof=1)) if third > 1 else float("nan"),
+            "late_sd": float(values[-third:].std(ddof=1)) if third > 1 else float("nan"),
             "median": float(np.median(values)), "n": int(values.size)}
     return {"cells": cells, "tasks": sorted({t for t, _ in cells}, key=task_key),
             "models": sorted({m for _, m in cells}, key=model_size_key)}

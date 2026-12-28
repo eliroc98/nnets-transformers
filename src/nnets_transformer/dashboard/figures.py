@@ -14,7 +14,7 @@ from dash import html
 from plotly.subplots import make_subplots
 
 from nnets_transformer.analysis.longitudinal import checkpoint_similarity
-from .rq import HUB_CHURN_PREFIX, HUB_COMP_PREFIX, model_size_key, task_key
+from .rq import HUB_CHURN_PREFIX, HUB_COMP_PREFIX, SIGNIFICANT_T, model_size_key, task_key
 
 
 def _task_colors(tasks, dark=False):
@@ -202,9 +202,11 @@ def _metric_panel(figure, row, metric, summary, color, axis, log_x):
                                 fillcolor=band, name=f"{metric} IQR (q25–q75)", legendgroup=metric,
                                 customdata=summary.step, hovertemplate="step %{customdata}<br>q25 %{y}<extra>%{fullData.name}</extra>"),
                      row=row, col=1)
+    sd = summary["sd"] if "sd" in summary else pd.Series(np.nan, index=summary.index)
     figure.add_trace(go.Scatter(x=x, y=summary["mean"], mode="lines", line=dict(width=2.6, color=color),
-                                name=f"{metric} mean", legendgroup=metric, customdata=summary.step,
-                                hovertemplate="step %{customdata}<br>mean %{y}<extra>%{fullData.name}</extra>"), row=row, col=1)
+                                name=f"{metric} mean", legendgroup=metric, customdata=np.column_stack([summary.step, sd]),
+                                error_y=dict(type="data", array=sd.tolist(), color=_rgba(color, .35), thickness=1, width=0),
+                                hovertemplate="step %{customdata[0]}<br>mean %{y} ± %{customdata[1]:.3g} SD<extra>%{fullData.name}</extra>"), row=row, col=1)
     figure.add_trace(go.Scatter(x=x, y=summary["median"], mode="lines", opacity=.65,
                                 line=dict(width=1.3, color=color, dash="dot"), name=f"{metric} median",
                                 legendgroup=metric, customdata=summary.step,
@@ -220,7 +222,7 @@ def overview(checkpoints, threshold, metric_summaries=None, axis="step", log_x=T
     x, zero_at = axis_positions(x_raw, log_x)
     total = 4 + len(metrics)
     titles = ["Nodes (complete inventory vs active)", "Edges", "Density", behavior_label]
-    titles += [f"{m} — mean, median and IQR across components" for m in metrics]
+    titles += [f"{m} — mean ± SD (bars), median and IQR across components" for m in metrics]
     # The behavior panel carries all three score types: the unbounded margin (left axis, task units)
     # and the bounded capability scores P(correct) and accuracy (right axis, [0, 1]).
     specs = [[{"secondary_y": row == 4}] for row in range(1, total+1)]
@@ -565,19 +567,20 @@ def rq1_pairs(matrix, row_labels, col_labels, band, title, selected=None):
 def rq1_pairs_all(data, axis, dark=False):
     """Aggregate cross-setting heatmap: mean correlation over every pair of tasks (or sizes)."""
     varied = "tasks" if axis == "task" else "model sizes"
-    title = f"RQ1 — how similarly each metric evolves across {varied} (mean over all pairs)"
+    title = f"RQ1 — how similarly each metric evolves across {varied} (mean ± SD over all pairs)"
     rows, cols, cells = data["rows"], data["cols"], data["cells"]
     if not rows or not cols:
         figure = empty(title, "Fewer than two settings share a fixed size or task at this threshold / ablation")
         return apply_dark(figure) if dark else figure
     table = [[cells[row, col] for col in cols] for row in rows]
     labels = [_size_label(col) if axis == "task" and col != "all" else col for col in cols]
-    text = [["" if not c["n"] else f"{round(c['mean'], 2) + 0.0:.2f}" for c in row] for row in table]
+    text = [["" if not c["n"] else f"{round(c['mean'], 2) + 0.0:.2f}" + (f" ± {c['sd']:.2f}" if c["n"] > 1 else "")
+             for c in row] for row in table]
     figure = go.Figure(go.Heatmap(
         z=[[c["mean"] for c in row] for row in table], x=labels, y=rows, zmin=-1, zmax=1,
         colorscale="RdBu", reversescale=True, colorbar=dict(title="mean r"), text=text, texttemplate="%{text}",
-        customdata=[[[c["low"], c["high"], c["share"] * 100, c["n"]] for c in row] for row in table],
-        hovertemplate="%{y}<br>%{x}: mean r %{z:.2f}<br>range %{customdata[0]:.2f} to %{customdata[1]:.2f}"
+        customdata=[[[c["low"], c["high"], c["share"] * 100, c["n"], c["sd"]] for c in row] for row in table],
+        hovertemplate="%{y}<br>%{x}: mean r %{z:.2f} ± %{customdata[4]:.2f} SD<br>range %{customdata[0]:.2f} to %{customdata[1]:.2f}"
                       "<br>%{customdata[2]:.0f}% of %{customdata[3]} pairs beyond their noise band<extra></extra>"))
     figure.add_vline(x=len(cols) - 1.5, line_color=MUTED, line_width=2)
     figure.update_xaxes(type="category", title_text="model size (pairs of tasks)" if axis == "task"
@@ -776,8 +779,8 @@ def rq1_regression_table(regression, dark=False, significant_only=False):
 
 def _densities(values, subset, grid):
     """Gaussian kernel densities of `values` and of its `subset` on `grid`, with one bandwidth (Silverman,
-    from `values`) and one scale (peak of `values` = 1). The subset curve therefore lies inside the full
-    one, and their ratio at a point is the local share of the subset."""
+    from `values`, so that it also exists for a subset of one). Each is scaled to its own peak of 1: heights
+    compare within a curve, not between the two. Zero when every value lies off the grid."""
     spread = np.subtract(*np.percentile(values, [75, 25])) / 1.34
     scale = min(s for s in (values.std(ddof=1), spread, np.inf) if s > 0)
     width = .9 * scale * len(values) ** -.2 if np.isfinite(scale) else 0
@@ -789,13 +792,15 @@ def _densities(values, subset, grid):
             total += np.exp(-.5 * ((grid[:, None] - chunk[None, :]) / width) ** 2).sum(axis=1)
         return total
 
-    full, part = kernel_sum(values), kernel_sum(subset)
-    peak = full.max()
-    return (full / peak, part / peak) if peak > 0 else (full, part)
+    def scaled(sample):
+        total = kernel_sum(sample)
+        # A value on the grid adds about 1 at its position; less means only tails of values off the grid.
+        return total / total.max() if total.max() > .5 else np.zeros(len(grid))
+
+    return scaled(values), scaled(subset)
 
 
 MIN_DENSITY_POINTS = 5  # with fewer coefficients only the summary columns are shown
-SIGNIFICANT_T = 2  # |t| above this counts as significant, as in the regression table
 
 _GRAPH_ALIASES = {"active_nodes": "Active components", "num_edges": "Number of edges", "density": "Edge density",
                   "admissible_density": "Edge density (admissible pairs)"}
@@ -832,23 +837,24 @@ def _coefficient_limit(coefs):
 
 
 # (heading, right edge in px beyond the plot area) of the text columns; the last one is per row, not per group.
-_COEFFICIENT_COLUMNS = (("mean", 50), ("median", 105), ("> 0", 150), ("fits", 200), ("significant in", 325))
+_COEFFICIENT_COLUMNS = (("mean", 50), ("SD", 95), ("median", 150), ("> 0", 195), ("fits", 245), ("significant in", 370))
 
 
 def _coefficient_summary(values):
-    """[mean, median, % positive, n] of the coefficients, as text; dashes when there are none."""
+    """[mean, SD, median, % positive, n] of the coefficients, as text; dashes when there are none."""
     if not len(values):
-        return ["–", "–", "–", "0"]
-    return [f"{values.mean():+.2f}", f"{np.median(values):+.2f}", f"{100 * (values > 0).mean():.0f}%", f"{len(values)}"]
+        return ["–", "–", "–", "–", "0"]
+    return [f"{values.mean():+.2f}", f"{values.std(ddof=1):.2f}" if len(values) > 1 else "–",
+            f"{np.median(values):+.2f}", f"{100 * (values > 0).mean():.0f}%", f"{len(values)}"]
 
 
 def coefficient_distributions(pooled, title, dark=False):
     """Ridgelines of the standardized coefficients, one row per predictor on a shared axis.
 
     `pooled` is rq.setting_coefficients / one entry of rq.topology_hub_coefficients. Each row overlays the
-    distribution of all coefficients and, inside it, that of the significant ones (|t| > SIGNIFICANT_T),
-    with two lines of numbers in the matching colours. Curves are scaled to the same peak for all
-    coefficients of a row. Extreme coefficients fall outside the axis (_coefficient_limit); the numbers
+    distribution of all coefficients and that of the significant ones (|t| > SIGNIFICANT_T), with two lines
+    of numbers in the matching colours. Every curve is scaled to the same peak height, so a few significant
+    fits stay visible; their number is in the text columns, not in the height. Extreme coefficients fall outside the axis (_coefficient_limit); the numbers
     use all of them."""
     coefs = {name: values for name, values in pooled["coefs"].items() if len(values)}
     if not coefs:
@@ -856,7 +862,7 @@ def coefficient_distributions(pooled, title, dark=False):
         return apply_dark(figure) if dark else figure
     limit = _coefficient_limit(list(coefs.values()))
     grid = np.linspace(-limit, limit, 401)
-    groups = (("all coefficients", PALETTE[0], .25), (f"significant (|t| > {SIGNIFICANT_T})", PALETTE[1], .6))
+    groups = (("all coefficients", PALETTE[0], .25), (f"significant (|t| > {SIGNIFICANT_T})", PALETTE[1], .4))
     curves = [([], []) for _ in groups]
     hover, hover_x = ([], [], []), np.linspace(-limit, limit, 25)
     figure, count = go.Figure(), len(coefs)
@@ -879,7 +885,7 @@ def coefficient_distributions(pooled, title, dark=False):
             for column, value in enumerate(summary):
                 text(column, y + offset, value, color)
         n, k = len(values), len(significant)
-        text(4, y + .34, f"<b>{k} of {n}</b> ({100 * k / n:.0f}%)", INK)
+        text(5, y + .34, f"<b>{k} of {n}</b> ({100 * k / n:.0f}%)", INK)
         settings = pooled["settings"][name]
         reached = len({setting for setting, keep in zip(settings, chosen) if keep})
         row = [predictor_alias(name), name, *summaries[0], *summaries[1], int((significant > 0).sum()),
@@ -894,18 +900,19 @@ def coefficient_distributions(pooled, title, dark=False):
         x=hover[0], y=hover[1], mode="markers", name="summary", showlegend=False, customdata=hover[2],
         marker=dict(size=14, opacity=0),
         hovertemplate="<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
-                      "all: mean %{customdata[2]} · median %{customdata[3]} · %{customdata[4]} positive · "
-                      "%{customdata[5]} fits<br>"
-                      "significant: mean %{customdata[6]} · median %{customdata[7]} · %{customdata[8]} positive · "
-                      "%{customdata[9]} fits (%{customdata[10]} positive, %{customdata[11]} negative)<br>"
-                      "significant at least once in %{customdata[12]} of %{customdata[13]} task × size settings"
+                      "all: mean %{customdata[2]} ± %{customdata[3]} SD · median %{customdata[4]} · "
+                      "%{customdata[5]} positive · %{customdata[6]} fits<br>"
+                      "significant: mean %{customdata[7]} ± %{customdata[8]} SD · median %{customdata[9]} · "
+                      "%{customdata[10]} positive · %{customdata[11]} fits "
+                      "(%{customdata[12]} positive, %{customdata[13]} negative)<br>"
+                      "significant at least once in %{customdata[14]} of %{customdata[15]} task × size settings"
                       "<extra></extra>"))
     figure.add_vline(x=0, line=dict(color=MUTED, width=1))
     _theme(figure, title)
     figure.update_xaxes(range=[-limit, limit], title_text="standardized coefficient")
     figure.update_yaxes(tickvals=[y + .2 for y in range(count)], range=[-.15, count + .4], showgrid=False,
                         ticktext=[predictor_alias(name) for name in reversed(coefs)])
-    figure.update_layout(height=42 * count + 170, margin=dict(l=300, r=340, t=80, b=50),
+    figure.update_layout(height=42 * count + 170, margin=dict(l=300, r=385, t=80, b=50),
                          legend=dict(orientation="h", x=0, y=1, yanchor="bottom"))
     return apply_dark(figure) if dark else figure
 
@@ -1262,10 +1269,21 @@ def _sd_bars(sds):
     return dict(type="data", array=list(sds), color=MUTED, thickness=1.2, width=2)
 
 
+def _fit_box(cells, task, color, showlegend=False, **kwargs):
+    """Box per (x, {model: adj R²}) of `cells`, every fit shown as a point; dashed diamond = mean ± SD."""
+    rows = [(x, value, _size_label(model)) for x, cell in cells for model, value in cell.items()]
+    return go.Box(x=[r[0] for r in rows], y=[r[1] for r in rows], text=[r[2] for r in rows], name=task,
+                  legendgroup=task, showlegend=showlegend, boxpoints="all", pointpos=0, jitter=.4, boxmean="sd",
+                  line=dict(color=color, width=1.3), fillcolor=_rgba(color, .22),
+                  marker=dict(size=4, color=_rgba(color, .75)),
+                  hovertemplate=f"{task} · %{{text}}<br>adj R² %{{y:.2f}}<extra></extra>", **kwargs)
+
+
 def fit_factor_grid(summaries, score_labels=None, dark=False):
     """Adjusted R² of the combined fit against each sweep factor: threshold, ablation, task, score —
-    one line/bar per task (same colours as the size/performance plot). Each 2x2 panel holds the other
-    knobs at the selected setting. Task lines/bars show the mean ± SD over model sizes; the dark mean line
+    one line/box per task (same colours as the size/performance plot). Each 2x2 panel holds the other
+    knobs at the selected setting. Task lines show the mean ± SD over model sizes; boxes hold one fit per
+    model size (all drawn as points) with the mean ± SD as a dashed diamond. The dark mean line
     (every panel but "vs task") shows the mean ± SD of the task means. Answers where the combined fit best explains capability."""
     score_labels = score_labels or {}
     factors = ("threshold", "replacement", "task", "score")
@@ -1300,13 +1318,14 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
             means, sds = np.asarray(means, float), np.nan_to_num(np.asarray(sds, float))
             if np.isfinite(means).any():
                 low, high = min(low, np.nanmin(means - sds)), max(high, np.nanmax(means + sds))
-        if factor == "task":  # one bar per task, each in its own colour
-            values = [summary["by_task"][task][position] for position, task in enumerate(labels)]
-            sds = [summary["sd"][task][position] for position, task in enumerate(labels)]
-            figure.add_trace(go.Bar(x=text, y=values, showlegend=False, customdata=sds, error_y=_sd_bars(sds),
-                marker_color=[colors.get(task, PALETTE[0]) for task in labels],
-                hovertemplate="%{x}<br>mean adj R² %{y:.2f} ± %{customdata:.2f} SD<extra></extra>"),
-                row=row, col=col)
+        fitted = [v for t in tasks for cell in summary["values"][t] for v in cell.values()]
+        if factor != "threshold" and fitted:
+            low, high = min(low, min(fitted)), max(high, max(fitted))
+        if factor == "task":  # one box per task, each in its own colour
+            for position, task in enumerate(labels):
+                figure.add_trace(_fit_box([(task, summary["values"][task][position])], task, colors[task],
+                                          offsetgroup="all", width=.45),  # one shared slot: centred on the label
+                                 row=row, col=col)
             continue
         for task in tasks:
             show = task not in legended
@@ -1318,17 +1337,15 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
                 figure.add_trace(go.Scatter(x=labels, y=values, mode="lines+markers", customdata=sds,
                     name=task, legendgroup=task, showlegend=show, line=dict(color=colors[task], width=1.6),
                     marker=dict(size=5), hovertemplate=f"{task}<br>threshold %{{x}}" + tail), row=row, col=col)
-            else:  # numeric positions, so the mean segments below can span each group of bars
-                figure.add_trace(go.Bar(x=list(range(len(labels))), y=values, name=task, legendgroup=task,
-                    customdata=sds, hovertext=[t.replace("<br>", " · ") for t in text], error_y=_sd_bars(sds),
-                    showlegend=show, marker_color=_rgba(colors[task], .75),
-                    hovertemplate=f"{task}<br>%{{hovertext}}" + tail), row=row, col=col)
+            else:  # numeric positions, so the mean segments below can span each group of boxes
+                figure.add_trace(_fit_box(list(enumerate(summary["values"][task])), task, colors[task],
+                                          offsetgroup=task, showlegend=show), row=row, col=col)
         counts = [sum(np.isfinite(summary["by_task"][t][i]) for t in tasks) for i in range(len(labels))]
         show = "mean" not in legended
         legended.add("mean")
         if factor == "threshold":
             traces = _mean_line(labels, summary["mean"], summary["mean_sd"], counts, "tasks", show)
-        else:  # categories have no order to connect: one segment and band across each group of bars
+        else:  # categories have no order to connect: one segment and band across each group of boxes
             def spread(values):
                 return [v for value in values for v in (value, value, value, float("nan"))]
             x = [v for i in range(len(labels)) for v in (i - .42, i, i + .42, i + .5)]
@@ -1340,7 +1357,7 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
     figure.update_yaxes(range=[low - .02 if low < 0 else 0, high + .02])
     figure.update_yaxes(title_text="mean adj R²", col=1)
     _theme(figure, "Combined fit — adjusted R² by factor (mean ± SD)")
-    figure.update_layout(height=800, barmode="group", margin=dict(l=55, r=20, t=96, b=92),
+    figure.update_layout(height=900, boxmode="group", boxgap=.16, boxgroupgap=.15, margin=dict(l=55, r=20, t=96, b=92),
                          legend=dict(orientation="h", y=-.12, x=0, groupclick="togglegroup"))
     for annotation in figure.layout.annotations:
         if annotation.text in _FIT_FACTOR_TITLES.values():
@@ -1348,9 +1365,19 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+def _sd_range(values, sds):
+    """x range holding every bar and its ± SD, but never wider than 10x the largest bar, so that one
+    unstable SD cannot flatten the bars; an error bar that reaches the edge continues beyond it."""
+    values, sds = np.asarray(values, float), np.nan_to_num(np.asarray(sds, float))
+    cap = 10 * np.abs(values).max()
+    low, high = max(min(0, (values - sds).min()), -cap), min(max(0, (values + sds).max()), cap)
+    pad = .04 * (high - low) or .01
+    return [low - pad, high + pad]
+
+
 def explained_variance_overall(contrib, dark=False, top=24):
     """Overall contribution to explained variance per coefficient (Pratt: standardized beta * corr with
-    the score, summing to R²), averaged over settings. Answers which coefficients explain most variance."""
+    the score, summing to R²), averaged over settings, ± SD over settings. Answers which coefficients explain most variance."""
     items = contrib["overall"][:top]
     if not items:
         figure = empty("Contribution to explained variance", "No fits for this selection.")
@@ -1358,17 +1385,20 @@ def explained_variance_overall(contrib, dark=False, top=24):
     names = [name for name, _ in items][::-1]
     values = [value for _, value in items][::-1]
     colors = [PALETTE[0] if value >= 0 else PALETTE[3] for value in values]
-    figure = go.Figure(go.Bar(x=values, y=names, orientation="h", marker_color=colors,
-        hovertemplate="%{y}<br>mean contribution to R² %{x:+.3f}<extra></extra>"))
-    _theme(figure, "Contribution to explained variance (overall, mean over settings)")
-    figure.update_xaxes(title_text="mean  β · corr(predictor, score)   (contributions sum to R²)")
+    sds = [contrib["overall_sd"][name] for name in names]
+    figure = go.Figure(go.Bar(x=values, y=names, orientation="h", marker_color=colors, customdata=sds,
+        error_x=_sd_bars(sds),
+        hovertemplate="%{y}<br>mean contribution to R² %{x:+.3f} ± %{customdata:.3f} SD<extra></extra>"))
+    _theme(figure, "Contribution to explained variance (overall, mean ± SD over settings)")
+    figure.update_xaxes(range=_sd_range(values, sds), title_text="mean  β · corr(predictor, score)   (contributions sum to R²)")
     figure.update_layout(height=max(360, 22 * len(names) + 130), margin=dict(l=210, r=20, t=80, b=56))
     return apply_dark(figure) if dark else figure
 
 
-def explained_variance_grid(contrib, dark=False):
+def explained_variance_grid(contrib, spread=None, dark=False):
     """Per-setting contribution to explained variance: small multiple (cols = task, rows = size) of each
-    setting's top coefficients by |contribution| (Pratt beta * corr). Answers which coefficients explain
+    setting's top coefficients by |contribution| (Pratt beta * corr). `spread` ({(task, model): {predictor:
+    SD}}) adds error bars: how much the contribution varies over graph thresholds. Answers which coefficients explain
     the most variance in each experimental setting."""
     tasks, models, per_setting = contrib["tasks"], contrib["models"], contrib["per_setting"]
     if not per_setting or not tasks:
@@ -1385,9 +1415,15 @@ def explained_variance_grid(contrib, dark=False):
             names = [name for name, _ in items][::-1]
             values = [value for _, value in items][::-1]
             colors = [PALETTE[0] if value >= 0 else PALETTE[3] for value in values]
+            sds = [((spread or {}).get((task, model)) or {}).get(name, float("nan")) for name in names]
             figure.add_trace(go.Bar(x=values, y=names, orientation="h", marker_color=colors, showlegend=False,
-                hovertemplate="%{y}<br>contribution to R² %{x:+.3f}<extra></extra>"), row=row_index, col=col_index)
-    _theme(figure, "Contribution to explained variance per setting — top coefficients  (row = size · column = task)")
+                customdata=sds, error_x=_sd_bars(sds) if spread else None,
+                hovertemplate="%{y}<br>contribution to R² %{x:+.3f}"
+                              + (" ± %{customdata:.3f} SD over thresholds" if spread else "") + "<extra></extra>"),
+                row=row_index, col=col_index)
+            figure.update_xaxes(range=_sd_range(values, sds), row=row_index, col=col_index)
+    _theme(figure, "Contribution to explained variance per setting — top coefficients"
+           + (" ± SD over thresholds" if spread else "") + "  (row = size · column = task)")
     figure.update_yaxes(tickfont=dict(size=8))
     figure.update_layout(height=max(400, 175 * len(models)), margin=dict(l=40, r=60, t=96, b=40))
     figure.update_annotations(font=dict(family=SANS, size=11))
@@ -1396,7 +1432,7 @@ def explained_variance_grid(contrib, dark=False):
 
 def topology_trend_grid(trends, dark=False, log_x=True, title=None):
     """Small multiples: rows = metric, columns = task; one line per model size per cell, showing that
-    metric's trajectory over training. Shared by RQ1 topology trends and the RQ2 churn/persistence grids."""
+    metric's trajectory over training, plus the mean ± SD over sizes at the checkpoints they share. Shared by RQ1 topology trends and the RQ2 churn/persistence grids."""
     title = title or "RQ1 — topology metric trajectories  (row = metric · column = task · line = model size)"
     metrics, tasks, series = trends["metrics"], trends["tasks"], trends["series"]
     if not metrics or not tasks:
@@ -1411,7 +1447,23 @@ def topology_trend_grid(trends, dark=False, log_x=True, title=None):
     seen = set()
     for row_index, metric in enumerate(metrics, 1):
         for col_index, task in enumerate(tasks, 1):
-            for entry in series.get((metric, task), []):
+            entries = series.get((metric, task), [])
+            if len(entries) > 1:
+                table = pd.concat([pd.Series(np.asarray(e["values"], float), index=e["steps"]) for e in entries],
+                                  axis=1).sort_index()
+                table = table[(table.notna().sum(axis=1) == table.notna().any().sum()) & table.notna().any(axis=1)]
+                if log_x:
+                    table = table[table.index > 0]  # step 0 has no place on the log axis
+                mean, sd = table.mean(axis=1), table.std(axis=1, ddof=1)
+                traces = [_sd_band(table.index, mean, sd, INK, .13, legendgroup="mean"),
+                          go.Scatter(x=table.index, y=mean, mode="lines", name="mean over sizes ± SD",
+                                     legendgroup="mean", showlegend="mean" not in seen, customdata=sd,
+                                     line=dict(color=INK, width=2.4),
+                                     hovertemplate=f"{metric} · {task} · mean over sizes<br>step %{{x}}<br>%{{y:.3f}} "
+                                                   "± %{customdata:.3f} SD<extra></extra>")]
+                figure.add_traces(traces, rows=row_index, cols=col_index)
+                seen.add("mean")
+            for entry in entries:
                 show = entry["model"] not in seen
                 seen.add(entry["model"])
                 figure.add_trace(go.Scatter(
@@ -1567,12 +1619,17 @@ def metric_comovement_heatmap(data, dark=False):
     if not metrics:
         figure = empty("RQ1 — metric co-movement", "No settings for this selection.")
         return apply_dark(figure) if dark else figure
-    text = [["" if (value is None or math.isnan(value)) else f"{value:.2f}" for value in row] for row in matrix]
+    spread = data.get("sd")
+    sds = spread or [[float("nan")] * len(row) for row in matrix]
+    text = [["" if (value is None or math.isnan(value)) else f"{value:.2f}" + (f"<br>±{sd:.2f}" if sd == sd else "")
+             for value, sd in zip(row, sd_row)] for row, sd_row in zip(matrix, sds)]
     figure = go.Figure(go.Heatmap(
-        z=matrix, x=metrics, y=metrics, zmin=-1, zmax=1, colorscale="RdBu", reversescale=True,
+        z=matrix, x=metrics, y=metrics, customdata=sds, zmin=-1, zmax=1, colorscale="RdBu", reversescale=True,
         text=text, texttemplate="%{text}", textfont=dict(size=9), xgap=1, ygap=1,
-        hovertemplate="%{y} ↔ %{x}: %{z:.2f}<extra></extra>", colorbar=dict(title="r", thickness=12)))
-    _theme(figure, "RQ1 — metric co-movement (correlation of trajectories)")
+        hovertemplate="%{y} ↔ %{x}: %{z:.2f}" + (" ± %{customdata:.2f} SD over settings" if spread else "")
+                      + "<extra></extra>", colorbar=dict(title="r", thickness=12)))
+    _theme(figure, "RQ1 — metric co-movement (correlation of trajectories"
+           + (", mean ± SD over settings)" if spread else ")"))
     figure.update_yaxes(autorange="reversed")
     figure.update_xaxes(tickangle=-45)
     figure.update_layout(height=max(360, 30 * len(metrics) + 170), margin=dict(l=170, r=20, t=90, b=170))
@@ -1680,14 +1737,15 @@ def rq1_lag_metric(crosscorr, metric, dark=False):
     return apply_dark(figure) if dark else figure
 
 
-def _leadlag_lobes(means, significant, lags):
+def _leadlag_lobes(means, significant, lags, sds=None):
     """Every significant lobe of a cross-correlation row, not just the single largest peak.
 
     Returns one entry per contiguous run of significant lags — its peak the maximum |value| in the
     run, `lo_lag`/`hi_lag` the run's extent — so a metric significant at both a lag and a lead shows
     both. When nothing is significant, a single non-significant entry at the global |value| peak
     (drawn hollow). Empty when the row is undefined everywhere. `means` / `significant` are per-lag
-    lists aligned to `lags`."""
+    lists aligned to `lags`; `sds` adds the SD at each peak as `peak_sd`."""
+    sds = [float("nan")] * len(lags) if sds is None else sds
     defined = [i for i, m in enumerate(means)
                if m is not None and not (isinstance(m, float) and math.isnan(m))]
     if not defined:
@@ -1706,12 +1764,12 @@ def _leadlag_lobes(means, significant, lags):
         runs.append(run)
     if not runs:  # nothing significant: the best-guess peak, shown hollow
         peak = max(defined, key=lambda i: abs(means[i]))
-        return [{"peak_lag": lags[peak], "peak_value": means[peak], "lo_lag": lags[peak],
+        return [{"peak_lag": lags[peak], "peak_value": means[peak], "peak_sd": sds[peak], "lo_lag": lags[peak],
                  "hi_lag": lags[peak], "significant": False}]
     lobes = []
     for run in runs:
         peak = max(run, key=lambda i: abs(means[i]))
-        lobes.append({"peak_lag": lags[peak], "peak_value": means[peak], "lo_lag": lags[run[0]],
+        lobes.append({"peak_lag": lags[peak], "peak_value": means[peak], "peak_sd": sds[peak], "lo_lag": lags[run[0]],
                       "hi_lag": lags[run[-1]], "significant": True})
     return lobes
 
@@ -1730,7 +1788,7 @@ def _leadlag_facets_from_overview(overview):
             # requiring a majority of the individually noisier sizes to each clear their own band.
             significant = [bool(c["n"]) and c["band"] == c["band"] and abs(c["mean"]) > c["band"]
                            for c in cells]
-            lobes = _leadlag_lobes(means, significant, lags)
+            lobes = _leadlag_lobes(means, significant, lags, [c["sd"] for c in cells])
             if lobes:
                 rows.append({"label": metric, "lobes": lobes})
         if rows:
@@ -1738,7 +1796,7 @@ def _leadlag_facets_from_overview(overview):
     return facets, lags
 
 
-def rq_leadlag_dots(facets, lags, title, dark=False):
+def rq_leadlag_dots(facets, lags, title, dark=False, order=None):
     """Lead-lag "timing" dot plot shared by RQ1 / RQ2 / Topology+Hub.
 
     One row per series; a dot sits at its peak lag on a lag axis centred at 0 — left of centre the
@@ -1748,7 +1806,7 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
     and hollow otherwise. A metric with two separated significant lobes (e.g. a lag and a lead) gets
     a dot for each, so its full timing shows rather than collapsing to one peak. `facets` is a list
     of {title, rows}; each row is {label, lobes:[{peak_lag, peak_value, lo_lag, hi_lag, significant}]}.
-    Metrics share one y order across facets. One facet renders a single panel, several a grid."""
+    Metrics share one y order across facets: `order` (labels, top first), else first appearance. One facet renders a single panel, several a grid."""
     palette = PALETTE_DARK if dark else PALETTE
     muted = MUTED_DARK if dark else MUTED
     if not facets or not lags:
@@ -1759,6 +1817,9 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
         for row in facet["rows"]:
             if row["label"] not in labels:
                 labels.append(row["label"])
+    if order is not None:
+        rank = {label: position for position, label in enumerate(order)}
+        labels.sort(key=lambda label: rank.get(label, len(rank)))  # stable: unranked ones stay last, as found
     cols = min(3, len(facets))
     rows_n = math.ceil(len(facets) / cols)
     titles = [facet["title"] for facet in facets] + [""] * (rows_n * cols - len(facets))
@@ -1767,8 +1828,6 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
                            vertical_spacing=.14 if rows_n > 1 else .1)
     for index, facet in enumerate(facets):
         r, c = index // cols + 1, index % cols + 1
-        # Prominent zero line: lag 0 (coincident) is the reference the eye reads leads/lags against.
-        figure.add_vline(x=0, line=dict(color=INK, width=1.5), row=r, col=c)
         for row in facet["rows"]:
             for lobe in row["lobes"]:
                 color = palette[0] if lobe["peak_value"] >= 0 else palette[3]
@@ -1785,9 +1844,10 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
                     marker=dict(size=6 + 16 * min(1.0, abs(lobe["peak_value"])),
                                 color=color if lobe["significant"] else "rgba(0,0,0,0)",
                                 line=dict(color=color, width=2)),
-                    customdata=[[lobe["peak_value"], lead, "✶" if lobe["significant"] else "n.s."]],
+                    customdata=[[lobe["peak_value"], lead, "✶" if lobe["significant"] else "n.s.",
+                                 f" ± {sd:.2f} SD" if (sd := lobe.get("peak_sd", float("nan"))) == sd else ""]],
                     hovertemplate=f"{facet['title']} · {row['label']}<br>peak r "
-                                  "%{customdata[0]:+.2f} (%{customdata[2]}) · %{customdata[1]}<extra></extra>",
+                                  "%{customdata[0]:+.2f}%{customdata[3]} (%{customdata[2]}) · %{customdata[1]}<extra></extra>",
                     showlegend=False), row=r, col=c)
     figure.update_xaxes(range=[lags[0] - .5, lags[-1] + .5], dtick=2 if len(lags) <= 21 else 5,
                         zeroline=False)
@@ -1795,18 +1855,28 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
     figure.update_yaxes(categoryorder="array", categoryarray=list(reversed(labels)), type="category",
                         range=[-.8, len(labels) - .2])  # pad so top/bottom dots clear the panel frame
     _theme(figure, title)
+    # Prominent zero line, over the grid and behind the dots: lag 0 is the reference for leads and lags.
+    figure.update_xaxes(zeroline=True, zerolinewidth=4, zerolinecolor=INK)
     figure.update_layout(height=max(320, 24 * len(labels) * rows_n + 150),
-                         margin=dict(l=170, r=30, t=70, b=70))
+                         margin=dict(l=170 if order is None else 290, r=30, t=70, b=70))
     for annotation in figure.layout.annotations:
         if annotation.text in titles and annotation.text:
             annotation.font = dict(family=SANS, size=12, color=muted)
     return apply_dark(figure) if dark else figure
 
 
-def leadlag_dots(overview, title, dark=False):
+def leadlag_dots(overview, title, dark=False, order=None):
     """Timing dot plot from an rq.lag_overview dict (shared by RQ1 / RQ2 / Topology+Hub): one panel
-    per task plus all-tasks, one dot per significant lobe of each series' mean-over-sizes profile."""
+    per task plus all-tasks, one dot per significant lobe of each series' mean-over-sizes profile.
+
+    `order` (predictor names, top first) sets the rows and shows predictor_alias names, to read the plot
+    next to coefficient_distributions."""
     facets, lags = _leadlag_facets_from_overview(overview)
+    if order is not None:
+        for facet in facets:
+            for row in facet["rows"]:
+                row["label"] = predictor_alias(row["label"])
+        return rq_leadlag_dots(facets, lags, title, dark=dark, order=[predictor_alias(name) for name in order])
     return rq_leadlag_dots(facets, lags, title, dark=dark)
 
 
@@ -1820,7 +1890,7 @@ def rq2_churn_summary(summary, dark=False):
 
     Colour is the late-training churn (mean over the last third of checkpoints) — low = roles have
     settled, high = prominence is still being reassigned. The in-cell text reads early→late so the
-    settling is visible directly, and hover adds the median and checkpoint count."""
+    settling is visible directly, with the SDs over checkpoints below, and hover adds the median and checkpoint count."""
     title = "RQ2 — hub reassignment: churn early → late (low late = roles settle)"
     cells, tasks, models = summary["cells"], summary["tasks"], summary["models"]
     if not cells:
@@ -1830,21 +1900,29 @@ def rq2_churn_summary(summary, dark=False):
     # Churn is in [0, 1]; most settles low, so stretch the scale to the data for contrast.
     finite = [v for row in late for v in row if v == v]
     vmax = max(.2, math.ceil(max(finite) * 10) / 10) if finite else 1.0
-    text = [["" if (t, m) not in cells else f"{cells[(t, m)]['early']:.2f}→{cells[(t, m)]['late']:.2f}"
-             for m in models] for t in tasks]
+    def cell_text(cell):
+        if cell is None:
+            return ""
+        means = f"{cell['early']:.2f}→{cell['late']:.2f}"
+        if math.isnan(cell["late_sd"]):  # one checkpoint per third: no SD
+            return means
+        return f"{means}<br>±{cell['early_sd']:.2f} ±{cell['late_sd']:.2f}"
+    text = [[cell_text(cells.get((t, m))) for m in models] for t in tasks]
     customdata = [[[cells.get((t, m), {}).get("early", float("nan")),
                     cells.get((t, m), {}).get("median", float("nan")),
-                    cells.get((t, m), {}).get("n", 0)] for m in models] for t in tasks]
+                    cells.get((t, m), {}).get("n", 0), cells.get((t, m), {}).get("early_sd", float("nan")),
+                    cells.get((t, m), {}).get("late_sd", float("nan"))] for m in models] for t in tasks]
     figure = go.Figure(go.Heatmap(
         z=late, x=[_size_label(m) for m in models], y=tasks, zmin=0, zmax=vmax,
         colorscale="Blues", colorbar=dict(title="late churn"), text=text, texttemplate="%{text}",
         customdata=customdata,
-        hovertemplate="%{y} · %{x}<br>late churn %{z:.2f} (early %{customdata[0]:.2f})"
+        hovertemplate="%{y} · %{x}<br>late churn %{z:.2f} ± %{customdata[4]:.2f} SD "
+                      "(early %{customdata[0]:.2f} ± %{customdata[3]:.2f})"
                       "<br>median %{customdata[1]:.2f} · %{customdata[2]} checkpoints<extra></extra>"))
     figure.update_xaxes(type="category", title_text="model size")
     figure.update_yaxes(type="category", autorange="reversed")
     _theme(figure, title)
-    figure.update_layout(height=max(260, 32 * len(tasks) + 170), margin=dict(l=130, r=20, t=60, b=46))
+    figure.update_layout(height=max(260, 44 * len(tasks) + 170), margin=dict(l=130, r=20, t=60, b=46))
     return apply_dark(figure) if dark else figure
 
 

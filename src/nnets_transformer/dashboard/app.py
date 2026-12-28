@@ -692,7 +692,7 @@ def create_app(repository, config, job=None):
             if comp.empty:
                 continue
             agg = comp.groupby("step").value.agg(q25=lambda s: s.quantile(.25), median="median",
-                                                 mean="mean", q75=lambda s: s.quantile(.75)).reset_index()
+                                                 mean="mean", sd="std", q75=lambda s: s.quantile(.75)).reset_index()
             summaries[m] = agg.merge(axis_cols, on="step", how="left")
             del comp, agg
         try:
@@ -935,8 +935,8 @@ def create_app(repository, config, job=None):
         return banner, figure
 
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
-                  Output("rqth-lag-dots", "figure"), Output("rqth-equations", "children"),
-                  Output("reg-ev-overall", "figure"), Output("reg-ev-grid", "figure"),
+                  Output("rqth-equations", "children"),
+                  Output("reg-ev-overall", "figure"),
                   *selection, Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("rqth-maxlag", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq_topo_hub")
@@ -948,18 +948,14 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update, no_update, no_update
+            return note, no_update, no_update, no_update
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
         grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
         regression = grid["regression"]
         table = figures.rq1_regression_table(regression, dark=dark)
-        dots = figures.leadlag_dots(rq.lag_overview(grid["crosscorr"]),
-                                    "Topology + hub lead-lag timing with the score", dark)
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
-        contrib = rq.coefficient_contributions(grid)
-        ev_overall = figures.explained_variance_overall(contrib, dark=dark)
-        ev_grid = figures.explained_variance_grid(contrib, dark=dark)
+        ev_overall = figures.explained_variance_overall(rq.coefficient_contributions(grid), dark=dark)
         live = regression["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
@@ -968,11 +964,12 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, dots, equations, ev_overall, ev_grid
+        return banner, table, equations, ev_overall
 
     # Listens to the poll's `disabled`, which reg_fit_factors_view sets once the all-threshold fits behind
     # the SDs are there: drawn at once without them, then again with them.
     @app.callback(Output("reg-fit-quality", "figure"), Output("reg-fit-quality-note", "children"),
+                  Output("reg-ev-grid", "figure"),
                   *selection[:3], Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("reg-fit-poll", "disabled"), Input("theme", "data"), Input("tabs", "value"),
                   State("rqth-maxlag", "value"))
@@ -995,44 +992,54 @@ def create_app(repository, config, job=None):
         if spread is None:
             note += (" The per-task SDs could not be computed." if "error" in result else
                      " The per-task SDs appear once every threshold is fitted.")
-        return figures.rq1_fit_quality(fit, spread, dark=theme == "dark"), note
+        ev_grid = figures.explained_variance_grid(
+            rq.coefficient_contributions(grid), result.get("contribution_sd", {}).get((score, prewhiten, replacement)),
+            dark=theme == "dark")
+        return figures.rq1_fit_quality(fit, spread, dark=theme == "dark"), note, ev_grid
 
     @app.callback(Output("rqth-coefs", "figure"), Output("rqth-coef-note", "children"),
-                  Output("rqth-coef-poll", "disabled"),
+                  Output("rqth-coef-poll", "disabled"), Output("rqth-lag-dots", "figure"),
                   *selection[:3], Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("rqth-coef-scope", "value"), Input("rqth-coef-poll", "n_intervals"),
-                  Input("theme", "data"), Input("tabs", "value"), State("rqth-maxlag", "value"))
+                  Input("theme", "data"), Input("tabs", "value"), Input("rqth-maxlag", "value"))
     @logged("rqth_coefs")
     def rqth_coefs_view(export_id, trajectory_id, threshold, score, prewhiten, scope, _tick, theme,
                         active_tab, max_lag):
         if active_tab != "rq_topo_hub":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
+        if not repository.available(export_id, "trajectory_features"):
+            raise dash.exceptions.PreventUpdate
         dark = theme == "dark"
+        replacement = selected_replacement(export_id, trajectory_id)
+        grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
+        selected = rq.setting_coefficients(grid["regression"], threshold, replacement)
 
         def message(text):
             figure = figures.empty(title, text)
             return figures.apply_dark(figure) if dark else figure
+
+        def lag_dots(pooled):
+            """Lead-lag timing at the selected setting, with the rows in the order of the coefficient plot."""
+            return figures.leadlag_dots(rq.lag_overview(grid["crosscorr"]),
+                                        "Topology + hub lead-lag timing with the score", dark, order=list(pooled["coefs"]))
 
         if scope == "all":
             title = "Coefficient distributions · all thresholds and replacements"
             result = all_coefficients(grid_manifests())
             if "error" in result:
                 return (message("Could not compute the coefficients"),
-                        html.Span(result["error"], className="warn"), True)
+                        html.Span(result["error"], className="warn"), True, lag_dots(selected))
             if "pooled" not in result:
                 done, total = result.get("progress", (0, 0))
-                return message("Fitting every threshold × replacement (a few minutes, once)… "
-                               + (f"{done} of {total} runs" if total else "")), "", False
+                return (message("Fitting every threshold × replacement (a few minutes, once)… "
+                                + (f"{done} of {total} runs" if total else "")), "", False, lag_dots(selected))
             pooled = result["pooled"][score, prewhiten]
         else:
-            replacement = selected_replacement(export_id, trajectory_id)
             title = f"Coefficient distributions · threshold {threshold:g} · {replacement}"
-            # The lag only keys the cache here, so this reuses the grid behind the table.
-            grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
-            pooled = rq.setting_coefficients(grid["regression"], threshold, replacement)
+            pooled = selected
         return (figures.coefficient_distributions(pooled, title, dark=dark),
-                figures.coefficient_note(pooled, scope), True)
+                figures.coefficient_note(pooled, scope), True, lag_dots(pooled))
 
     @app.callback(Output("reg-fit-factors", "figure"), Output("reg-fit-note", "children"),
                   Output("reg-fit-poll", "disabled"),
@@ -1062,7 +1069,8 @@ def create_app(repository, config, job=None):
         summaries = rq.fit_vs_factors(result["fits"], score, prewhiten, threshold, replacement)
         note = html.Span(f"Mean adjusted R² over (task, size) settings; each factor holds the other knobs at "
                          f"threshold {threshold:g} · {replacement} · {labels.get(score, score)} · {prewhiten}. "
-                         f"Task bars and bands: ± 1 SD over model sizes. Dark line and band: mean ± 1 SD of the "
+                         f"Boxes: one point per model size, dashed diamond = mean ± 1 SD. Task "
+                         f"bands: ± 1 SD over model sizes. Dark line and band: mean ± 1 SD of the "
                          f"task means. Undefined fits count as 0.", className="note")
         return figures.fit_factor_grid(summaries, labels, dark=dark), note, True
 
@@ -1162,7 +1170,7 @@ def create_app(repository, config, job=None):
             out = rq.topology_hub_coefficients(
                 repository, pooling_scores, rq.PREWHITEN_METHODS,
                 progress=lambda done, total: result.update(progress=(done, total)))
-            result["pooled"], result["fits"] = out["pooled"], out["fits"]
+            result.update(out)
         except Exception as exc:
             result["error"] = f"Could not compute the coefficients: {exc}"
             if job is not None:

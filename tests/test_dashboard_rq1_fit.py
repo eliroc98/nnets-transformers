@@ -74,6 +74,73 @@ class RQ1FitQuality(unittest.TestCase):
         by_perf = [t for t in figure.data if t.name == figures.MEAN_NAME][1]
         self.assertEqual([count for _, count in by_perf.customdata], [2, 2, 2, 2])  # so every bin has an SD
 
+    def test_explained_variance_sds(self):
+        import numpy as np
+        from nnets_transformer.analysis import timeseries as ts
+        from nnets_transformer.dashboard import figures, rq
+        rng = np.random.default_rng(0)
+        x = {"num_edges": rng.normal(size=40), "density": rng.normal(size=40)}
+        y = x["num_edges"] - .5 * x["density"] + rng.normal(size=40)
+        for method in rq.PREWHITEN_METHODS:
+            result = ts.standardized_ols(y, x, method)
+            parts = rq._fit_contributions(result, x, method)
+            for name, coef in zip(result["names"], result["coef"]):  # same correlation as the per-setting plot
+                self.assertAlmostEqual(parts[name], coef * rq._cross_correlation(x[name], y, 0, method)["lag0"])
+        models = MODELS[:2]
+        grid = {"regression": {"cells": {("a", models[0]): {"coef": {"num_edges": .5, "density": float("nan")}},
+                                         ("a", models[1]): {"coef": {"num_edges": .1, "density": .4}}},
+                               "models": models, "tasks": ["a"]},
+                "crosscorr": {"lags": [0], "per_task": {"a": [{"model": m, "metric": p, "values": [1.0]}
+                                                             for m in models for p in ("num_edges", "density")]}}}
+        contrib = rq.coefficient_contributions(grid)
+        self.assertAlmostEqual(dict(contrib["overall"])["density"], .2)  # left out of one setting: 0 there
+        self.assertAlmostEqual(contrib["overall_sd"]["density"], .4 / 2 ** .5)
+        overall = figures.explained_variance_overall(contrib)
+        self.assertEqual(len(overall.data[0].error_x.array), 2)
+        spread = {("a", m): {"num_edges": .1, "density": 50.0} for m in models}
+        figure = figures.explained_variance_grid(contrib, spread, dark=True)
+        self.assertTrue(all(all(math.isfinite(sd) for sd in t.error_x.array) for t in figure.data))
+        self.assertLess(figure.layout.xaxis2.range[1], 6)  # a huge SD does not flatten the bars
+        self.assertIsNone(figures.explained_variance_grid(contrib).data[0].error_x.array)
+
+    def test_leadlag_rows_follow_the_coefficient_order(self):
+        from nnets_transformer.dashboard import figures
+        def cell(value):
+            return [{"mean": value, "sd": .1, "n": 3, "band": .1}]
+        metrics = ["num_edges", "density", "pagerank (mean)"]
+        # num_edges is undefined in the first panel, so first appearance would put it last.
+        overview = {"lags": [0], "metrics": metrics, "panels": [
+            ("a", {"num_edges": [{"mean": float("nan"), "sd": float("nan"), "n": 0, "band": float("nan")}],
+                   "density": cell(.5), "pagerank (mean)": cell(.4)}),
+            ("all tasks", {name: cell(.5) for name in metrics})]}
+        order = ["pagerank (mean)", "num_edges"]  # density has no coefficient: last
+        figure = figures.leadlag_dots(overview, "t", order=order)
+        self.assertEqual(list(figure.layout.yaxis.categoryarray)[::-1], ["Mean PageRank", "Number of edges", "Edge density"])
+        self.assertTrue(all(axis.zeroline and axis.zerolinewidth >= 3 for axis in figure.select_xaxes()))
+
+    def test_sds_of_other_averaged_plots(self):
+        import numpy as np
+        from nnets_transformer.dashboard import figures, rq
+        self.assertAlmostEqual(rq._nan_summary([.1, .3, float("nan")], [.2, .2, .2])["sd"], .2 / 2 ** .5)
+        trends = {"metrics": ["num_edges"], "tasks": ["a"], "series": {("num_edges", "a"): [
+            {"model": MODELS[0], "steps": [0, 1, 2, 4], "values": np.array([9, 1, 2, 3.])},
+            {"model": MODELS[1], "steps": [0, 1, 2], "values": np.array([9, 3, 2.])}]}}
+        mean = next(t for t in figures.topology_trend_grid(trends).data if t.name == "mean over sizes ± SD")
+        self.assertEqual((list(mean.x), list(mean.y)), ([1, 2], [2, 2]))  # shared checkpoints only
+        self.assertAlmostEqual(mean.customdata[0], 2 ** .5)
+        cells = {("a", MODELS[0]): {"early": .5, "late": .1, "early_sd": .2, "late_sd": .05, "median": .3, "n": 9}}
+        churn = figures.rq2_churn_summary({"cells": cells, "tasks": ["a"], "models": MODELS[:1]})
+        self.assertEqual(churn.data[0].text[0][0], "0.50→0.10<br>±0.20 ±0.05")
+        nan = float("nan")
+        cells["a", MODELS[0]].update(early_sd=nan, late_sd=nan)
+        churn = figures.rq2_churn_summary({"cells": cells, "tasks": ["a"], "models": MODELS[:1]})
+        self.assertEqual(churn.data[0].text[0][0], "0.50→0.10")
+        moves = figures.metric_comovement_heatmap({"metrics": ["x", "y"], "matrix": [[nan, nan], [.4, nan]],
+                                                   "sd": [[nan, nan], [.1, nan]]})
+        self.assertEqual(moves.data[0].text[1][0], "0.40<br>±0.10")
+        lobes = figures._leadlag_lobes([.1, .5], [False, True], [0, 1], [.2, .3])
+        self.assertEqual(lobes[0]["peak_sd"], .3)
+
     def test_every_task_line_and_point_has_a_threshold_sd(self):
         from nnets_transformer.dashboard import figures, rq
         fits = [{"task": task, "model": model, "threshold": t, "replacement": r, "score": "margin", "method": "ar1",
@@ -106,8 +173,10 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertEqual(len({figures.ablation_label(r) for r in ablations}), 3)
         figure = figures.fit_factor_grid(summaries, dark=True)
         self.assertEqual(sum(t.name == figures.MEAN_NAME for t in figure.data), 3)  # all but "vs task"
-        bars = [t for t in figure.data if t.type == "bar"]
-        self.assertTrue(all(t.error_y.array is not None and len(set(t.x)) == len(t.x) for t in bars))
+        boxes = [t for t in figure.data if t.type == "box"]
+        self.assertEqual(len(boxes), 6)  # two tasks in each of vs ablation, vs task, vs score
+        self.assertTrue(all(t.boxmean == "sd" for t in boxes))
+        self.assertEqual((list(boxes[0].x), len(boxes[0].y)), ([0, 0, 1, 1, 2, 2], 6))  # one point per size
 
     def test_best_configuration_uses_the_same_settings_everywhere(self):
         from unittest import mock
@@ -133,6 +202,7 @@ class RQ1FitQuality(unittest.TestCase):
 
     def test_coefficient_distributions_pool_every_kept_coefficient(self):
         from nnets_transformer.dashboard import figures, rq
+        import numpy as np
         regression = _regression()
         pooled = rq.setting_coefficients(regression, .5, "zero")
         self.assertEqual((pooled["n_fits"], pooled["n_settings"]), (8, 8))  # constant-score setting has no fit
@@ -145,13 +215,21 @@ class RQ1FitQuality(unittest.TestCase):
         traces = {trace.name: trace for trace in figure.data}
         self.assertEqual(set(traces), {"all coefficients", "significant (|t| > 2)", "summary"})
         rows = {row[1]: list(row) for row in traces["summary"].customdata}
+        # Four significant fits each: num_edges (mean |coef| .3, tied with pagerank, canonical order) first;
+        # never significant: pagerank (median) (.225) before density (.2).
+        self.assertEqual(list(pooled["coefs"]), ["num_edges", "pagerank (mean)", "pagerank (median)", "density"])
         # num_edges: .5 with t = 3 in the four task-a fits, .1 with t = 1 in the four task-b fits.
-        self.assertEqual(rows["num_edges"][2:], ["+0.30", "+0.30", "100%", "8", "+0.50", "+0.50", "100%", "4",
-                                                 4, 0, 4, 8])
-        self.assertEqual(rows["density"][6:10], ["–", "–", "–", "0"])  # never significant
+        self.assertEqual(rows["num_edges"][2:], ["+0.30", "0.21", "+0.30", "100%", "8", "+0.50", "0.00", "+0.50", "100%",
+                                                 "4", 4, 0, 4, 8])
+        self.assertEqual(rows["density"][7:12], ["–", "–", "–", "–", "0"])  # never significant
         self.assertIn("<b>4 of 8</b> (50%)", [note.text for note in figure.layout.annotations])
-        full, part = (traces[name].y for name in ("all coefficients", "significant (|t| > 2)"))
-        self.assertTrue(all(p <= f + 1e-9 for f, p in zip(full, part) if f is not None))  # nested
+        for name in ("all coefficients", "significant (|t| > 2)"):  # each curve has its own peak height
+            self.assertAlmostEqual(max(y for y in traces[name].y[:403]), 3.8)  # num_edges: top row, y = 3
+        grid = np.linspace(-1, 1, 401)
+        values = np.array([-.2, -.1, 0, .1, .2, 5.0])
+        self.assertAlmostEqual(figures._densities(values, values[:1], grid)[1].max(), 1)
+        self.assertEqual(figures._densities(values, values[5:], grid)[1].max(), 0)  # off the axis: not drawn
+        self.assertEqual(figures._densities(values, values[:0], grid)[1].max(), 0)
         # An extreme fit is off the axis but still in the mean, and the dark theme builds.
         regression["cells"][("b", MODELS[0])]["coef"]["num_edges"] = 1e6
         extreme = rq.setting_coefficients(regression, .5, "zero")
