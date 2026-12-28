@@ -378,6 +378,16 @@ def create_app(repository, config, job=None):
                              className="tab-pad", style={"width": "55%"}),
                     _panel("rqth-table", "Topology + hub → behavior regression (table)",
                            _help("rq1_regression"), html.Div(id="rqth-table", className="rq-table-wrap")),
+                    _panel("rqth-coefs", "Coefficient distributions (magnitude and sign)",
+                           _help("rqth_coefficients"),
+                           html.Div([html.Label("Pool over tasks and sizes, for"),
+                                     dcc.RadioItems(id="rqth-coef-scope", inline=True, value="selected",
+                                         options=[{"label": "selected threshold & replacement", "value": "selected"},
+                                                  {"label": "all settings (every threshold × replacement)",
+                                                   "value": "all"}])], className="field"),
+                           dcc.Interval(id="rqth-coef-poll", interval=3000, disabled=True),
+                           dcc.Graph(id="rqth-coefs"),
+                           html.Div(id="rqth-coef-note", className="note")),
                     _panel("rqth-lag-dots", "Topology + hub lead-lag timing",
                            dcc.Graph(id="rqth-lag-dots")),
                     _panel("rqth-equations", "Regression equations",
@@ -959,6 +969,43 @@ def create_app(repository, config, job=None):
             f"or another threshold.", className="warn")
         return banner, table, dots, equations
 
+    @app.callback(Output("rqth-coefs", "figure"), Output("rqth-coef-note", "children"),
+                  Output("rqth-coef-poll", "disabled"),
+                  *selection[:3], Input("score", "value"), Input("rqth-prewhiten", "value"),
+                  Input("rqth-coef-scope", "value"), Input("rqth-coef-poll", "n_intervals"),
+                  Input("theme", "data"), Input("tabs", "value"), State("rqth-maxlag", "value"))
+    @logged("rqth_coefs")
+    def rqth_coefs_view(export_id, trajectory_id, threshold, score, prewhiten, scope, _tick, theme,
+                        active_tab, max_lag):
+        if active_tab != "rq_topo_hub":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        dark = theme == "dark"
+
+        def message(text):
+            figure = figures.empty(title, text)
+            return figures.apply_dark(figure) if dark else figure
+
+        if scope == "all":
+            title = "Coefficient distributions · all thresholds and replacements"
+            result = all_coefficients(grid_manifests())
+            if "error" in result:
+                return (message("Could not compute the coefficients"),
+                        html.Span(result["error"], className="warn"), True)
+            if "pooled" not in result:
+                done, total = result.get("progress", (0, 0))
+                return message("Fitting every threshold × replacement (a few minutes, once)… "
+                               + (f"{done} of {total} runs" if total else "")), "", False
+            pooled = result["pooled"][score, prewhiten]
+        else:
+            replacement = selected_replacement(export_id, trajectory_id)
+            title = f"Coefficient distributions · threshold {threshold:g} · {replacement}"
+            # The lag only keys the cache here, so this reuses the grid behind the table.
+            grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
+            pooled = rq.setting_coefficients(grid["regression"], threshold, replacement)
+        return (figures.coefficient_distributions(pooled, title, points=scope != "all", dark=dark),
+                figures.coefficient_note(pooled, scope), True)
+
     @app.callback(Output("rq1-lag-metric-graph", "figure"),
                   *selection[:3], Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
                   Input("rq1-lag-metric", "value"), Input("theme", "data"), Input("tabs", "value"))
@@ -1037,6 +1084,28 @@ def create_app(repository, config, job=None):
             if job is not None:
                 job.event("callback_error", severity="ERROR", callback="rq1_best_config", message=str(exc),
                           traceback=traceback.format_exc())
+
+    # Fits at every threshold and replacement take minutes: started when first asked for, then kept.
+    pooling = {}
+
+    def run_pooling(result):
+        try:
+            result["pooled"] = rq.topology_hub_coefficients(
+                repository, tuple(o["value"] for o in SCORE_OPTIONS), rq.PREWHITEN_METHODS,
+                progress=lambda done, total: result.update(progress=(done, total)))
+        except Exception as exc:
+            result["error"] = f"Could not compute the coefficients: {exc}"
+            if job is not None:
+                job.event("callback_error", severity="ERROR", callback="rqth_coefs", message=str(exc),
+                          traceback=traceback.format_exc())
+
+    def all_coefficients(manifests):
+        """Shared result dict of the background job for these exports: progress, then pooled or error."""
+        with search_lock:
+            if pooling.get("manifests") != manifests:
+                pooling.update(manifests=manifests, result={})
+                threading.Thread(target=run_pooling, args=(pooling["result"],), daemon=True).start()
+            return pooling["result"]
 
     @app.callback(Output("rq1-best-config", "children"), Output("rq1-best-poll", "disabled"),
                   Input("rq1-best-poll", "n_intervals"), Input("refresh", "n_clicks"), Input("tabs", "value"))

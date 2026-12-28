@@ -726,6 +726,124 @@ def rq1_regression_table(regression, dark=False, significant_only=False):
     return html.Div([caption, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
 
 
+def _density(values, grid):
+    """Gaussian kernel density (Silverman bandwidth) of `values` on `grid`, scaled to a peak of 1."""
+    spread = np.subtract(*np.percentile(values, [75, 25])) / 1.34
+    scale = min(s for s in (values.std(ddof=1), spread, np.inf) if s > 0)
+    width = .9 * scale * len(values) ** -.2 if np.isfinite(scale) else 0
+    width = max(width, (grid[-1] - grid[0]) / 200)  # never narrower than the plot can draw
+    total = np.zeros(len(grid))
+    for chunk in np.array_split(values, len(values) // 2000 + 1):
+        total += np.exp(-.5 * ((grid[:, None] - chunk[None, :]) / width) ** 2).sum(axis=1)
+    return total / total.max() if total.max() > 0 else total
+
+
+MIN_DENSITY_POINTS = 5  # fewer coefficients are drawn as points only
+
+
+def _coefficient_limit(coefs):
+    """Half-width of the symmetric coefficient axis: the central 98% of all coefficients, or less when
+    a few extreme fits would otherwise squeeze every distribution into the middle."""
+    central = np.percentile(np.abs(np.concatenate(coefs)), 98)
+    widest = max(np.abs(np.percentile(values, [25, 75])).max() for values in coefs)
+    return max(1.05 * float(min(central, 2.5 * widest) if widest else central), .1)
+
+
+def coefficient_distributions(pooled, title, points=True, dark=False):
+    """Compact ridgelines of the standardized coefficients, one row per predictor on a shared axis.
+
+    `pooled` is rq.setting_coefficients / one entry of rq.topology_hub_coefficients. The curve is blue
+    right of zero and red left of it; bar = interquartile range, tick = median, diamond = mean, dots =
+    single (task, size) fits when `points`. Every curve has the same peak height. Extreme coefficients
+    fall outside the axis (_coefficient_limit); means, medians and counts use all of them."""
+    coefs = {name: values for name, values in pooled["coefs"].items() if len(values)}
+    if not coefs:
+        figure = empty(title, "No regression could be fitted for this selection")
+        return apply_dark(figure) if dark else figure
+    limit = _coefficient_limit(list(coefs.values()))
+    grid = np.linspace(-limit, limit, 401)  # odd, so zero is a grid point and the two fills meet there
+    middle = len(grid) // 2
+    fills = {"negative": ([], []), "positive": ([], [])}
+    dots, bars, medians, means = ([], [], []), ([], []), ([], []), ([], [], [])
+    figure, count = go.Figure(), len(coefs)
+    for index, (name, values) in enumerate(coefs.items()):
+        y = count - 1 - index
+        if len(values) >= MIN_DENSITY_POINTS:
+            height = y + .72 * _density(values, grid)
+            for side, part in (("negative", slice(0, middle + 1)), ("positive", slice(middle, None))):
+                x = grid[part]
+                fills[side][0].extend([x[0], *x, x[-1], None])
+                fills[side][1].extend([y, *height[part], y, None])
+        low, median, high = np.percentile(values, [25, 50, 75])
+        mean, positive, n = values.mean(), (values > 0).mean(), len(values)
+        t = pooled["t"][name]
+        n_pos, n_neg = int(((t > 2) & (values > 0)).sum()), int(((t < -2) & (values < 0)).sum())
+        # Everything drawn is clipped to the axis; hover and the text columns keep the real numbers.
+        bars[0].extend([*np.clip([low, high], -limit, limit), None]); bars[1].extend([y, y, None])
+        medians[0].append(float(np.clip(median, -limit, limit))); medians[1].append(y)
+        means[0].append(float(np.clip(mean, -limit, limit))); means[1].append(y)
+        means[2].append([name, mean, median, low, high, 100 * positive, n, n_pos, n_neg])
+        if points:
+            shown = np.abs(values) <= limit
+            dots[0].extend(values[shown]); dots[1].extend([y - .17] * int(shown.sum()))
+            dots[2].extend([name, task, _size_label(model), tv] for (task, model), tv, keep
+                           in zip(pooled["settings"][name], t, shown) if keep)
+        for x, text in ((1.065, f"{mean:+.2f}"), (1.135, f"{median:+.2f}"), (1.19, f"{100 * positive:.0f}%"),
+                        (1.24, f"{n}")):
+            figure.add_annotation(x=x, y=y, xref="paper", yref="y", text=text, showarrow=False,
+                                  xanchor="right", font=dict(family=SANS, size=11, color=INK))
+    for x, text in ((1.065, "mean"), (1.135, "median"), (1.19, "> 0"), (1.24, "fits")):
+        figure.add_annotation(x=x, y=count - .1, xref="paper", yref="y", text=text, showarrow=False,
+                              xanchor="right", yanchor="bottom", font=dict(family=SANS, size=11, color=MUTED))
+    figure.add_vline(x=0, line=dict(color=MUTED, width=1))
+    for (side, (x, y)), color in zip(fills.items(), (PALETTE[3], PALETTE[0])):
+        figure.add_trace(go.Scatter(x=x, y=y, mode="lines", line=dict(color=color, width=1, simplify=False), fill="toself",
+                                    fillcolor=_rgba(color, .35), name=f"{side} coefficients", hoverinfo="skip"))
+    if points:
+        figure.add_trace(go.Scatter(
+            x=dots[0], y=dots[1], mode="markers", name="one task × size", customdata=dots[2],
+            marker=dict(size=5, color=_rgba(MUTED, .55)),
+            hovertemplate="%{customdata[1]} · %{customdata[2]}<br>%{customdata[0]}: %{x:+.2f} "
+                          "(t = %{customdata[3]:.1f})<extra></extra>"))
+    figure.add_trace(go.Scatter(x=bars[0], y=bars[1], mode="lines", line=dict(color=INK, width=3),
+                                name="middle 50%", hoverinfo="skip"))
+    figure.add_trace(go.Scatter(x=medians[0], y=medians[1], mode="markers", name="median", hoverinfo="skip",
+                                marker=dict(symbol="line-ns", size=11, line=dict(color=INK, width=2))))
+    figure.add_trace(go.Scatter(
+        x=means[0], y=means[1], mode="markers", name="mean", customdata=means[2],
+        marker=dict(symbol="diamond", size=9, color=PALETTE[5], line=dict(color=INK, width=1)),
+        hovertemplate="<b>%{customdata[0]}</b><br>mean %{customdata[1]:+.2f} · median %{customdata[2]:+.2f}<br>"
+                      "middle 50%: %{customdata[3]:+.2f} to %{customdata[4]:+.2f}<br>"
+                      "%{customdata[5]:.0f}% positive of %{customdata[6]} fits<br>"
+                      "|t| > 2: %{customdata[7]} positive, %{customdata[8]} negative<extra></extra>"))
+    _theme(figure, title)
+    figure.update_xaxes(range=[-limit, limit], title_text="standardized coefficient")
+    figure.update_yaxes(tickvals=list(range(count)), ticktext=list(reversed(coefs)), range=[-.5, count + .4],
+                        showgrid=False)
+    figure.update_layout(height=32 * count + 170, margin=dict(l=170, r=215, t=80, b=50),
+                         legend=dict(orientation="h", x=0, y=1, yanchor="bottom"))
+    return apply_dark(figure) if dark else figure
+
+
+def coefficient_note(pooled, scope):
+    """What the distributions pool, and which predictors have no coefficient at all."""
+    left_out = [name for name, values in pooled["coefs"].items() if not len(values)]
+    text = f"{pooled['n_fits']} fits from {pooled['n_settings']} task × size settings"
+    if scope == "all":
+        text += (f", pooled over {pooled['n_thresholds']} thresholds and {pooled['n_replacements']} replacements; "
+                 "every fit counts once")
+    text += ". "
+    coefs = [values for values in pooled["coefs"].values() if len(values)]
+    if coefs:
+        outside = float((np.abs(np.concatenate(coefs)) > _coefficient_limit(coefs)).mean())
+        text += (f"{100 * outside:.1f}% of the coefficients are too extreme for the axis and not drawn; "
+                 "means, medians and percentages include them.")
+    if left_out:
+        text += (" Never kept in a fit (constant, or collinear with another predictor), so not drawn: "
+                 + ", ".join(left_out) + ".")
+    return text
+
+
 # One hue per topology metric in the equation view (mean and median of a metric share it). The
 # palette's last entry equals the muted grey used for non-significant terms, so it is left out and
 # the remaining hues are extended by a teal, a magenta and a coral.

@@ -90,6 +90,32 @@ class RQ1FitQuality(unittest.TestCase):
                       str(figures.rq1_best_configurations(best, {"normp": "P(correct)"})))
         self.assertIsNone(rq.best_threshold([]))
 
+    def test_coefficient_distributions_pool_every_kept_coefficient(self):
+        from nnets_transformer.dashboard import figures, rq
+        regression = _regression()
+        pooled = rq.setting_coefficients(regression, .5, "zero")
+        self.assertEqual((pooled["n_fits"], pooled["n_settings"]), (8, 8))  # constant-score setting has no fit
+        self.assertEqual(sorted(pooled["coefs"]["num_edges"]), [.1] * 4 + [.5] * 4)
+        self.assertEqual(list(pooled["coefs"]["density"]), [.2] * 4)  # aliased in task a: not counted
+        self.assertEqual({task for task, _ in pooled["settings"]["density"]}, {"b"})
+        figure = figures.coefficient_distributions(pooled, "t")
+        self.assertEqual(list(figure.layout.yaxis.ticktext)[::-1], list(pooled["coefs"]))
+        traces = {trace.name: trace for trace in figure.data}
+        mean = {row[0]: x for row, x in zip(traces["mean"].customdata, traces["mean"].x)}
+        self.assertAlmostEqual(mean["num_edges"], .3); self.assertAlmostEqual(mean["pagerank (mean)"], 0.0)
+        self.assertTrue(all(x <= 0 for x in traces["negative coefficients"].x if x is not None))
+        self.assertTrue(all(x >= 0 for x in traces["positive coefficients"].x if x is not None))
+        self.assertEqual(len(traces["one task × size"].x), 28)
+        # An extreme fit is off the axis but still in the mean, and the dark theme builds.
+        regression["cells"][("b", MODELS[0])]["coef"]["num_edges"] = 1e6
+        extreme = rq.setting_coefficients(regression, .5, "zero")
+        figure = figures.coefficient_distributions(extreme, "t", points=False, dark=True)
+        row = next(r for t in figure.data if t.name == "mean" for r in t.customdata if r[0] == "num_edges")
+        self.assertGreater(row[1], 1e5)
+        nothing = {"cells": {("c", MODELS[0]): regression["cells"][("c", MODELS[0])]}}
+        empty = rq.setting_coefficients(nothing, .5, "zero")
+        self.assertEqual(len(figures.coefficient_distributions(empty, "t").data), 0)
+
     def test_threshold_lines_share_task_colour(self):
         from nnets_transformer.dashboard import figures, rq
         points = [{"task": task, "model": model, "threshold": t, "adj_r2": .1 * i + t, "n": 50, "live": 1.0}

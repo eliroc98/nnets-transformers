@@ -63,6 +63,25 @@ HELP_TEXT = {
                 "and its p-value in the note. Settings are not independent across thresholds and "
                 "ablations, so compare the pattern across selectors rather than counting p-values.",
     },
+    "rqth_coefficients": {
+        "method": "The coefficients of the topology + hub regression in the table, collected by "
+                  "coefficient type over all tasks and model sizes. 'Selected threshold & replacement' "
+                  "uses only the fits in the table, one per (task, model size). 'All settings' refits the "
+                  "same regression at every threshold and replacement and pools all fits with equal "
+                  "weight. Score and prewhitening follow the selectors in both.",
+        "how": "Predictors and score are z-scored, so a coefficient is the change in the score, in "
+               "standard deviations, per standard deviation of the predictor with the others held "
+               "fixed; sizes are comparable across rows. A predictor counts only in the fits that kept "
+               "it (not constant, not collinear with an earlier one), so rows can rest on different "
+               "numbers of fits. Significance is not a filter here.",
+        "read": "Blue is the positive part of a distribution, red the negative part. The bar is the middle "
+                "50%, the tick the median and the diamond the mean; dots are single (task, size) fits. "
+                "A curve clearly on one side of zero means a consistent sign; one centred on zero means "
+                "the sign depends on the setting, even if single coefficients are large. All curves have "
+                "the same peak height, so compare positions and widths, not heights. Mean and median of "
+                "the same centrality are often strongly correlated: their coefficients can be large and "
+                "opposite, so read them together. When mean and median disagree, a few extreme fits "
+                "drive the mean. Pooled fits share the same runs, so they are not independent samples."},
     "rq1_threshold_fit": {
         "method": "The same topology → behavior regression as the table, refitted at every available "
                   "graph threshold for each (task, model size), at the selected ablation and behavioral "

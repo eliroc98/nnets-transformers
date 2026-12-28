@@ -301,10 +301,16 @@ def _topology_hub_columns(repository, export_id, trajectory_id, threshold, score
     data = _setting_columns(repository, export_id, trajectory_id, threshold, score)
     if data is None or not _has_values(data["y"]):
         return None
-    steps = data["steps"]
-    frame = pd.DataFrame({name: values for name, values in data["columns"].items()}, index=steps)
-    frame.insert(0, "__y__", data["y"])
-    churn = _elbow_churn_series(repository, export_id, trajectory_id, threshold)
+    design = _join_churn(data["steps"], data["y"], data["columns"],
+                         _elbow_churn_series(repository, export_id, trajectory_id, threshold))
+    return None if design is None else {**design, "live": data["live"]}
+
+
+def _join_churn(steps, y, columns, churn):
+    """{y, columns, steps} of the topology block plus {predictor: churn by step}, on the checkpoints
+    where everything is defined, or None when too few are left."""
+    frame = pd.DataFrame(dict(columns), index=steps)
+    frame.insert(0, "__y__", y)
     for name in HUB_CHURN_NAMES:
         if name in churn:
             frame[name] = churn[name].reindex(steps)
@@ -313,7 +319,7 @@ def _topology_hub_columns(repository, export_id, trajectory_id, threshold, score
         return None
     y = frame.pop("__y__").to_numpy(float)
     columns = {name: frame[name].to_numpy(float) for name in order_predictors(frame.columns)}
-    return {"y": y, "columns": columns, "steps": frame.index.tolist(), "live": data["live"]}
+    return {"y": y, "columns": columns, "steps": frame.index.tolist()}
 
 
 def grid_topology_hub(repository, threshold, replacement, method="ar1", max_lag=10, score="margin"):
@@ -362,6 +368,71 @@ def grid_topology_hub(repository, threshold, replacement, method="ar1", max_lag=
                   "live": float(np.mean(lives)) if lives else 1.0}
     crosscorr = {"tasks": tasks, "lags": lags or [], "per_task": per_task}
     return {"regression": regression, "crosscorr": crosscorr}
+
+
+def topology_hub_coefficients(repository, scores=("margin",), methods=("ar1",), progress=None):
+    """Kept coefficients of the grid_topology_hub regression at EVERY threshold and replacement.
+
+    Returns {(score, method): {"coefs": {predictor: array}, "t": {predictor: array}, "settings":
+    {predictor: [(task, model)]}, "n_fits": fits with at least one coefficient, and "n_settings",
+    "n_thresholds", "n_replacements" those fits come from}}.
+    Reads each trajectory once. `progress(done, total)` is called after each one."""
+    todo = [(row.task, row.model, row.export_id, name, tid)
+            for row in latest_full_exports(repository).itertuples()
+            for name, tid in _replacements(repository, row.export_id).items()]
+    found = {(score, method): [] for score in scores for method in methods}
+    for done, (task, model, export_id, replacement, tid) in enumerate(todo, 1):
+        designs = _threshold_designs(repository, export_id, tid)
+        churn = {}
+        if designs:
+            table = repository.churn_by_threshold(export_id, tid, ELBOW_QUANTILE)
+            for (threshold, metric), group in table.groupby(["threshold", "metric"]):
+                churn.setdefault(float(threshold), {})[hub_churn_name(metric)] = group.set_index("step").churn
+        for threshold, rows, columns in designs:
+            for score in scores:
+                column = score_column(score)
+                if column not in rows.columns or not _has_values(rows[column]):
+                    continue
+                design = _join_churn(rows.step.tolist(), rows[column].to_numpy(float), columns,
+                                     churn.get(threshold, {}))
+                if design is None:
+                    continue
+                for method in methods:
+                    result = ts.standardized_ols(design["y"], design["columns"], method)
+                    if result["kept"]:
+                        found[score, method].append(((task, model), threshold, replacement, result))
+        if progress is not None:
+            progress(done, len(todo))
+    return {key: _pool_coefficients(fits) for key, fits in found.items()}
+
+
+def _pool_coefficients(fits):
+    """Pool [((task, model), threshold, replacement, standardized_ols result)], one weight per fit."""
+    coefs, tstats, settings = {}, {}, {}
+    for setting, _, _, result in fits:
+        for name, coef, t in zip(result["names"], result["coef"], result["t"]):
+            coefs.setdefault(name, []).append(coef)
+            tstats.setdefault(name, []).append(t)
+            settings.setdefault(name, []).append(setting)
+    names = order_predictors(coefs)
+    coefs = {name: np.asarray(coefs[name], dtype=float) for name in names}
+    kept = {name: np.isfinite(coefs[name]) for name in names}
+    return {"coefs": {name: coefs[name][kept[name]] for name in names},
+            "t": {name: np.asarray(tstats[name], dtype=float)[kept[name]] for name in names},
+            "settings": {name: [s for s, keep in zip(settings[name], kept[name]) if keep] for name in names},
+            "n_fits": len(fits), "n_settings": len({fit[0] for fit in fits}),
+            "n_thresholds": len({fit[1] for fit in fits}), "n_replacements": len({fit[2] for fit in fits})}
+
+
+def setting_coefficients(regression, threshold, replacement):
+    """The same summary for one threshold/replacement, from a grid_topology_hub regression."""
+    fits = []
+    for setting, cell in regression["cells"].items():
+        names = list(cell["coef"])
+        result = {"names": names, "coef": [cell["coef"][n] for n in names], "t": [cell["t"][n] for n in names]}
+        if np.isfinite(result["coef"]).any():
+            fits.append((setting, threshold, replacement, result))
+    return _pool_coefficients(fits)
 
 
 def significant_hub_churn(repository, export_id, trajectory_id, threshold, score="margin",

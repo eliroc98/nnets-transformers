@@ -83,6 +83,16 @@ class JoinedTrajectories(unittest.TestCase):
             self.assertEqual(rows.final_jaccard.tolist(), [1, 1, 0, 0, 0, 1, 1])
             self.assertEqual(repo.select(eid, name, LATE, step=3).churn.tolist(), [1])
 
+    def test_churn_at_every_threshold_matches_the_joined_run(self):
+        for steps in (STEPS, {EARLY: [0, 2, 5], LATE: [1, 3, 4, 6]}):  # one join, then interleaved pieces
+            with tempfile.TemporaryDirectory() as root:
+                repo, eid = _export(root, steps=steps)
+                table = repo.churn_by_threshold(eid, LATE, .95)
+                joined = repo.select(eid, "trajectory_metric_features", LATE, threshold=.7, quantile=.95)
+                self.assertEqual(table.step.tolist(), joined.step.tolist())
+                self.assertTrue(pd.isna(table.churn[0]))
+                self.assertEqual(table.churn[1:].tolist(), joined.churn[1:].tolist())
+
     def test_phases_use_the_whole_run(self):
         repo, eid = _export(self.root)
         self.assertTrue(repo.select(eid, "hmm_regimes", LATE).empty)

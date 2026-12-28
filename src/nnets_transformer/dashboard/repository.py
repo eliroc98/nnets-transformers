@@ -333,6 +333,32 @@ class Repository:
             cached.update({m: set_dynamics(by_step) for m, by_step in sets.items()})
         return cached.get(metric, {})
 
+    def churn_by_threshold(self, export_id, trajectory_id, quantile):
+        """Hub churn (threshold, metric, step, churn) at every threshold, from few reads.
+
+        The recorded churn is kept wherever the previous checkpoint belongs to the same piece; only the
+        checkpoints that follow one from another piece are recomputed. select() recomputes all of a joined
+        run instead. The two agree except where components tie exactly at the elbow cut: which of them
+        count as hubs is then arbitrary (it follows row order), so either value is equally valid."""
+        pieces = [self._select(export_id, "trajectory_metric_features", tid,
+                               ["threshold", "metric", "step", "churn"], quantile=quantile).assign(piece=i)
+                  for i, tid in enumerate(self.pieces(export_id, trajectory_id))]
+        rows = pd.concat(pieces, ignore_index=True).sort_values(["threshold", "metric", "step"], ignore_index=True)
+        rows["churn"] = rows.churn.astype(float)
+        previous = rows.groupby(["threshold", "metric"])[["step", "piece"]].shift()
+        crossing = rows[previous.piece.notna() & (previous.piece != rows.piece)]
+        if len(crossing):
+            before = previous.step[crossing.index].astype(int)
+            steps = sorted({int(s) for s in (*crossing.step, *before)})
+            values = self._pieces_rows(export_id, "components", trajectory_id,
+                                       ["threshold", "metric", "step", "component", "value"], step=steps)
+            sets = {key: self._hub_sets(group, quantile) for key, group in values.groupby(["threshold", "metric"])}
+            for row in crossing.itertuples():
+                own = sets.get((row.threshold, row.metric), {})
+                pair = {step: own[step] for step in (before[row.Index], int(row.step)) if step in own}
+                rows.loc[row.Index, "churn"] = set_dynamics(pair)[int(row.step)][0] if len(pair) == 2 else None
+        return rows.drop(columns="piece")
+
     def _pieces_rows(self, export_id, name, trajectory_id, columns, **equal):
         return pd.concat([self._select(export_id, name, tid, columns, **equal)
                           for tid in self.pieces(export_id, trajectory_id)], ignore_index=True)
