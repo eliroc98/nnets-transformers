@@ -1150,6 +1150,59 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+def topology_trend_grid(trends, dark=False, log_x=True):
+    """RQ1 small multiples: rows = topology metric, columns = task; one line per model size per cell,
+    showing that metric's trajectory over training. Answers how topology evolves and whether the
+    trajectory differs by model size and task."""
+    metrics, tasks, series = trends["metrics"], trends["tasks"], trends["series"]
+    if not metrics or not tasks:
+        figure = empty("RQ1 — topology trajectories", "No settings with feature tables for this threshold / ablation.")
+        return apply_dark(figure) if dark else figure
+    models = sorted({entry["model"] for entries in series.values() for entry in entries}, key=model_size_key)
+    palette = PALETTE_DARK if dark else PALETTE
+    colors = {model: palette[index % len(palette)] for index, model in enumerate(models)}
+    figure = make_subplots(rows=len(metrics), cols=len(tasks), shared_xaxes=True,
+                           column_titles=list(tasks), row_titles=list(metrics),
+                           vertical_spacing=min(.03, .9 / len(metrics)), horizontal_spacing=.015)
+    seen = set()
+    for row_index, metric in enumerate(metrics, 1):
+        for col_index, task in enumerate(tasks, 1):
+            for entry in series.get((metric, task), []):
+                show = entry["model"] not in seen
+                seen.add(entry["model"])
+                figure.add_trace(go.Scatter(
+                    x=entry["steps"], y=entry["values"], mode="lines", name=_size_label(entry["model"]),
+                    legendgroup=entry["model"], showlegend=show, line=dict(color=colors[entry["model"]], width=1.3),
+                    hovertemplate=f"{metric} · {task} · {_size_label(entry['model'])}"
+                                  "<br>step %{x}<br>%{y:.3f}<extra></extra>"), row=row_index, col=col_index)
+    _theme(figure, "RQ1 — topology metric trajectories  (row = metric · column = task · line = model size)")
+    if log_x:
+        figure.update_xaxes(type="log")
+    figure.update_layout(height=max(360, 120 * len(metrics)), margin=dict(l=70, r=80, t=96, b=48),
+                         legend=dict(orientation="h", y=-.03, yanchor="top", x=0))
+    figure.update_annotations(font=dict(family=SANS, size=11))
+    return apply_dark(figure) if dark else figure
+
+
+def metric_comovement_heatmap(data, dark=False):
+    """RQ1 co-movement: lower-triangular metric×metric correlation of topology trajectories. Blue = the
+    two metrics rise and fall together, red = opposite. Answers which topology metrics move together."""
+    metrics, matrix = data["metrics"], data["matrix"]
+    if not metrics:
+        figure = empty("RQ1 — metric co-movement", "No settings for this selection.")
+        return apply_dark(figure) if dark else figure
+    text = [["" if (value is None or math.isnan(value)) else f"{value:.2f}" for value in row] for row in matrix]
+    figure = go.Figure(go.Heatmap(
+        z=matrix, x=metrics, y=metrics, zmin=-1, zmax=1, colorscale="RdBu", reversescale=True,
+        text=text, texttemplate="%{text}", textfont=dict(size=9), xgap=1, ygap=1,
+        hovertemplate="%{y} ↔ %{x}: %{z:.2f}<extra></extra>", colorbar=dict(title="r", thickness=12)))
+    _theme(figure, "RQ1 — metric co-movement (correlation of trajectories)")
+    figure.update_yaxes(autorange="reversed")
+    figure.update_xaxes(tickangle=-45)
+    figure.update_layout(height=max(360, 30 * len(metrics) + 170), margin=dict(l=170, r=20, t=90, b=170))
+    return apply_dark(figure) if dark else figure
+
+
 def _stars_by_row(z, bands):
     """Per-row significance stars: each row's own ±1.96/√n_eff band (bands differ by setting)."""
     return [[STAR if (v is not None and not math.isnan(v) and band == band and abs(v) > band) else ""

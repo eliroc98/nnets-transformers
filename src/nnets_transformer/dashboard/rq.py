@@ -864,6 +864,77 @@ def cross_setting_all(repository, threshold, replacement, axis="task", method="d
     return {"rows": rows, "cols": cols + ["all"] if cols else [], "cells": table}
 
 
+def topology_trends(repository, threshold, replacement):
+    """RQ1 trend small multiples: each topology metric's trajectory over training for every (task, size).
+
+    Returns {"metrics": ordered metric names present (from LAG_METRICS), "tasks": ordered tasks,
+    "series": {(metric, task): [{"model", "steps", "values"}] sorted by size}, "live": mean live}."""
+    series, tasks, lives = {}, set(), []
+    for row in latest_full_exports(repository).itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        data = None if tid is None else _setting_columns(repository, row.export_id, tid, threshold)
+        if data is None:
+            continue
+        lives.append(data["live"])
+        tasks.add(row.task)
+        for metric in LAG_METRICS:
+            if metric in data["columns"]:
+                series.setdefault((metric, row.task), []).append(
+                    {"model": row.model, "steps": data["steps"], "values": data["columns"][metric]})
+    for entries in series.values():
+        entries.sort(key=lambda entry: model_size_key(entry["model"]))
+    tasks = sorted(tasks, key=task_key)
+    metrics = [metric for metric in LAG_METRICS if any((metric, task) in series for task in tasks)]
+    return {"metrics": metrics, "tasks": tasks, "series": series,
+            "live": float(np.mean(lives)) if lives else 1.0}
+
+
+def _comovement_pairs(columns, method):
+    """{(a, b): lag-0 correlation} of every distinct metric pair's prewhitened trajectory in one setting."""
+    names = distinct_metrics(list(columns))
+    out = {}
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            out[(a, b)] = _cross_correlation(np.asarray(columns[a], float), np.asarray(columns[b], float),
+                                             0, method)["lag0"]
+    return out
+
+
+def metric_comovement(repository, threshold, replacement, method="ar1", scope="selected",
+                      export_id=None, trajectory_id=None):
+    """RQ1 co-movement: lower-triangular metric×metric correlation of topology-metric trajectories.
+
+    scope='selected' uses the one selected setting; scope='all' averages the pairwise correlation over
+    every grid setting. Returns {"metrics": ordered names, "matrix": lower-triangular (upper = NaN)}."""
+    if scope == "all":
+        accumulated = {}
+        for row in latest_full_exports(repository).itertuples():
+            tid = _representative_trajectory(repository, row.export_id, replacement)
+            data = None if tid is None else _setting_columns(repository, row.export_id, tid, threshold)
+            if data is None:
+                continue
+            for pair, value in _comovement_pairs(data["columns"], method).items():
+                accumulated.setdefault(pair, []).append(value)
+        pairs = {}
+        for pair, values in accumulated.items():
+            array = np.asarray(values, dtype=float)
+            pairs[pair] = float(np.nanmean(array)) if np.isfinite(array).any() else float("nan")
+        names = distinct_metrics(list({name for pair in pairs for name in pair}))
+    else:
+        data = None if export_id is None else _setting_columns(repository, export_id, trajectory_id, threshold)
+        if data is None:
+            return {"metrics": [], "matrix": []}
+        pairs = _comovement_pairs(data["columns"], method)
+        names = distinct_metrics(list(data["columns"]))
+    index = {name: position for position, name in enumerate(names)}
+    matrix = [[float("nan")] * len(names) for _ in names]
+    for (a, b), value in pairs.items():
+        if a in index and b in index:
+            low, high = sorted((index[a], index[b]))
+            matrix[high][low] = value  # lower triangle (row > col)
+    return {"metrics": names, "matrix": matrix}
+
+
 def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference", score="margin"):
     """RQ2: churn vs behavioral score, with their prewhitened cross-correlation."""
     mf = repository.select(export_id, "trajectory_metric_features", trajectory_id,

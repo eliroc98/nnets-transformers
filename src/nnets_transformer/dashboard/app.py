@@ -353,53 +353,26 @@ def create_app(repository, config, job=None):
                     className="tab-pad")]),
             dcc.Tab(label="RQ1 · Topology", value="rq1_topology", children=[
                 html.Div([
-                    html.P("Threshold and ablation are the global selectors above (ablation = the "
-                           "“Replacement” level). Everything here uses the oriented behavioral "
-                           "score (higher = better).", className="note"),
+                    html.P("How the topology metrics themselves evolve over training, and how consistent "
+                           "those trajectories are across tasks and model sizes. Threshold and ablation are "
+                           "the global selectors above; the regression of behaviour on topology now lives in "
+                           "the Regression tab.", className="note"),
                     html.Div(id="rq1-score-banner"),
                     html.Div(id="rq1-liveness", className="note"),
-                    html.Div([html.Label("Max lag (checkpoints)"),
-                              dcc.Slider(id="rq1-maxlag", min=1, max=20, step=1, value=20,
-                                         marks={1: "1", 5: "5", 10: "10", 15: "15", 20: "20"}),
-                              html.Label("Prewhiten"),
+                    html.Div([html.Label("Prewhiten (similarity plots)"),
                               dcc.RadioItems(id="rq1-prewhiten", inline=True, value="ar1",
                                   options=[{"label": "first difference", "value": "difference"},
                                            {"label": "AR(1) residual", "value": "ar1"},
-                                           {"label": "raw levels", "value": "none"}])],
+                                           {"label": "raw levels", "value": "none"}]),
+                              html.Label("Training axis"),
+                              dcc.RadioItems(id="rq1-trend-logx", inline=True, value="log",
+                                  options=[{"label": "log steps", "value": "log"},
+                                           {"label": "linear steps", "value": "linear"}])],
                              className="tab-pad", style={"width": "55%"}),
-                    _panel("rq1-table", "Topology → behavior regression (table)",
-                           _help("rq1_regression"),
-                           html.Div([html.Label("Predictors"),
-                                     dcc.RadioItems(id="rq1-table-predictors", inline=True, value="significant",
-                                         options=[{"label": "significant only", "value": "significant"},
-                                                  {"label": "all", "value": "all"}])], className="field"),
-                           html.Div(id="rq1-table", className="rq-table-wrap")),
-                    _panel("rq1-equations", "Regression equations",
-                           _help("rq1_equations"), html.Div(id="rq1-equations", className="rq-table-wrap")),
-                    _panel("rq1-fit-quality", "Fit (adjusted R²) vs model size and performance",
-                           _help("rq1_fit_quality"), dcc.Graph(id="rq1-fit-quality"),
-                           html.Div(id="rq1-fit-quality-note", className="note")),
-                    _panel("rq1-threshold-fit", "Fit (adjusted R²) vs graph threshold",
-                           _help("rq1_threshold_fit"),
-                           html.Div([html.Label("Prewhiten (this plot only)"),
-                                     dcc.RadioItems(id="rq1-threshold-prewhiten", inline=True, value="ar1",
-                                         options=[{"label": "first difference", "value": "difference"},
-                                                  {"label": "AR(1) residual", "value": "ar1"},
-                                                  {"label": "raw levels", "value": "none"}])]),
-                           html.Div(id="rq1-best-config", style={"margin": "10px 0"}),
-                           dcc.Interval(id="rq1-best-poll", interval=3000),
-                           dcc.Graph(id="rq1-threshold-fit")),
-                    _panel("rq1-crosscorr", "Lead-lag timing with the score",
-                           _help("rq1_crosscorr"), dcc.Graph(id="rq1-lag-dots"),
-                           html.Details([
-                               html.Summary("Full cross-correlation heatmaps (every lag)"),
-                               dcc.Graph(id="rq1-lag-overview"),
-                               html.Div([html.Label("Metric shown by model size"),
-                                         dcc.Dropdown(id="rq1-lag-metric", clearable=False, style={"width": "280px"},
-                                                      value="closeness_out (mean)", options=_options(rq.LAG_METRICS))],
-                                        className="field"),
-                               dcc.Graph(id="rq1-lag-metric-graph")], className="rq-drilldown")),
-                    _panel("rq1-pairs", "Topology metrics: similarity across tasks / sizes",
+                    _panel("rq1-trends", "Topology metric trajectories",
+                           dcc.Graph(id="rq1-trends"),
+                           question="How does each topology metric evolve over training, and does it differ by size and task?"),
+                    _panel("rq1-pairs", "Trajectory consistency across tasks and sizes",
                            _help("rq1_pairs"),
                            dcc.RadioItems(id="rq1-pairs-scope", inline=True, value="all",
                                options=[{"label": "all settings (aggregate)", "value": "all"},
@@ -407,7 +380,15 @@ def create_app(repository, config, job=None):
                            dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
                                options=[{"label": "across tasks (same size)", "value": "task"},
                                         {"label": "across sizes (same task)", "value": "model"}]),
-                           dcc.Graph(id="rq1-pairs"))], className="tab-pad")]),
+                           dcc.Graph(id="rq1-pairs"),
+                           question="Does a topology metric evolve the same way across tasks (and across sizes)?"),
+                    _panel("rq1-comovement", "Metric co-movement",
+                           dcc.RadioItems(id="rq1-comovement-scope", inline=True, value="selected",
+                               options=[{"label": "selected threshold & ablation", "value": "selected"},
+                                        {"label": "all settings (aggregate)", "value": "all"}]),
+                           dcc.Graph(id="rq1-comovement"),
+                           question="Which topology metrics rise and fall together during training?")],
+                    className="tab-pad")]),
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
                     html.Div([html.Label("Hub-set definition"),
@@ -914,43 +895,33 @@ def create_app(repository, config, job=None):
         banner = figures.missing_banner(missing, replacement, label)
         return tuple(banner if RQ_TABS[active_tab] == prefix else no_update for prefix in RQ_TABS.values())
 
-    @app.callback(Output("rq1-liveness", "children"), Output("rq1-table", "children"),
-                  Output("rq1-equations", "children"), Output("rq1-fit-quality", "figure"),
-                  Output("rq1-fit-quality-note", "children"),
-                  Output("rq1-lag-overview", "figure"), Output("rq1-lag-dots", "figure"),
-                  *selection, Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
-                  Input("rq1-table-predictors", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @functools.lru_cache(maxsize=8)
+    def rq1_trends(threshold, replacement, manifests):
+        return rq.topology_trends(repository, threshold, replacement)
+
+    @app.callback(Output("rq1-liveness", "children"), Output("rq1-trends", "figure"),
+                  *selection[:3], Input("rq1-trend-logx", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq1")
-    def rq1_view(export_id, trajectory_id, threshold, metric, index, score, max_lag, prewhiten,
-                 table_predictors, theme, active_tab):
+    def rq1_view(export_id, trajectory_id, threshold, log_x, theme, active_tab):
         if active_tab != "rq1_topology":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update, no_update, no_update, no_update
+            return note, no_update
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
-        grid = rq1_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
-        regression = grid["regression"]
-        table = figures.rq1_regression_table(regression, dark=dark,
-                                             significant_only=table_predictors == "significant")
-        equations = figures.rq1_equations(regression, prewhiten, dark=dark)
-        fit = rq.fit_quality(regression)
-        fit_figure = figures.rq1_fit_quality(fit, dark=dark)
-        fit_note = figures.rq1_fit_quality_note(fit)
-        overview = rq.lag_overview(grid["crosscorr"])
-        lag_overview = figures.rq1_lag_overview(overview, dark=dark)
-        lag_dots = figures.rq1_lag_dots(overview, dark=dark)
-        live = regression["live"]
+        trends = rq1_trends(threshold, replacement, grid_manifests())
+        figure = figures.topology_trend_grid(trends, dark=dark, log_x=log_x == "log")
+        live = trends["live"]
         banner = html.Span(
-            f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
-            f"live settings.", className="note") if live > .5 else html.Span(
+            f"Grid at threshold {threshold} · ablation {replacement} · {len(trends['tasks'])} tasks.",
+            className="note") if live > .5 else html.Span(
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, equations, fit_figure, fit_note, lag_overview, lag_dots
+        return banner, figure
 
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
                   Output("rqth-lag-dots", "figure"), Output("rqth-equations", "children"),
@@ -1056,17 +1027,25 @@ def create_app(repository, config, job=None):
                          f"Points are per-setting fits.", className="note")
         return figures.fit_factor_grid(summaries, labels, dark=dark), note, True
 
-    @app.callback(Output("rq1-lag-metric-graph", "figure"),
-                  *selection[:3], Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
-                  Input("rq1-lag-metric", "value"), Input("theme", "data"), Input("tabs", "value"))
-    @logged("rq1_lag_metric")
-    def rq1_lag_metric_view(export_id, trajectory_id, threshold, score, max_lag, prewhiten, lag_metric, theme, active_tab):
+    @functools.lru_cache(maxsize=8)
+    def rq1_comovement_grid(threshold, replacement, prewhiten, manifests):
+        return rq.metric_comovement(repository, threshold, replacement, prewhiten, "all")
+
+    @app.callback(Output("rq1-comovement", "figure"),
+                  *selection[:3], Input("rq1-prewhiten", "value"), Input("rq1-comovement-scope", "value"),
+                  Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq1_comovement")
+    def rq1_comovement_view(export_id, trajectory_id, threshold, prewhiten, scope, theme, active_tab):
         if active_tab != "rq1_topology":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
-        grid = rq1_grid(threshold, selected_replacement(export_id, trajectory_id), prewhiten, int(max_lag),
-                        score, grid_manifests())
-        return figures.rq1_lag_metric(grid["crosscorr"], lag_metric, dark=theme == "dark")
+        replacement = selected_replacement(export_id, trajectory_id)
+        if scope == "all":
+            data = rq1_comovement_grid(threshold, replacement, prewhiten, grid_manifests())
+        else:
+            data = rq.metric_comovement(repository, threshold, replacement, prewhiten, "selected",
+                                        export_id, trajectory_id)
+        return figures.metric_comovement_heatmap(data, dark=theme == "dark")
 
     @app.callback(Output("rq1-pairs", "figure"),
                   *selection[:3], Input("score", "value"), Input("rq1-prewhiten", "value"),
@@ -1157,39 +1136,6 @@ def create_app(repository, config, job=None):
                 pooling.update(manifests=manifests, result={})
                 threading.Thread(target=run_pooling, args=(pooling["result"],), daemon=True).start()
             return pooling["result"]
-
-    @app.callback(Output("rq1-best-config", "children"), Output("rq1-best-poll", "disabled"),
-                  Input("rq1-best-poll", "n_intervals"), Input("refresh", "n_clicks"), Input("tabs", "value"))
-    @logged("rq1_best_config")
-    def rq1_best_config(_tick, _refresh, active_tab):
-        if active_tab != "rq1_topology":
-            raise dash.exceptions.PreventUpdate
-        manifests = grid_manifests()
-        with search_lock:
-            if search.get("manifests") != manifests:
-                search.update(manifests=manifests, result={})
-                threading.Thread(target=run_search, args=(search["result"],), daemon=True).start()
-            result = search["result"]
-        if "error" in result:
-            return html.Span(f"Could not compute the best configuration: {result['error']}", className="warn"), True
-        if "best" not in result:
-            return html.Span("Searching every replacement × threshold × score for the best fit "
-                             "(about a minute, once)…", className="note"), False
-        labels = {o["value"]: o["label"].rstrip(" ↑") for o in SCORE_OPTIONS}
-        return figures.rq1_best_configurations(result["best"], labels), True
-
-    @app.callback(Output("rq1-threshold-fit", "figure"),
-                  *selection[:2], Input("score", "value"), Input("rq1-threshold-prewhiten", "value"),
-                  Input("theme", "data"), Input("tabs", "value"))
-    @logged("rq1_threshold_fit")
-    def rq1_threshold_view(export_id, trajectory_id, score, prewhiten, theme, active_tab):
-        if active_tab != "rq1_topology":
-            raise dash.exceptions.PreventUpdate
-        ready(export_id, trajectory_id)
-        current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
-        replacement = current.get("replacement_condition") or current.get("replacement")
-        points = threshold_fits(replacement, prewhiten, score, grid_manifests())
-        return figures.rq1_threshold_fit(points, prewhiten, rq.best_threshold(points), dark=theme == "dark")
 
     @app.callback(Output("rq2-turnover", "figure"), Output("rq2-turnover-table", "children"),
                   Output("rq2-turnover-equations", "children"),
