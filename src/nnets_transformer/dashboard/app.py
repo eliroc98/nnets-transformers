@@ -179,7 +179,7 @@ def create_app(repository, config, job=None):
             def inner(*args, **kwargs):
                 started = time.perf_counter()
                 try:
-                    return function(*args, **kwargs)
+                    return figures.fit_all_titles(function(*args, **kwargs))
                 except dash.exceptions.PreventUpdate:
                     raise
                 except Exception as exc:
@@ -857,7 +857,8 @@ def create_app(repository, config, job=None):
             behavior.setdefault(meta.get("task"), (units[0] if units else "score units", {}))[1][name] = rows
         log = bool(log_x and "log" in log_x)
         overlay = figures.compare(series, column, axis or "step", log)
-        facets = figures.behavior_facets(behavior, axis or "step", log)
+        facets = figures.behavior_facets(behavior, axis or "step", log,
+                                         {name: figures._line_color(i) for i, name in enumerate(series)})
         if theme == "dark":
             figures.apply_dark(overlay), figures.apply_dark(facets)
         if series:

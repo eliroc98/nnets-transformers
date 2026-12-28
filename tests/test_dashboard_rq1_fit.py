@@ -141,6 +141,46 @@ class RQ1FitQuality(unittest.TestCase):
         lobes = figures._leadlag_lobes([.1, .5], [False, True], [0, 1], [.2, .3])
         self.assertEqual(lobes[0]["peak_sd"], .3)
 
+    def test_trajectories_have_distinct_colors_and_a_shaded_median_and_sd(self):
+        import numpy as np
+        from nnets_transformer.dashboard import figures
+        median, sd = figures.rolling_spread([1, 2, 9, float("nan"), 3], window=3)
+        self.assertEqual(median[1], 2)
+        self.assertAlmostEqual(sd[1], np.std([1, 2, 9], ddof=1))
+        self.assertTrue(np.isnan(median[3]) and np.isnan(sd[3]))  # no shading where the line is undefined
+        models = [f"EleutherAI/pythia-{n}m" for n in range(10, 20)]
+        steps = [0, *(2 ** i for i in range(12))]
+        trends = {"metrics": ["betweenness (median)"], "tasks": ["a"], "series": {("betweenness (median)", "a"): [
+            {"model": m, "steps": steps, "values": np.arange(13.) * i} for i, m in enumerate(models)]}}
+        for dark in (False, True):
+            figure = figures.topology_trend_grid(trends, dark=dark)
+            lines = {t.name: t for t in figure.data}
+            self.assertEqual(len({lines[figures._size_label(m)].line.color for m in models}), 10)
+            for model in models:
+                label = figures._size_label(model)
+                self.assertEqual(lines[f"{label} median ± SD"].fill, "toself")
+                self.assertTrue(lines[f"{label} median"].line.color.startswith("rgba("))
+                self.assertNotIn(0, lines[f"{label} median"].x)  # step 0 has no place on the log axis
+            self.assertIn("median over sizes", lines)
+
+    def test_titles_wrap_to_their_panel(self):
+        from dash import dcc, html
+        from plotly.subplots import make_subplots
+        from nnets_transformer.dashboard import figures
+        figure = make_subplots(rows=4, cols=1, row_titles=["closeness_out (median)"] * 4)
+        long = "turnover of the hub set (1 minus Jaccard to the previous checkpoint)"
+        figure.update_yaxes(title_text=long, row=1, col=1)
+        figure.update_layout(height=480, margin=dict(t=40, b=40, r=20), legend=dict(orientation="h", y=-.01))
+        figures.fit_all_titles((None, html.Div([dcc.Graph(figure=figure)])))
+        self.assertIn("<br>", figure.layout.yaxis.title.text)
+        self.assertEqual(figure.layout.yaxis.title.text.replace("<br>", " "), long)
+        self.assertTrue(figure.layout.yaxis.automargin)
+        self.assertEqual(figure.layout.annotations[0].text, "closeness_out<br>(median)")
+        self.assertGreater(figure.layout.margin.r, 20)
+        self.assertLess(figure.layout.legend.y, -.05)
+        before = figure.to_json()
+        self.assertEqual(figures.fit_titles(figure).to_json(), before)
+
     def test_every_task_line_and_point_has_a_threshold_sd(self):
         from nnets_transformer.dashboard import figures, rq
         fits = [{"task": task, "model": model, "threshold": t, "replacement": r, "score": "margin", "method": "ar1",

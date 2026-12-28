@@ -6,11 +6,13 @@ marker on log axes, and display limits that never alter full-graph metrics.
 """
 import math
 import re
+import textwrap
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from dash import html
+from dash.development.base_component import Component
 from plotly.subplots import make_subplots
 
 from nnets_transformer.analysis.longitudinal import checkpoint_similarity
@@ -28,6 +30,11 @@ INIT_LABEL = "step 0 (initialization)"
 # Calm, paper-friendly palette so a metric's median/mean/IQR read as one colour across panels.
 PALETTE = ("#3d5a80", "#9b5523", "#4f7942", "#8a3b4a", "#5b7c99", "#b08900", "#6a5acd", "#7a7266")
 PALETTE_DARK = ("#6b8cc0", "#d98a4e", "#7fb069", "#d98a9b", "#8fb3cc", "#e0c060", "#a99ae0", "#b8ae9e")
+# Trajectory lines: ten colours (one per model size, never cycled) chosen for the largest minimum pairwise
+# distance, also under simulated red-green colour blindness, on the light and the dark page.
+LINE_PALETTE = ("#4f15ad", "#b76b1c", "#0ec7de", "#cc206f", "#a4c025", "#c06af7", "#5e5303", "#f78c9e", "#6071aa", "#772151")
+LINE_PALETTE_DARK = ("#635aea", "#a24e10", "#40d1f7", "#f771a0", "#d4f729", "#b688fe", "#91921f", "#f3ae58", "#237961", "#b334ad")
+SPREAD_WINDOW = 9  # checkpoints in the centred window of a line's rolling median and SD
 INK = "#201c17"
 MUTED = "#7a7266"
 GRID = "#e3ded3"
@@ -66,7 +73,7 @@ def _hex_rgb(color):
 
 # Light-theme colours that builders set explicitly on traces/shapes -> their dark counterparts.
 _DARK_RGB = {_hex_rgb(light): _hex_rgb(dark) for light, dark in
-             (*zip(PALETTE, PALETTE_DARK), (INK, INK_DARK), (MUTED, MUTED_DARK), (GRID, GRID_DARK))}
+             (*zip(PALETTE, PALETTE_DARK), *zip(LINE_PALETTE, LINE_PALETTE_DARK), (INK, INK_DARK), (MUTED, MUTED_DARK), (GRID, GRID_DARK))}
 
 # White-midpoint / white-floor scales glare on a dark page: give them a floor near the page tone.
 _DARK_FLOOR = "#2a261f"
@@ -182,6 +189,115 @@ def _style_axis(figure, log_x, zero_at, title, rows):
                          annotation_position="top right", annotation_font_size=10)
 
 
+ASSUMED_WIDTH = 1000  # px; plots are as wide as the page, so horizontal titles wrap for a modest window
+
+
+def _wrap(text, pixels, size):
+    """Break a title at spaces so that each line fits in `pixels`; text with its own breaks is kept."""
+    if not text or "<" in text:
+        return text
+    return "<br>".join(textwrap.wrap(text, max(8, int(pixels / (.62 * size))), break_long_words=False,
+                                     break_on_hyphens=False))
+
+
+def _extent(domains, position):
+    """Share of the figure available to a title centred at `position`: its panel plus most of the gap
+    to the nearest neighbouring panel."""
+    domains = sorted({tuple(round(v, 6) for v in domain) for domain in domains})
+    start, end = min(domains, key=lambda d: (abs(sum(d) / 2 - position), d[1] - d[0]))
+    gaps = [d[0] - end for d in domains if d[0] >= end] + [start - d[1] for d in domains if d[1] <= start]
+    return end - start + .9 * min(gaps, default=0)
+
+
+def fit_titles(figure):
+    """Wrap axis, row and column titles to the space of their panel, and make room for the extra lines.
+
+    Applied to every dashboard figure just before it is sent. Idempotent. Bottom legends are moved
+    below the tick labels and the x-axis title."""
+    layout = figure.layout
+    height, margin = layout.height or 450, layout.margin
+    top, bottom = (80 if m is None else m for m in (margin.t, margin.b))
+    plot_height = max(60, height - top - bottom)
+    pixels = {"x": ASSUMED_WIDTH, "y": plot_height}
+    domains, bottom_lines = {}, 0
+    for name, axes in (("x", list(figure.select_xaxes())), ("y", list(figure.select_yaxes()))):
+        by_id = {axis.plotly_name.replace("axis", ""): axis for axis in axes}
+        domains[name] = [tuple(axis.domain or (0, 1)) for axis in axes if not axis.overlaying] or [(0, 1)]
+        for axis in axes:
+            if not axis.title.text:
+                continue
+            domain = by_id.get(axis.overlaying, axis).domain or (0, 1)
+            axis.title.text = _wrap(axis.title.text, _extent(domains[name], sum(domain) / 2) * pixels[name],
+                                    axis.title.font.size or 14)
+            axis.automargin = True
+            if name == "x":
+                bottom_lines = max(bottom_lines, axis.title.text.count("<br>") + 1)
+    right, extra_top = 0, 0
+    for note in layout.annotations:
+        if note.xref != "paper" or note.yref != "paper" or note.showarrow is not False or not note.text:
+            continue
+        size = note.font.size or 16
+        if note.textangle == 90 and note.x > .9:  # row title in the right margin
+            note.text = _wrap(note.text, _extent(domains["y"], note.y) * plot_height, size)
+            right = max(right, (note.text.count("<br>") + 1) * 1.3 * size + 12)
+        elif note.yanchor == "bottom" and note.xanchor == "center" and not note.textangle:  # column / panel title
+            note.text = _wrap(note.text, _extent(domains["x"], note.x) * ASSUMED_WIDTH, size)
+            if note.y > .98:
+                extra_top = max(extra_top, note.text.count("<br>") * 1.3 * size)
+    if right > (80 if margin.r is None else margin.r):
+        figure.update_layout(margin_r=right)
+    if extra_top and top < 60 + extra_top:
+        figure.update_layout(margin_t=top + extra_top, height=height + extra_top)
+    legend = layout.legend
+    if legend.orientation == "h" and legend.y is not None and legend.y < 0:
+        clearance = 30 + 20 * bottom_lines
+        figure.update_layout(legend=dict(y=max(-2, min(legend.y, -clearance / plot_height)), yanchor="top"))
+    return figure
+
+
+def fit_all_titles(value):
+    """fit_titles on every figure in a callback's return value, including graphs nested in components."""
+    if isinstance(value, go.Figure):
+        return fit_titles(value)
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            fit_all_titles(item)
+    elif isinstance(value, Component):
+        fit_all_titles(getattr(value, "figure", None))
+        fit_all_titles(getattr(value, "children", None))
+    return value
+
+
+def _line_color(index):
+    return LINE_PALETTE[index % len(LINE_PALETTE)]
+
+
+def rolling_spread(values, window=SPREAD_WINDOW):
+    """Centred rolling (median, sample SD) over checkpoints; undefined where the line itself is undefined."""
+    series = pd.Series(np.asarray(values, dtype=float))
+    rolling = series.rolling(window, center=True, min_periods=3)
+    return rolling.median().where(series.notna()).to_numpy(), rolling.std(ddof=1).where(series.notna()).to_numpy()
+
+
+def _spread_traces(x, values, color, group=None, name="", median=None, sd=None, width=2.6):
+    """[band, line]: shaded median ± SD and a translucent median, to be drawn beneath a trajectory.
+    Rolling over checkpoints unless `median` and `sd` are given."""
+    if median is None:
+        median, sd = rolling_spread(values)
+    median, sd = np.asarray(median, float), np.asarray(sd, float)
+    # The hover belongs to the measured line on top.
+    return [_sd_band(x, median, sd, color, .13, legendgroup=group, name=f"{name} median ± SD"),
+            go.Scatter(x=list(x), y=median, mode="lines", line=dict(color=_rgba(color, .4), width=width),
+                       name=f"{name} median", legendgroup=group, showlegend=False, hoverinfo="skip")]
+
+
+def _spread_key(figure, **place):
+    """One legend entry explaining the shading of every line in the figure."""
+    figure.add_trace(go.Scatter(x=[None], y=[None], mode="lines", line=dict(color=_rgba(MUTED, .45), width=6),
+                                name=f"shaded: rolling median ± SD ({SPREAD_WINDOW} checkpoints)",
+                                legendgroup="spread-key", hoverinfo="skip"), **place)
+
+
 def checkpoint_summary(checkpoints, threshold):
     """One row per checkpoint at the threshold; behavior is threshold-independent and deduplicated."""
     rows = checkpoints[checkpoints.threshold == threshold].sort_values("step")
@@ -203,9 +319,10 @@ def _metric_panel(figure, row, metric, summary, color, axis, log_x):
                                 customdata=summary.step, hovertemplate="step %{customdata}<br>q25 %{y}<extra>%{fullData.name}</extra>"),
                      row=row, col=1)
     sd = summary["sd"] if "sd" in summary else pd.Series(np.nan, index=summary.index)
+    figure.add_trace(_sd_band(x, summary["mean"], sd, color, .10, legendgroup=metric, name=f"{metric} mean ± SD"),
+                     row=row, col=1)
     figure.add_trace(go.Scatter(x=x, y=summary["mean"], mode="lines", line=dict(width=2.6, color=color),
                                 name=f"{metric} mean", legendgroup=metric, customdata=np.column_stack([summary.step, sd]),
-                                error_y=dict(type="data", array=sd.tolist(), color=_rgba(color, .35), thickness=1, width=0),
                                 hovertemplate="step %{customdata[0]}<br>mean %{y} ± %{customdata[1]:.3g} SD<extra>%{fullData.name}</extra>"), row=row, col=1)
     figure.add_trace(go.Scatter(x=x, y=summary["median"], mode="lines", opacity=.65,
                                 line=dict(width=1.3, color=color, dash="dot"), name=f"{metric} median",
@@ -222,7 +339,7 @@ def overview(checkpoints, threshold, metric_summaries=None, axis="step", log_x=T
     x, zero_at = axis_positions(x_raw, log_x)
     total = 4 + len(metrics)
     titles = ["Nodes (complete inventory vs active)", "Edges", "Density", behavior_label]
-    titles += [f"{m} — mean ± SD (bars), median and IQR across components" for m in metrics]
+    titles += [f"{m} — mean ± SD (light band), median and IQR (darker band) across components" for m in metrics]
     # The behavior panel carries all three score types: the unbounded margin (left axis, task units)
     # and the bounded capability scores P(correct) and accuracy (right axis, [0, 1]).
     specs = [[{"secondary_y": row == 4}] for row in range(1, total+1)]
@@ -230,26 +347,29 @@ def overview(checkpoints, threshold, metric_summaries=None, axis="step", log_x=T
                            vertical_spacing=max(.012, .04 - .004*len(metrics)), subplot_titles=titles)
     custom = np.stack([rows.step, rows.checkpoint.astype(str)], axis=-1)
     hover = "step %{customdata[0]} (%{customdata[1]})<br>%{y}<extra>%{fullData.name}</extra>"
-    def trace(column, name, row, secondary=False, **style):
+    def trace(column, name, row, color, secondary=False, width=2, dash=None):
         if column in rows and rows[column].notna().any():
+            for spread in _spread_traces(x, rows[column], color, column, name):
+                figure.add_trace(spread, row=row, col=1, secondary_y=secondary)
             figure.add_trace(go.Scatter(x=x, y=rows[column], name=name, mode="lines", customdata=custom,
-                                        hovertemplate=hover, **style), row=row, col=1, secondary_y=secondary)
-    trace("num_nodes", "nodes (inventory)", 1)
-    trace("active_nodes", "active nodes", 1, line_dash="dash")
-    trace("num_edges", "edges", 2)
-    trace("density", "density", 3)
-    trace("admissible_density", "admissible-pair density", 3, line_dash="dash")
-    trace("clean_score", "clean score", 4, line=dict(color=PALETTE[0], width=2.2))
-    trace("legacy_induction_loss", "legacy induction loss", 4, line_dash="dot")
-    trace("clean_normp", "capability: P(correct)", 4, secondary=True, line=dict(color=PALETTE[1], width=1.8))
-    trace("clean_accuracy", "capability: accuracy", 4, secondary=True,
-          line=dict(color=PALETTE[2], width=1.8, dash="dash"))
+                                        legendgroup=column, line=dict(color=color, width=width, dash=dash),
+                                        hovertemplate=hover), row=row, col=1, secondary_y=secondary)
+    trace("num_nodes", "nodes (inventory)", 1, LINE_PALETTE[0])
+    trace("active_nodes", "active nodes", 1, LINE_PALETTE[1], dash="dash")
+    trace("num_edges", "edges", 2, LINE_PALETTE[2])
+    trace("density", "density", 3, LINE_PALETTE[3])
+    trace("admissible_density", "admissible-pair density", 3, LINE_PALETTE[8], dash="dash")
+    trace("clean_score", "clean score", 4, LINE_PALETTE[0], width=2.2)
+    trace("legacy_induction_loss", "legacy induction loss", 4, LINE_PALETTE[6], dash="dot")
+    trace("clean_normp", "capability: P(correct)", 4, LINE_PALETTE[1], secondary=True, width=1.8)
+    trace("clean_accuracy", "capability: accuracy", 4, LINE_PALETTE[3], secondary=True, width=1.8, dash="dash")
+    _spread_key(figure, row=1, col=1)
     figure.update_yaxes(title_text="margin", row=4, col=1, secondary_y=False)
     if any(c in rows and rows[c].notna().any() for c in ("clean_normp", "clean_accuracy")):
         figure.update_yaxes(title_text="P(correct) · accuracy", range=[-.03, 1.03], showgrid=False,
                             row=4, col=1, secondary_y=True)
     for offset, metric in enumerate(metrics):
-        _metric_panel(figure, 5+offset, metric, metric_summaries[metric], PALETTE[offset % len(PALETTE)], axis, log_x)
+        _metric_panel(figure, 5+offset, metric, metric_summaries[metric], _line_color(offset), axis, log_x)
     if selected_step is not None and selected_step in set(rows.step):
         position = x[list(rows.step).index(selected_step)]
         figure.add_vline(x=position, line_color="#d62728", line_width=1.5)
@@ -274,19 +394,24 @@ def component_trajectories(components, metric, selected, axis="step", log_x=True
         rows["value"] = rows.groupby("step").value.rank(ascending=False, method="min")
     figure = go.Figure()
     zero_at, title = None, "Training step"
-    for component in selected:
+    for index, component in enumerate(selected):
         series = rows[rows.component == component].sort_values("step")
         if series.empty:
             continue
         x_raw, title = training_axis(series, axis)
         x, zero_here = axis_positions(x_raw, log_x)
         zero_at = zero_at or zero_here
+        color = _line_color(index)
+        figure.add_traces(_spread_traces(x, series.value, color, component, component))
         figure.add_trace(go.Scatter(x=x, y=series.value, mode="lines", name=component,
+                                    legendgroup=component, line=dict(color=color, width=1.8),
                                     customdata=series.step, hovertemplate="step %{customdata}<br>%{y}<extra>%{fullData.name}</extra>"))
     figure.update_xaxes(type="log" if log_x else "linear", title_text=title + (" (log scale)" if log_x else ""))
     if zero_at is not None:
         figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
     figure.update_yaxes(title_text=f"{metric} rank (1 = highest)" if ranks else metric, autorange="reversed" if ranks else True)
+    if figure.data:
+        _spread_key(figure)
     if not selected:
         figure.add_annotation(text="Pin components to follow them over training", showarrow=False, x=.5, y=.5, xref="paper", yref="paper")
     _theme(figure, f"Pinned component trajectories — {metric}")
@@ -327,12 +452,19 @@ def roles(role_rows, metric, axis_steps=None, log_x=True):
         return _theme(figure, f"Role dynamics — {metric}")
     x, zero_at = axis_positions(rows.step, log_x)
     members = np.stack([rows.step, [_member_label(m) for m in rows.members]], axis=-1)
+    figure.add_traces(_spread_traces(x, rows["size"], LINE_PALETTE[0], "upper-tail size", "upper-tail size"), rows=1, cols=1)
     figure.add_trace(go.Scatter(x=x, y=rows["size"], mode="lines", name="upper-tail size", customdata=members,
+                                legendgroup="upper-tail size", line=dict(color=LINE_PALETTE[0], width=1.8),
                                 hovertemplate="step %{customdata[0]} · size %{y}<br>members: %{customdata[1]}<extra></extra>"), row=1, col=1)
+    figure.add_traces(_spread_traces(x, rows.churn, LINE_PALETTE[1], "turnover (1 − Jaccard to previous)", "turnover (1 − Jaccard to previous)"), rows=2, cols=1)
     figure.add_trace(go.Scatter(x=x, y=rows.churn, mode="lines", name="turnover (1 − Jaccard to previous)", customdata=rows.step,
+                                legendgroup="turnover (1 − Jaccard to previous)", line=dict(color=LINE_PALETTE[1], width=1.8),
                                 hovertemplate="step %{customdata}<br>turnover %{y}<extra>%{fullData.name}</extra>"), row=2, col=1)
+    figure.add_traces(_spread_traces(x, rows.final_jaccard, LINE_PALETTE[2], "Jaccard with final checkpoint", "Jaccard with final checkpoint"), rows=2, cols=1)
     figure.add_trace(go.Scatter(x=x, y=rows.final_jaccard, mode="lines", name="Jaccard with final checkpoint", customdata=rows.step,
+                                legendgroup="Jaccard with final checkpoint", line=dict(color=LINE_PALETTE[2], width=1.8),
                                 hovertemplate="step %{customdata}<br>Jaccard %{y}<extra>%{fullData.name}</extra>"), row=2, col=1)
+    _spread_key(figure, row=1, col=1)
     _style_axis(figure, log_x, zero_at, "Training step", 2)
     _theme(figure, f"Role dynamics — {metric}")
     figure.update_layout(height=520, legend=dict(orientation="h", y=-.12))
@@ -369,17 +501,22 @@ def compare(series, column, axis="step", log_x=True, label=None):
     figure = go.Figure()
     zero_at = None
     title = "Training step"
-    for name, rows in series.items():
+    for index, (name, rows) in enumerate(series.items()):
         if column not in rows or rows[column].isna().all():
             continue
         x_raw, title = training_axis(rows, axis)
         x, zero_here = axis_positions(x_raw, log_x)
         zero_at = zero_at or zero_here
+        color = _line_color(index)
+        figure.add_traces(_spread_traces(x, rows[column], color, name, name))
         figure.add_trace(go.Scatter(x=x, y=rows[column], mode="lines", name=name, customdata=rows.step,
+                                    legendgroup=name, line=dict(color=color, width=1.8),
                                     hovertemplate="step %{customdata}<br>%{y}<extra>%{fullData.name}</extra>"))
     figure.update_xaxes(type="log" if log_x else "linear", title_text=title + (" (log scale)" if log_x else ""))
     if zero_at is not None:
         figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    if figure.data:
+        _spread_key(figure)
     if not series:
         figure.add_annotation(text="Add runs to compare", showarrow=False, x=.5, y=.5, xref="paper", yref="paper")
     _theme(figure, f"Compare runs — {label or column}")
@@ -387,18 +524,24 @@ def compare(series, column, axis="step", log_x=True, label=None):
     return figure
 
 
-def behavior_facets(series_by_task, axis="step", log_x=True):
-    """Behavioral scores per task in separate panels: units differ across tasks."""
+def behavior_facets(series_by_task, axis="step", log_x=True, colors=None):
+    """Behavioral scores per task in separate panels: units differ across tasks. `colors` maps a run
+    to its colour in the overlay above, so a run looks the same in both figures."""
     tasks = sorted(series_by_task)
     figure = make_subplots(rows=max(1, len(tasks)), cols=1, shared_xaxes=False,
                            subplot_titles=[f"{task} ({units})" for task, (units, _) in sorted(series_by_task.items())] or [""])
     for row, task in enumerate(tasks, 1):
         units, series = series_by_task[task]
-        for name, rows in series.items():
+        for index, (name, rows) in enumerate(series.items()):
             x_raw, _ = training_axis(rows, axis)
             x, _ = axis_positions(x_raw, log_x)
-            figure.add_trace(go.Scatter(x=x, y=rows.clean_score, mode="lines", name=f"{task}: {name}"), row=row, col=1)
+            color, label = (colors or {}).get(name, _line_color(index)), f"{task}: {name}"
+            figure.add_traces(_spread_traces(x, rows.clean_score, color, label, label), rows=row, cols=1)
+            figure.add_trace(go.Scatter(x=x, y=rows.clean_score, mode="lines", name=label, legendgroup=label,
+                                        line=dict(color=color, width=1.8)), row=row, col=1)
         figure.update_xaxes(type="log" if log_x else "linear", row=row, col=1)
+    if tasks:
+        _spread_key(figure, row=1, col=1)
     _theme(figure, "Behavioral scores by task")
     figure.update_layout(height=300*max(1, len(tasks)))
     return figure
@@ -1486,22 +1629,29 @@ def explained_variance_grid(contrib, spread=None, dark=False):
 
 def topology_trend_grid(trends, dark=False, log_x=True, title=None):
     """Small multiples: rows = metric, columns = task; one line per model size per cell, showing that
-    metric's trajectory over training, plus the mean ± SD over sizes at the checkpoints they share. Shared by RQ1 topology trends and the RQ2 churn/persistence grids."""
+    metric's trajectory over training above its rolling median ± SD, plus the mean ± SD and the median over
+    sizes at the checkpoints they share. Shared by RQ1 topology trends and the RQ2 churn/persistence grids."""
     title = title or "RQ1 — topology metric trajectories  (row = metric · column = task · line = model size)"
     metrics, tasks, series = trends["metrics"], trends["tasks"], trends["series"]
     if not metrics or not tasks:
         figure = empty(title.split("  ")[0], "No settings with feature tables for this threshold / ablation.")
         return apply_dark(figure) if dark else figure
     models = sorted({entry["model"] for entries in series.values() for entry in entries}, key=model_size_key)
-    palette = PALETTE_DARK if dark else PALETTE
-    colors = {model: palette[index % len(palette)] for index, model in enumerate(models)}
+    colors = {model: _line_color(index) for index, model in enumerate(models)}  # apply_dark maps them
     figure = make_subplots(rows=len(metrics), cols=len(tasks), shared_xaxes=True,
                            column_titles=list(tasks), row_titles=list(metrics),
-                           vertical_spacing=min(.03, .9 / len(metrics)), horizontal_spacing=.015)
+                           vertical_spacing=min(.03, .9 / len(metrics)), horizontal_spacing=.035)
     seen = set()
     for row_index, metric in enumerate(metrics, 1):
         for col_index, task in enumerate(tasks, 1):
             entries = series.get((metric, task), [])
+            for entry in entries:  # all shading first, so that it stays beneath every line
+                steps, values = np.asarray(entry["steps"], float), np.asarray(entry["values"], float)
+                median, sd = rolling_spread(values)
+                keep = steps > 0 if log_x else np.ones(len(steps), bool)
+                figure.add_traces(_spread_traces(steps[keep], None, colors[entry["model"]], entry["model"],
+                                                 _size_label(entry["model"]), median[keep], sd[keep], width=2.4),
+                                  rows=row_index, cols=col_index)
             if len(entries) > 1:
                 table = pd.concat([pd.Series(np.asarray(e["values"], float), index=e["steps"]) for e in entries],
                                   axis=1).sort_index()
@@ -1514,7 +1664,12 @@ def topology_trend_grid(trends, dark=False, log_x=True, title=None):
                                      legendgroup="mean", showlegend="mean" not in seen, customdata=sd,
                                      line=dict(color=INK, width=2.4),
                                      hovertemplate=f"{metric} · {task} · mean over sizes<br>step %{{x}}<br>%{{y:.3f}} "
-                                                   "± %{customdata:.3f} SD<extra></extra>")]
+                                                   "± %{customdata:.3f} SD<extra></extra>"),
+                          go.Scatter(x=table.index, y=table.median(axis=1), mode="lines", name="median over sizes",
+                                     legendgroup="median", showlegend="mean" not in seen,
+                                     line=dict(color=_rgba(INK, .5), width=2.2, dash="dot"),
+                                     hovertemplate=f"{metric} · {task} · median over sizes<br>step %{{x}}<br>%{{y:.3f}}"
+                                                   "<extra></extra>")]
                 figure.add_traces(traces, rows=row_index, cols=col_index)
                 seen.add("mean")
             for entry in entries:
@@ -1525,6 +1680,7 @@ def topology_trend_grid(trends, dark=False, log_x=True, title=None):
                     legendgroup=entry["model"], showlegend=show, line=dict(color=colors[entry["model"]], width=1.3),
                     hovertemplate=f"{metric} · {task} · {_size_label(entry['model'])}"
                                   "<br>step %{x}<br>%{y:.3f}<extra></extra>"), row=row_index, col=col_index)
+    _spread_key(figure, row=1, col=1)
     _theme(figure, title)
     if log_x:
         figure.update_xaxes(type="log")
@@ -1986,16 +2142,21 @@ def rq2_turnover(rows, log_x=True):
     x, zero_at = axis_positions(rows.step, log_x)
     figure = make_subplots(specs=[[{"secondary_y": True}]])
     if rows.churn.notna().any():
+        for spread in _spread_traces(x, rows.churn, LINE_PALETTE[3], "hub turnover (churn)", "hub turnover (churn)"):
+            figure.add_trace(spread, secondary_y=False)
         figure.add_trace(go.Scatter(x=x, y=rows.churn, mode="lines", name="hub turnover (churn)",
-                                    line=dict(color=PALETTE[3], width=2), customdata=rows.step,
+                                    legendgroup="hub turnover (churn)", line=dict(color=LINE_PALETTE[3], width=2), customdata=rows.step,
                                     hovertemplate="step %{customdata}<br>churn %{y:.2f}<extra></extra>"), secondary_y=False)
     if "oriented_clean_score" in rows and rows.oriented_clean_score.notna().any():
+        for spread in _spread_traces(x, rows.oriented_clean_score, LINE_PALETTE[0], "behavioral score (↑ better)", "behavioral score (↑ better)"):
+            figure.add_trace(spread, secondary_y=True)
         figure.add_trace(go.Scatter(x=x, y=rows.oriented_clean_score, mode="lines", name="behavioral score (↑ better)",
-                                    line=dict(color=PALETTE[0], width=2), customdata=rows.step,
+                                    legendgroup="behavioral score (↑ better)", line=dict(color=LINE_PALETTE[0], width=2), customdata=rows.step,
                                     hovertemplate="step %{customdata}<br>score %{y:.3f}<extra></extra>"), secondary_y=True)
     figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
     if zero_at is not None:
         figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    _spread_key(figure, secondary_y=False)
     figure.update_yaxes(title_text="turnover (1 − Jaccard to previous)", secondary_y=False)
     figure.update_yaxes(title_text="behavioral score", secondary_y=True)
     _theme(figure, "RQ2 — hub turnover vs behavioral score")
@@ -2419,7 +2580,8 @@ def rq3_phase_plot(steps, values, labels, label, method_label, log_x=True, dark=
     x, zero_at = axis_positions(steps, log_x)
     ink = INK_DARK if dark else INK
     palette = PALETTE_DARK if dark else PALETTE
-    figure = go.Figure(go.Scatter(x=x, y=values, mode="lines", line=dict(color=ink, width=1.8),
+    figure = go.Figure(_spread_traces(x, values, ink, label, label))
+    figure.add_trace(go.Scatter(x=x, y=values, mode="lines", line=dict(color=ink, width=1.8), legendgroup=label,
                                   name=label, customdata=steps,
                                   hovertemplate="step %{customdata}<br>%{y}<extra></extra>"))
     for start, end, lab in _runs(labels):
@@ -2430,9 +2592,10 @@ def rq3_phase_plot(steps, values, labels, label, method_label, log_x=True, dark=
     figure.update_xaxes(type="log" if log_x else "linear", title_text="training step" + (" (log scale)" if log_x else ""))
     if zero_at is not None:
         figure.add_vline(x=zero_at, line_dash="dot", line_color="#888", annotation_text=INIT_LABEL)
+    _spread_key(figure)
     figure.update_yaxes(title_text=label)
     _theme(figure, f"RQ3 — phases in {label} ({method_label})")
-    figure.update_layout(height=430)
+    figure.update_layout(height=450, legend=dict(orientation="h", y=-.2))
     return apply_dark(figure) if dark else figure
 
 
@@ -2532,6 +2695,7 @@ def rq3_universal_cut(universal, log_x=True, dark=False):
     for phase in phases:
         figure.add_vrect(x0=x[phase["start_index"]], x1=x[phase["end_index"]], line_width=0, layer="below",
                          fillcolor=_rgba(palette[phase["id"] % len(palette)], .10))
+    figure.add_traces(_spread_traces(x, ref["values"], ink, name=ref["label"]))
     figure.add_trace(go.Scatter(x=x, y=ref["values"], mode="lines", line=dict(color=ink, width=2),
                                 customdata=steps, name=ref["label"],
                                 hovertemplate="step %{customdata}<br>" + ref["label"] + " %{y:.3f}<extra></extra>"))

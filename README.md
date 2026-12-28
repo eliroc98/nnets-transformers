@@ -149,6 +149,8 @@ Every command below runs from the repository root after `source scripts/cluster_
    - **Network:** bounded display with a truncation label and a checkpoint difference view.
    - **Run status / logs:** live sweep progress.
 
+   In the trajectory plots, each measured line is drawn unsmoothed over a translucent rolling median and a shaded band of ± 1 SD around it (centred window of 9 checkpoints, `SPREAD_WINDOW`). The band shows variation along training, including any trend inside the window; it is not a confidence interval. Component-metric panels in the overview show the mean ± SD, median and IQR across components instead.
+
    The buttons export the view JSON, the overview chart HTML, the ranking CSV and the checkpoint Parquet, all with provenance. **Load saved view** restores a view, and the share box gives a URL for small selections. **Refresh artifacts** picks up newly completed exports. Browsing never loads models or launches experiments.
 
 Single runs (one checkpoint, task and replacement) use `command=run`, e.g. `+experiment=paper task=sva replacement=mean model=pythia_160m model.checkpoint=step8000 model.revision=resolve model.tokenizer_revision=resolve output_directory=runs/sva-160m-step8000`. `+experiment=paper_smoke` and `+experiment=induction[_smoke]` are bounded development presets. The branch is resolved to an immutable commit before anything is saved.
