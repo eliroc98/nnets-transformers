@@ -65,8 +65,49 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertIn(colors["num_edges"], text)  # |t| = 3 -> coloured
         self.assertIn("(n.s.)", text)  # |t| <= 2 -> greyed out
         figure = figures.rq1_fit_quality(rq.fit_quality(_regression()), dark=True)
-        self.assertEqual(len(figure.data), 4)  # two tasks x two panels
-        self.assertTrue(all(not math.isnan(y) for trace in figure.data for y in trace.y))
+        # Left: band + line per task, right: markers per task; mean band + line in both.
+        self.assertEqual(len(figure.data), 10)
+        self.assertTrue(all(not math.isnan(y) for trace in figure.data for y in trace.y if y is not None))
+        by_size = next(t for t in figure.data if t.name == figures.MEAN_NAME)
+        self.assertAlmostEqual(by_size.y[0], .45)  # .1 in task a, .8 in task b
+        self.assertAlmostEqual(by_size.customdata[0][0], .7 / 2 ** .5)
+        by_perf = [t for t in figure.data if t.name == figures.MEAN_NAME][1]
+        self.assertEqual([count for _, count in by_perf.customdata], [2, 2, 2, 2])  # so every bin has an SD
+
+    def test_every_task_line_and_point_has_a_threshold_sd(self):
+        from nnets_transformer.dashboard import figures, rq
+        fits = [{"task": task, "model": model, "threshold": t, "replacement": r, "score": "margin", "method": "ar1",
+                 "adj_r2": value} for task in "ab" for model in MODELS
+                for r, values in (("zero", (.1, .3, float("nan"))), ("mean", (0, 1, 1)))
+                for t, value in zip((.1, .5, .9), values)]
+        spread = figures.threshold_spread(fits, "margin", "ar1", "zero")
+        self.assertEqual(len(spread), 8)
+        self.assertAlmostEqual(spread["a", MODELS[0]], .2 / 2 ** .5)  # other ablation and undefined fit excluded
+        figure = figures.rq1_fit_quality(rq.fit_quality(_regression()), spread)
+        bands = [t for t in figure.data if t.fill == "toself" and t.legendgroup in ("a", "b")]
+        self.assertEqual([len(t.x) for t in bands], [9, 9])  # four sizes there and back, and a gap
+        points = [t for t in figure.data if t.error_y.array is not None]
+        self.assertEqual(len(points), 2)
+        self.assertTrue(all(math.isfinite(sd) for t in points for sd in t.error_y.array))
+
+    def test_fit_factors_have_sd_mean_line_and_distinct_ablations(self):
+        from nnets_transformer.dashboard import figures, rq
+        ablations = ["donor/noising/matched", "donor/denoising/matched", "zero/noising"]
+        fits = [{"task": task, "model": model, "threshold": t, "replacement": r, "score": "margin",
+                 "method": "ar1", "adj_r2": base + .2 * i, "n": 50, "live": 1.0}
+                for task, base in (("a", .1), ("b", .5)) for i, model in enumerate(MODELS[:2])
+                for t in (.1, .5) for r in ablations]
+        summaries = rq.fit_vs_factors(fits, "margin", "ar1", .5, "zero/noising")
+        ablation = summaries["replacement"]
+        self.assertAlmostEqual(ablation["by_task"]["a"][0], .2)
+        self.assertAlmostEqual(ablation["sd"]["a"][0], .2 / 2 ** .5)  # over sizes
+        self.assertAlmostEqual(ablation["mean"][0], .4)
+        self.assertAlmostEqual(ablation["mean_sd"][0], .4 / 2 ** .5)  # over task means
+        self.assertEqual(len({figures.ablation_label(r) for r in ablations}), 3)
+        figure = figures.fit_factor_grid(summaries, dark=True)
+        self.assertEqual(sum(t.name == figures.MEAN_NAME for t in figure.data), 3)  # all but "vs task"
+        bars = [t for t in figure.data if t.type == "bar"]
+        self.assertTrue(all(t.error_y.array is not None and len(set(t.x)) == len(t.x) for t in bars))
 
     def test_best_configuration_uses_the_same_settings_everywhere(self):
         from unittest import mock
@@ -99,22 +140,39 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertEqual(list(pooled["coefs"]["density"]), [.2] * 4)  # aliased in task a: not counted
         self.assertEqual({task for task, _ in pooled["settings"]["density"]}, {"b"})
         figure = figures.coefficient_distributions(pooled, "t")
-        self.assertEqual(list(figure.layout.yaxis.ticktext)[::-1], list(pooled["coefs"]))
+        self.assertEqual(list(figure.layout.yaxis.ticktext)[::-1],
+                         [figures.predictor_alias(name) for name in pooled["coefs"]])
         traces = {trace.name: trace for trace in figure.data}
-        mean = {row[0]: x for row, x in zip(traces["mean"].customdata, traces["mean"].x)}
-        self.assertAlmostEqual(mean["num_edges"], .3); self.assertAlmostEqual(mean["pagerank (mean)"], 0.0)
-        self.assertTrue(all(x <= 0 for x in traces["negative coefficients"].x if x is not None))
-        self.assertTrue(all(x >= 0 for x in traces["positive coefficients"].x if x is not None))
-        self.assertEqual(len(traces["one task × size"].x), 28)
+        self.assertEqual(set(traces), {"all coefficients", "significant (|t| > 2)", "summary"})
+        rows = {row[1]: list(row) for row in traces["summary"].customdata}
+        # num_edges: .5 with t = 3 in the four task-a fits, .1 with t = 1 in the four task-b fits.
+        self.assertEqual(rows["num_edges"][2:], ["+0.30", "+0.30", "100%", "8", "+0.50", "+0.50", "100%", "4",
+                                                 4, 0, 4, 8])
+        self.assertEqual(rows["density"][6:10], ["–", "–", "–", "0"])  # never significant
+        self.assertIn("<b>4 of 8</b> (50%)", [note.text for note in figure.layout.annotations])
+        full, part = (traces[name].y for name in ("all coefficients", "significant (|t| > 2)"))
+        self.assertTrue(all(p <= f + 1e-9 for f, p in zip(full, part) if f is not None))  # nested
         # An extreme fit is off the axis but still in the mean, and the dark theme builds.
         regression["cells"][("b", MODELS[0])]["coef"]["num_edges"] = 1e6
         extreme = rq.setting_coefficients(regression, .5, "zero")
-        figure = figures.coefficient_distributions(extreme, "t", points=False, dark=True)
-        row = next(r for t in figure.data if t.name == "mean" for r in t.customdata if r[0] == "num_edges")
-        self.assertGreater(row[1], 1e5)
+        figure = figures.coefficient_distributions(extreme, "t", dark=True)
+        row = next(r for t in figure.data if t.name == "summary" for r in t.customdata if r[1] == "num_edges")
+        self.assertGreater(float(row[2]), 1e5)
         nothing = {"cells": {("c", MODELS[0]): regression["cells"][("c", MODELS[0])]}}
         empty = rq.setting_coefficients(nothing, .5, "zero")
         self.assertEqual(len(figures.coefficient_distributions(empty, "t").data), 0)
+
+    def test_predictor_aliases_are_readable_and_distinct(self):
+        from nnets_transformer.dashboard import figures, rq
+        self.assertEqual(figures.predictor_alias("closeness_in (mean)"), "Mean in-closeness")
+        self.assertEqual(figures.predictor_alias("hub churn: pagerank"), "Hub turnover (PageRank)")
+        self.assertEqual(figures.predictor_alias("hub comp: in_strength/attn.q"),
+                         "Hub share: attention queries (in-strength)")
+        self.assertEqual(figures.predictor_alias("something_new"), "something_new")
+        names = [*rq.GRAPH_FEATURES, *rq.HUB_CHURN_NAMES,
+                 *(f"{m} ({s})" for m in rq.CENTRALITY_METRICS for s in rq.CENTRALITY_STATS),
+                 *(rq.hub_comp_name(m, site) for m in rq.CENTRALITY_METRICS for site in figures._SITE_ALIASES)]
+        self.assertEqual(len({figures.predictor_alias(name) for name in names}), len(names))
 
     def test_threshold_lines_share_task_colour(self):
         from nnets_transformer.dashboard import figures, rq

@@ -73,15 +73,20 @@ HELP_TEXT = {
                "standard deviations, per standard deviation of the predictor with the others held "
                "fixed; sizes are comparable across rows. A predictor counts only in the fits that kept "
                "it (not constant, not collinear with an earlier one), so rows can rest on different "
-               "numbers of fits. Significance is not a filter here.",
-        "read": "Blue is the positive part of a distribution, red the negative part. The bar is the middle "
-                "50%, the tick the median and the diamond the mean; dots are single (task, size) fits. "
-                "A curve clearly on one side of zero means a consistent sign; one centred on zero means "
-                "the sign depends on the setting, even if single coefficients are large. All curves have "
-                "the same peak height, so compare positions and widths, not heights. Mean and median of "
-                "the same centrality are often strongly correlated: their coefficients can be large and "
-                "opposite, so read them together. When mean and median disagree, a few extreme fits "
-                "drive the mean. Pooled fits share the same runs, so they are not independent samples."},
+               "numbers of fits. A coefficient is significant when |t| > 2, as in the table. Rows are "
+               "ordered by the mean absolute value of all coefficients, largest first.",
+        "read": "Blue is the distribution of all coefficients, brown that of the significant ones. Both "
+                "use the same smoothing and scale, so the brown share of a curve is the share of fits that "
+                "are significant there. The two lines of numbers follow the same colours, and 'significant "
+                "in' counts the significant fits among those that kept the predictor. Under 'All settings' a "
+                "fit is one task, size, threshold and replacement; hover for the count of distinct (task, "
+                "size) settings. The significant values are selected for being far from zero, so their mean "
+                "overstates the typical effect: read it with the count. The blue curves have the same peak "
+                "height in every row, so compare positions and widths across rows, not heights. Mean and "
+                "median of the same centrality are often strongly correlated: their coefficients can be "
+                "large and opposite, so read them together. Pooled fits share the same runs, so they are "
+                "not independent samples. 'Hub share' is the fraction of the hubs, ranked by the centrality "
+                "in brackets, that are of that component type."},
     "rq1_threshold_fit": {
         "method": "The same topology → behavior regression as the table, refitted at every available "
                   "graph threshold for each (task, model size), at the selected ablation and behavioral "

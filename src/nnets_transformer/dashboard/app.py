@@ -17,6 +17,7 @@ import dash_cytoscape as cyto
 import pandas as pd
 
 from . import figures
+from . import fitcache
 from . import rq
 from .exports import chart_html, provenance, table_bytes
 from .help import HELP_TEXT
@@ -935,7 +936,6 @@ def create_app(repository, config, job=None):
 
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
                   Output("rqth-lag-dots", "figure"), Output("rqth-equations", "children"),
-                  Output("reg-fit-quality", "figure"), Output("reg-fit-quality-note", "children"),
                   Output("reg-ev-overall", "figure"), Output("reg-ev-grid", "figure"),
                   *selection, Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("rqth-maxlag", "value"), Input("theme", "data"), Input("tabs", "value"))
@@ -948,7 +948,7 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+            return note, no_update, no_update, no_update, no_update, no_update
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
         grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
@@ -957,9 +957,6 @@ def create_app(repository, config, job=None):
         dots = figures.leadlag_dots(rq.lag_overview(grid["crosscorr"]),
                                     "Topology + hub lead-lag timing with the score", dark)
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
-        fit = rq.fit_quality(regression)
-        fit_figure = figures.rq1_fit_quality(fit, dark=dark)
-        fit_note = figures.rq1_fit_quality_note(fit)
         contrib = rq.coefficient_contributions(grid)
         ev_overall = figures.explained_variance_overall(contrib, dark=dark)
         ev_grid = figures.explained_variance_grid(contrib, dark=dark)
@@ -971,7 +968,34 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, dots, equations, fit_figure, fit_note, ev_overall, ev_grid
+        return banner, table, dots, equations, ev_overall, ev_grid
+
+    # Listens to the poll's `disabled`, which reg_fit_factors_view sets once the all-threshold fits behind
+    # the SDs are there: drawn at once without them, then again with them.
+    @app.callback(Output("reg-fit-quality", "figure"), Output("reg-fit-quality-note", "children"),
+                  *selection[:3], Input("score", "value"), Input("rqth-prewhiten", "value"),
+                  Input("reg-fit-poll", "disabled"), Input("theme", "data"), Input("tabs", "value"),
+                  State("rqth-maxlag", "value"))
+    @logged("reg_fit_quality")
+    def reg_fit_quality_view(export_id, trajectory_id, threshold, score, prewhiten, _done, theme, active_tab,
+                             max_lag):
+        if active_tab != "rq_topo_hub":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        if not repository.available(export_id, "trajectory_features"):
+            raise dash.exceptions.PreventUpdate
+        replacement = selected_replacement(export_id, trajectory_id)
+        # The lag only keys the cache here, so this reuses the grid behind the table.
+        grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
+        fit = rq.fit_quality(grid["regression"])
+        result = all_coefficients(grid_manifests())
+        spread = (figures.threshold_spread(result["fits"], score, prewhiten, replacement)
+                  if "fits" in result else None)
+        note = figures.rq1_fit_quality_note(fit)
+        if spread is None:
+            note += (" The per-task SDs could not be computed." if "error" in result else
+                     " The per-task SDs appear once every threshold is fitted.")
+        return figures.rq1_fit_quality(fit, spread, dark=theme == "dark"), note
 
     @app.callback(Output("rqth-coefs", "figure"), Output("rqth-coef-note", "children"),
                   Output("rqth-coef-poll", "disabled"),
@@ -1007,7 +1031,7 @@ def create_app(repository, config, job=None):
             # The lag only keys the cache here, so this reuses the grid behind the table.
             grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
             pooled = rq.setting_coefficients(grid["regression"], threshold, replacement)
-        return (figures.coefficient_distributions(pooled, title, points=scope != "all", dark=dark),
+        return (figures.coefficient_distributions(pooled, title, dark=dark),
                 figures.coefficient_note(pooled, scope), True)
 
     @app.callback(Output("reg-fit-factors", "figure"), Output("reg-fit-note", "children"),
@@ -1038,7 +1062,8 @@ def create_app(repository, config, job=None):
         summaries = rq.fit_vs_factors(result["fits"], score, prewhiten, threshold, replacement)
         note = html.Span(f"Mean adjusted R² over (task, size) settings; each factor holds the other knobs at "
                          f"threshold {threshold:g} · {replacement} · {labels.get(score, score)} · {prewhiten}. "
-                         f"Points are per-setting fits.", className="note")
+                         f"Task bars and bands: ± 1 SD over model sizes. Dark line and band: mean ± 1 SD of the "
+                         f"task means. Undefined fits count as 0.", className="note")
         return figures.fit_factor_grid(summaries, labels, dark=dark), note, True
 
     @functools.lru_cache(maxsize=8)
@@ -1128,13 +1153,14 @@ def create_app(repository, config, job=None):
                 job.event("callback_error", severity="ERROR", callback="rq1_best_config", message=str(exc),
                           traceback=traceback.format_exc())
 
-    # Fits at every threshold and replacement take minutes: started when first asked for, then kept.
-    pooling = {}
+    # Fits at every threshold and replacement take minutes: started when first asked for, then kept in
+    # memory and, with a cache_root, on disk for the next start.
+    pooling, pooling_scores = {}, tuple(o["value"] for o in SCORE_OPTIONS)
 
-    def run_pooling(result):
+    def run_pooling(result, path):
         try:
             out = rq.topology_hub_coefficients(
-                repository, tuple(o["value"] for o in SCORE_OPTIONS), rq.PREWHITEN_METHODS,
+                repository, pooling_scores, rq.PREWHITEN_METHODS,
                 progress=lambda done, total: result.update(progress=(done, total)))
             result["pooled"], result["fits"] = out["pooled"], out["fits"]
         except Exception as exc:
@@ -1142,13 +1168,25 @@ def create_app(repository, config, job=None):
             if job is not None:
                 job.event("callback_error", severity="ERROR", callback="rqth_coefs", message=str(exc),
                           traceback=traceback.format_exc())
+            return
+        if path is not None:
+            try:
+                fitcache.save(path, out)
+            except Exception as exc:  # the results are in memory: only the next start is slower
+                if job is not None:
+                    job.event("fit_cache_error", severity="WARNING", path=str(path), message=str(exc))
 
     def all_coefficients(manifests):
-        """Shared result dict of the background job for these exports: progress, then pooled or error."""
+        """Shared result dict for these exports: read from disk if saved, else filled by a background
+        job (progress, then pooled or error)."""
         with search_lock:
             if pooling.get("manifests") != manifests:
-                pooling.update(manifests=manifests, result={})
-                threading.Thread(target=run_pooling, args=(pooling["result"],), daemon=True).start()
+                root = config.get("cache_root")
+                path = fitcache.fits_path(root, manifests, pooling_scores, rq.PREWHITEN_METHODS) if root else None
+                saved = fitcache.load(path) if path is not None else None
+                pooling.update(manifests=manifests, result=saved or {})
+                if saved is None:
+                    threading.Thread(target=run_pooling, args=(pooling["result"], path), daemon=True).start()
             return pooling["result"]
 
     @app.callback(Output("rq2-turnover", "figure"), Output("rq2-turnover-table", "children"),

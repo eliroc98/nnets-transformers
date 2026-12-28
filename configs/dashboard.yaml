@@ -1,6 +1,7 @@
 # CPU-only dashboard: reads completed normalized exports; never loads models.
 artifact_roots: [exports]
 log_root: logs
+cache_root: cache/dashboard  # saved regression fits, so restarts are fast; safe to delete, null disables
 host: 127.0.0.1          # use an SSH tunnel for remote access
 port: 8050
 allow_remote: false

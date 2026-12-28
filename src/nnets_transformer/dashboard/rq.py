@@ -491,14 +491,17 @@ FIT_FACTORS = ("threshold", "replacement", "task", "score")
 def fit_vs_factors(fits, score, method, threshold, replacement):
     """Adjusted R² of the combined fit by each factor, broken down per task, from the `fits` records.
 
-    Returns {factor: {"labels", "tasks", "by_task": {task: [mean adj R² per label]}}} for FIT_FACTORS.
+    Returns {factor: {"labels", "tasks", "by_task": {task: [mean adj R² per label]}, "sd": {task: [SD over
+    model sizes per label]}, "mean": [mean of the task means per label], "mean_sd": [SD of the task means]}}
+    for FIT_FACTORS. SDs are sample SDs, NaN with fewer than two values.
     Each factor sweeps its own values while holding the other knobs at the selected setting (method
     always fixed; fit-vs-task holds all of threshold/replacement/score). Each per-(task, label) mean is
     over that task's model sizes with a defined fit (NaN adj R² -> 0 so degenerate sizes aren't
     flattered), so every plot is grouped by task like the size/performance view."""
     frame = pd.DataFrame(fits)
     if frame.empty:
-        return {factor: {"labels": [], "tasks": [], "by_task": {}} for factor in FIT_FACTORS}
+        return {factor: {"labels": [], "tasks": [], "by_task": {}, "sd": {}, "mean": [], "mean_sd": []}
+                for factor in FIT_FACTORS}
     frame = frame.assign(adj_r2=frame.adj_r2.where(np.isfinite(frame.adj_r2)))
     frame = frame[frame.method == method]
     holds = {"threshold": threshold, "replacement": replacement, "score": score}
@@ -512,15 +515,18 @@ def fit_vs_factors(fits, score, method, threshold, replacement):
                 subset = subset[subset[key] == value]
         labels = orders[factor](subset[factor].unique())
         tasks = sorted(subset.task.unique(), key=task_key)
-        by_task = {}
+        by_task, sd = {}, {}
         for task in tasks:
             task_rows = subset[subset.task == task]
-            row = []
+            row, spread = [], []
             for label in labels:
-                per_size = task_rows[task_rows[factor] == label].groupby("model").adj_r2.mean()
-                row.append(float(per_size.fillna(0.0).mean()) if len(per_size) else float("nan"))
-            by_task[task] = row
-        out[factor] = {"labels": labels, "tasks": tasks, "by_task": by_task}
+                per_size = task_rows[task_rows[factor] == label].groupby("model").adj_r2.mean().fillna(0.0)
+                row.append(float(per_size.mean()) if len(per_size) else float("nan"))
+                spread.append(float(per_size.std(ddof=1)) if len(per_size) > 1 else float("nan"))
+            by_task[task], sd[task] = row, spread
+        across = pd.DataFrame(by_task, index=range(len(labels)), dtype=float)  # labels x tasks
+        out[factor] = {"labels": labels, "tasks": tasks, "by_task": by_task, "sd": sd,
+                       "mean": across.mean(axis=1).tolist(), "mean_sd": across.std(axis=1, ddof=1).tolist()}
     return out
 
 

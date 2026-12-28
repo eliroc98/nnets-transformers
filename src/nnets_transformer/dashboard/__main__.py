@@ -51,6 +51,7 @@ def main(argv=None):
             job.stage("configuration")
             config = load_config(args.config)
             config.setdefault("log_root", args.log_root)
+            config.setdefault("cache_root", "cache/dashboard")
             if args.command == "build-index":
                 from .repository import Repository
                 from .index import build_index, build_plot_groups
