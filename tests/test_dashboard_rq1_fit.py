@@ -384,7 +384,8 @@ class RQ1FitQuality(unittest.TestCase):
             return {"steps": list(range(40)), "columns": {"density": rng.normal(size=40), "num_edges": np.ones(40)}}
         with mock.patch.object(rq, "latest_full_exports", return_value=frame), \
                 mock.patch.object(rq, "_representative_trajectory", return_value="t"), \
-                mock.patch.object(rq, "_setting_columns", columns):
+                mock.patch.object(rq, "_setting_columns", columns), \
+                mock.patch.object(rq, "_hub_series", return_value={}):
             for axis, expected, own in (("task", ["induction", "ioi", "sva"], "ioi"), ("model", MODELS, MODELS[1])):
                 pairs = rq.cross_setting(repository, f"ioi|{MODELS[1]}", "t", .5, axis)
                 self.assertEqual((pairs["cols"], pairs["selected"]), (expected, own))  # in canonical order
@@ -412,7 +413,8 @@ class RQ1FitQuality(unittest.TestCase):
                     "columns": {"num_edges": edges, "density": edges / 7, "active_nodes": np.ones(41 - start)}}
         with mock.patch.object(rq, "latest_full_exports", return_value=frame), \
                 mock.patch.object(rq, "_representative_trajectory", return_value="t"), \
-                mock.patch.object(rq, "_setting_columns", columns):
+                mock.patch.object(rq, "_setting_columns", columns), \
+                mock.patch.object(rq, "_hub_series", return_value={}):
             sizes = rq.cross_setting_all(None, .5, "zero", "model", "none")
             across = rq.cross_setting_all(None, .5, "zero", "task", "none")
         self.assertEqual(sizes["cols"], ["induction", "ioi", "sva", "all"])
@@ -429,6 +431,45 @@ class RQ1FitQuality(unittest.TestCase):
             figure = figures.rq1_pairs_all(data, axis, dark=True)
             self.assertEqual(figure.data[0].x[-1], "all")
         self.assertEqual(len(figures.rq1_pairs_all({"rows": [], "cols": [], "cells": {}}, "task").data), 0)
+
+    def test_metric_correlations_cover_hub_metrics_and_align_gaps(self):
+        from unittest import mock
+        import numpy as np
+        import pandas as pd
+        from nnets_transformer.dashboard import figures, rq
+        frame = pd.DataFrame([{"export_id": task, "task": task, "model": MODELS[0]} for task in ("ioi", "sva")])
+        path = np.random.default_rng(0).normal(size=30)
+        churn, share = rq.hub_churn_name("pagerank"), rq.hub_comp_name("pagerank", "attn.q")
+        def hub(repository, export_id, *args):
+            # The same path in both tasks, undefined at different checkpoints.
+            gap = 5 if export_id == "ioi" else 12
+            return {churn: pd.Series(path).drop([0, gap]), share: pd.Series(-path)}
+        with mock.patch.object(rq, "latest_full_exports", return_value=frame), \
+                mock.patch.object(rq, "_representative_trajectory", return_value="t"), \
+                mock.patch.object(rq, "_hub_series", hub), \
+                mock.patch.object(rq, "_setting_columns", lambda *args: {
+                    "steps": list(range(30)), "columns": {"num_edges": path, "active_nodes": np.ones(30)}}):
+            settings = rq.metric_settings(None, .5, "zero")
+            for method in ("none", "difference", "ar1"):
+                pairs = rq.cross_setting_all(None, .5, "zero", "task", method)
+                self.assertEqual(pairs["rows"], ["num_edges", churn, share])
+                for name in pairs["rows"]:
+                    self.assertAlmostEqual(pairs["cells"][name, "all"]["mean"], 1.0)
+                moves = rq.metric_comovement(None, .5, "zero", method, "all", settings=settings)
+                self.assertEqual(moves["metrics"], ["num_edges", churn, share])  # the constant one is left out
+                self.assertAlmostEqual(moves["matrix"][1][0], 1.0)
+                self.assertAlmostEqual(moves["matrix"][2][1], -1.0)
+                self.assertTrue(math.isnan(moves["matrix"][0][1]))  # lower triangle only
+                self.assertEqual((moves["n"][1][0], moves["sd"][1][0] < 1e-9), (2, True))
+        self.assertIn("Hub turnover (PageRank)", figures.metric_comovement_heatmap(moves).data[0].y)
+        # The matrix equals the pairwise correlations, whatever the gaps.
+        rng = np.random.default_rng(1)
+        columns = {name: rng.normal(size=40).cumsum() for name in ("num_edges", "active_nodes", churn, share)}
+        columns[churn][[0, 7, 8]] = columns[share][[0, 20]] = np.nan
+        names, matrix = rq._comovement_matrix(columns, "ar1")
+        for i, a in enumerate(names):
+            for j, b in enumerate(names):
+                self.assertAlmostEqual(matrix[i, j], rq._paired_correlation(columns[a], columns[b], "ar1")["lag0"])
 
     def test_lag_overview_averages_settings_and_drops_duplicates(self):
         from nnets_transformer.dashboard import figures, rq

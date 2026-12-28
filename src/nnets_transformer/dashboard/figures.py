@@ -648,27 +648,41 @@ def rq1_crosscorr(cc_by_metric, band, title="RQ1 — lead-lag cross-correlation 
     return figure
 
 
+def _family_lines(figure, metrics, columns=False):
+    """Separate the metric families (topology, hub turnover, hub shares per centrality) of a heatmap whose
+    rows, and optionally columns, are `metrics`."""
+    def family(name):
+        kind, _, rest = name.partition(": ")
+        return (kind, rest.partition("/")[0]) if kind == HUB_COMP_PREFIX else kind if kind == HUB_CHURN_PREFIX else ""
+    for index in range(1, len(metrics)):
+        if family(metrics[index]) != family(metrics[index - 1]):
+            figure.add_hline(y=index - .5, line_color=MUTED, line_width=1)
+            if columns:
+                figure.add_vline(x=index - .5, line_color=MUTED, line_width=1)
+
+
 def rq1_pairs(matrix, row_labels, col_labels, band, title, selected=None):
     """Generic significance-starred heatmap for cross-task / cross-size metric comparisons.
     `selected` names the column of the selected setting itself, which is labelled as such."""
     col_labels = [f"{label} (selected)" if label == selected else label for label in col_labels]
     if not row_labels or not col_labels:
         return _theme(go.Figure(), title)
-    figure = go.Figure(go.Heatmap(z=matrix, x=col_labels, y=row_labels, zmin=-1, zmax=1,
+    figure = go.Figure(go.Heatmap(z=matrix, x=col_labels, y=[predictor_alias(row) for row in row_labels], zmin=-1, zmax=1,
         colorscale="RdBu", reversescale=True, colorbar=dict(title="corr"),
         text=_stars(matrix, band), texttemplate="%{text}",
         hovertemplate="%{y}<br>%{x}: %{z:.2f}<extra></extra>"))
     figure.update_xaxes(type="category")
-    figure.update_yaxes(type="category")
+    figure.update_yaxes(type="category", autorange="reversed", dtick=1)
+    _family_lines(figure, row_labels)
     _theme(figure, title)
-    figure.update_layout(height=max(300, 34 * len(row_labels) + 160), margin=dict(l=160, r=20, t=50, b=120))
+    figure.update_layout(height=max(300, 22 * len(row_labels) + 190), margin=dict(l=300, r=20, t=50, b=120))
     return figure
 
 
 def rq1_pairs_all(data, axis, dark=False):
     """Aggregate cross-setting heatmap: mean correlation over every pair of tasks (or sizes)."""
     varied = "tasks" if axis == "task" else "model sizes"
-    title = f"RQ1 — how similarly each metric evolves across {varied} (mean ± SD over all pairs)"
+    title = f"How similarly each metric evolves across {varied} (mean ± SD over all pairs)"
     rows, cols, cells = data["rows"], data["cols"], data["cells"]
     if not rows or not cols:
         figure = empty(title, "Fewer than two settings share a fixed size or task at this threshold / ablation")
@@ -678,7 +692,7 @@ def rq1_pairs_all(data, axis, dark=False):
     text = [["" if not c["n"] else f"{round(c['mean'], 2) + 0.0:.2f}" + (f" ± {c['sd']:.2f}" if c["n"] > 1 else "")
              for c in row] for row in table]
     figure = go.Figure(go.Heatmap(
-        z=[[c["mean"] for c in row] for row in table], x=labels, y=rows, zmin=-1, zmax=1,
+        z=[[c["mean"] for c in row] for row in table], x=labels, y=[predictor_alias(row) for row in rows], zmin=-1, zmax=1,
         colorscale="RdBu", reversescale=True, colorbar=dict(title="mean r"), text=text, texttemplate="%{text}",
         customdata=[[[c["low"], c["high"], c["share"] * 100, c["n"], c["sd"]] for c in row] for row in table],
         hovertemplate="%{y}<br>%{x}: mean r %{z:.2f} ± %{customdata[4]:.2f} SD<br>range %{customdata[0]:.2f} to %{customdata[1]:.2f}"
@@ -686,9 +700,10 @@ def rq1_pairs_all(data, axis, dark=False):
     figure.add_vline(x=len(cols) - 1.5, line_color=MUTED, line_width=2)
     figure.update_xaxes(type="category", title_text="model size (pairs of tasks)" if axis == "task"
                         else "task (pairs of model sizes)")
-    figure.update_yaxes(type="category", autorange="reversed")
+    figure.update_yaxes(type="category", autorange="reversed", dtick=1)
+    _family_lines(figure, rows)
     _theme(figure, title)
-    figure.update_layout(height=max(300, 30 * len(rows) + 160), margin=dict(l=160, r=20, t=50, b=70))
+    figure.update_layout(height=max(300, 24 * len(rows) + 160), margin=dict(l=300, r=20, t=50, b=70))
     return apply_dark(figure) if dark else figure
 
 
@@ -1891,27 +1906,40 @@ def hub_membership_grid(data, step, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+MAX_LABELLED_METRICS = 25  # more metrics leave no room for the numbers in the co-movement cells
+
+
 def metric_comovement_heatmap(data, dark=False):
-    """RQ1 co-movement: lower-triangular metric×metric correlation of topology trajectories. Blue = the
-    two metrics rise and fall together, red = opposite. Answers which topology metrics move together."""
+    """Lower-triangular metric x metric correlation of trajectories: red = the two metrics rise and fall
+    together, blue = opposite. The numbers are in the hover, and in the cells when there is room."""
     metrics, matrix = data["metrics"], data["matrix"]
     if not metrics:
-        figure = empty("RQ1 — metric co-movement", "No settings for this selection.")
+        figure = empty("Metric co-movement", "No settings for this selection.")
         return apply_dark(figure) if dark else figure
-    spread = data.get("sd")
-    sds = spread or [[float("nan")] * len(row) for row in matrix]
+    spread, blank = data.get("sd"), [[float("nan")] * len(metrics) for _ in metrics]
+    sds, counts = spread or blank, data.get("n") or blank
+    roomy = len(metrics) <= MAX_LABELLED_METRICS
     text = [["" if (value is None or math.isnan(value)) else f"{value:.2f}" + (f"<br>±{sd:.2f}" if sd == sd else "")
-             for value, sd in zip(row, sd_row)] for row, sd_row in zip(matrix, sds)]
+             for value, sd in zip(row, sd_row)] for row, sd_row in zip(matrix, sds)] if roomy else None
+    labels = [predictor_alias(metric) for metric in metrics]
+    customdata = [[[sd, n] for sd, n in zip(*rows)] for rows in zip(sds, counts)]
     figure = go.Figure(go.Heatmap(
-        z=matrix, x=metrics, y=metrics, customdata=sds, zmin=-1, zmax=1, colorscale="RdBu", reversescale=True,
-        text=text, texttemplate="%{text}", textfont=dict(size=9), xgap=1, ygap=1,
-        hovertemplate="%{y} ↔ %{x}: %{z:.2f}" + (" ± %{customdata:.2f} SD over settings" if spread else "")
+        z=matrix, x=labels, y=labels, customdata=customdata, zmin=-1, zmax=1, colorscale="RdBu", reversescale=True,
+        text=text, texttemplate="%{text}" if roomy else None, textfont=dict(size=9), xgap=1, ygap=1,
+        hoverongaps=False,
+        hovertemplate="%{y} ↔ %{x}: %{z:.2f}" + (" ± %{customdata[0]:.2f} SD over settings" if spread else "")
+                      + ("<br>defined in %{customdata[1]} settings" if data.get("n") else "")
                       + "<extra></extra>", colorbar=dict(title="r", thickness=12)))
-    _theme(figure, "RQ1 — metric co-movement (correlation of trajectories"
-           + (", mean ± SD over settings)" if spread else ")"))
-    figure.update_yaxes(autorange="reversed")
-    figure.update_xaxes(tickangle=-45)
-    figure.update_layout(height=max(360, 30 * len(metrics) + 170), margin=dict(l=170, r=20, t=90, b=170))
+    _family_lines(figure, metrics, columns=True)
+    _theme(figure, "Metric co-movement (correlation of trajectories"
+           + (f", mean{' ± SD' if roomy else ''} over settings)" if spread else ")"))
+    figure.update_yaxes(type="category", autorange="reversed", dtick=1, showgrid=False)
+    figure.update_xaxes(type="category", showgrid=False, tickangle=-90 if not roomy else -45, dtick=1)
+    if not roomy:
+        figure.update_xaxes(tickfont_size=10)
+        figure.update_yaxes(tickfont_size=10)
+    figure.update_layout(height=max(360, (30 if roomy else 15) * len(metrics) + 370),
+                         margin=dict(l=300, r=20, t=90, b=280))
     return apply_dark(figure) if dark else figure
 
 

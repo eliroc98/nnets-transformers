@@ -157,9 +157,21 @@ HELP_TEXT = {
                 "be starred with a mean near 0 when settings disagree in sign; second: a single setting). With "
                 "many lags and metrics some peaks are expected by chance, and a lead does not establish a cause.",
     },
-    "rq1_pairs": {
-        "method": "Prewhitened lag-0 correlation of each topology metric between two settings, on the "
-                  "checkpoints they share. The aggregate view uses every pair in the grid: across tasks, each "
+    "metric_comovement": {
+        "method": "Prewhitened lag-0 correlation between every two metrics of a setting: topology, hub turnover "
+                  "and hub composition (the predictors of the regression). Each pair uses the checkpoints where "
+                  "both metrics are defined. The aggregate view averages the correlation over all tasks and sizes "
+                  "at the selected threshold and ablation.",
+        "how": "Metrics that carry the same information move together, so the regression cannot tell their "
+               "effects apart. The behavioral score plays no part here.",
+        "read": "Red: the two metrics rise and fall together; blue: one rises when the other falls. Lines "
+                "separate the metric families. Hover for the value and, in the aggregate, its SD and the number "
+                "of settings behind it. The hub shares of one centrality sum to 1, so they tend to be negatively "
+                "correlated by construction. Metrics that never vary, or duplicate another one, are left out.",
+    },
+    "metric_pairs": {
+        "method": "Prewhitened lag-0 correlation of each metric (topology, hub turnover and hub composition, the "
+                  "predictors of the regression) between two settings, on the checkpoints where both define it. The aggregate view uses every pair in the grid: across tasks, each "
                   "column is a model size and averages all pairs of tasks at that size; across sizes, each "
                   "column is a task and averages all pairs of sizes on it. The last column pools all pairs. "
                   "The other view compares only the selected setting with its siblings and keeps the selected "

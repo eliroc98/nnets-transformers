@@ -372,45 +372,43 @@ def create_app(repository, config, job=None):
                            question="Which coefficients explain the most variance in capability, pooled over all settings?"),
                     _panel("reg-ev-grid", "Contribution to explained variance (per setting)",
                            dcc.Graph(id="reg-ev-grid"),
-                           question="Which coefficients explain the most variance in each experimental setting?")],
+                           question="Which coefficients explain the most variance in each experimental setting?"),
+                    _panel("reg-pairs", "Trajectory consistency across tasks and sizes",
+                           _help("metric_pairs"),
+                           dcc.RadioItems(id="reg-pairs-scope", inline=True, value="all",
+                               options=[{"label": "all settings (aggregate)", "value": "all"},
+                                        {"label": "selected setting vs its siblings", "value": "selected"}]),
+                           dcc.RadioItems(id="reg-pairs-axis", inline=True, value="task",
+                               options=[{"label": "across tasks (same size)", "value": "task"},
+                                        {"label": "across sizes (same task)", "value": "model"}]),
+                           dcc.Graph(id="reg-pairs"),
+                           question="Does each metric (topology, hub turnover, hub composition) evolve the same way "
+                                    "across tasks (and across sizes)?"),
+                    _panel("reg-comovement", "Metric co-movement",
+                           _help("metric_comovement"),
+                           dcc.RadioItems(id="reg-comovement-scope", inline=True, value="selected",
+                               options=[{"label": "selected setting", "value": "selected"},
+                                        {"label": "all settings (aggregate)", "value": "all"}]),
+                           dcc.Graph(id="reg-comovement"),
+                           question="Which metrics (topology, hub turnover, hub composition) rise and fall together "
+                                    "during training?")],
                     className="tab-pad")]),
             dcc.Tab(label="RQ1 · Topology", value="rq1_topology", children=[
                 html.Div([
-                    html.P("How the topology metrics themselves evolve over training, and how consistent "
-                           "those trajectories are across tasks and model sizes. Threshold and ablation are "
-                           "the global selectors above; the regression of behaviour on topology now lives in "
-                           "the Regression tab.", className="note"),
+                    html.P("How the topology metrics themselves evolve over training. Threshold and ablation "
+                           "are the global selectors above; the regression of behaviour on topology, the "
+                           "consistency of trajectories across tasks and sizes, and the co-movement of metrics "
+                           "are in the Regression tab.", className="note"),
                     html.Div(id="rq1-score-banner"),
                     html.Div(id="rq1-liveness", className="note"),
-                    html.Div([html.Label("Prewhiten (similarity plots)"),
-                              dcc.RadioItems(id="rq1-prewhiten", inline=True, value="ar1",
-                                  options=[{"label": "first difference", "value": "difference"},
-                                           {"label": "AR(1) residual", "value": "ar1"},
-                                           {"label": "raw levels", "value": "none"}]),
-                              html.Label("Training axis"),
+                    html.Div([html.Label("Training axis"),
                               dcc.RadioItems(id="rq1-trend-logx", inline=True, value="log",
                                   options=[{"label": "log steps", "value": "log"},
                                            {"label": "linear steps", "value": "linear"}])],
                              className="tab-pad", style={"width": "55%"}),
                     _panel("rq1-trends", "Topology metric trajectories",
                            dcc.Graph(id="rq1-trends"),
-                           question="How does each topology metric evolve over training, and does it differ by size and task?"),
-                    _panel("rq1-pairs", "Trajectory consistency across tasks and sizes",
-                           _help("rq1_pairs"),
-                           dcc.RadioItems(id="rq1-pairs-scope", inline=True, value="all",
-                               options=[{"label": "all settings (aggregate)", "value": "all"},
-                                        {"label": "selected setting vs its siblings", "value": "selected"}]),
-                           dcc.RadioItems(id="rq1-pairs-axis", inline=True, value="task",
-                               options=[{"label": "across tasks (same size)", "value": "task"},
-                                        {"label": "across sizes (same task)", "value": "model"}]),
-                           dcc.Graph(id="rq1-pairs"),
-                           question="Does a topology metric evolve the same way across tasks (and across sizes)?"),
-                    _panel("rq1-comovement", "Metric co-movement",
-                           dcc.RadioItems(id="rq1-comovement-scope", inline=True, value="selected",
-                               options=[{"label": "selected threshold & ablation", "value": "selected"},
-                                        {"label": "all settings (aggregate)", "value": "all"}]),
-                           dcc.Graph(id="rq1-comovement"),
-                           question="Which topology metrics rise and fall together during training?")],
+                           question="How does each topology metric evolve over training, and does it differ by size and task?")],
                     className="tab-pad")]),
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
@@ -1130,50 +1128,65 @@ def create_app(repository, config, job=None):
         return (figures.best_settings_radar(rq.radar_profiles(best), labels, split=layout == "split", dark=dark),
                 figures.best_settings_table(best, labels, dark=dark), note, True)
 
-    @functools.lru_cache(maxsize=8)
-    def rq1_comovement_grid(threshold, replacement, prewhiten, manifests):
-        return rq.metric_comovement(repository, threshold, replacement, prewhiten, "all")
+    # Every metric of every setting takes seconds to load, so the two panels below share it.
+    @functools.lru_cache(maxsize=4)
+    def metric_settings(threshold, replacement, manifests):
+        return rq.metric_settings(repository, threshold, replacement)
 
-    @app.callback(Output("rq1-comovement", "figure"),
-                  *selection[:3], Input("rq1-prewhiten", "value"), Input("rq1-comovement-scope", "value"),
+    @functools.lru_cache(maxsize=8)
+    def comovement_grid(threshold, replacement, prewhiten, manifests):
+        return rq.metric_comovement(repository, threshold, replacement, prewhiten, "all",
+                                    settings=metric_settings(threshold, replacement, manifests))
+
+    @functools.lru_cache(maxsize=8)
+    def pairs_grid(threshold, replacement, axis, prewhiten, manifests):
+        return rq.cross_setting_all(repository, threshold, replacement, axis, prewhiten,
+                                    settings=metric_settings(threshold, replacement, manifests))
+
+    @app.callback(Output("reg-comovement", "figure"),
+                  *selection[:3], Input("rqth-prewhiten", "value"), Input("reg-comovement-scope", "value"),
                   Input("theme", "data"), Input("tabs", "value"))
-    @logged("rq1_comovement")
-    def rq1_comovement_view(export_id, trajectory_id, threshold, prewhiten, scope, theme, active_tab):
-        if active_tab != "rq1_topology":
+    @logged("reg_comovement")
+    def reg_comovement_view(export_id, trajectory_id, threshold, prewhiten, scope, theme, active_tab):
+        if active_tab != "rq_topo_hub":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
+        if not repository.available(export_id, "trajectory_features"):
+            raise dash.exceptions.PreventUpdate
         replacement = selected_replacement(export_id, trajectory_id)
         if scope == "all":
-            data = rq1_comovement_grid(threshold, replacement, prewhiten, grid_manifests())
+            data = comovement_grid(threshold, replacement, prewhiten, grid_manifests())
         else:
             data = rq.metric_comovement(repository, threshold, replacement, prewhiten, "selected",
                                         export_id, trajectory_id)
         return figures.metric_comovement_heatmap(data, dark=theme == "dark")
 
-    @app.callback(Output("rq1-pairs", "figure"),
-                  *selection[:3], Input("score", "value"), Input("rq1-prewhiten", "value"),
-                  Input("rq1-pairs-scope", "value"), Input("rq1-pairs-axis", "value"),
+    @app.callback(Output("reg-pairs", "figure"),
+                  *selection[:3], Input("rqth-prewhiten", "value"),
+                  Input("reg-pairs-scope", "value"), Input("reg-pairs-axis", "value"),
                   Input("theme", "data"), Input("tabs", "value"))
-    @logged("rq1_pairs")
-    def rq1_pairs_view(export_id, trajectory_id, threshold, score, prewhiten, scope, pairs_axis, theme, active_tab):
-        if active_tab != "rq1_topology":
+    @logged("reg_pairs")
+    def reg_pairs_view(export_id, trajectory_id, threshold, prewhiten, scope, pairs_axis, theme, active_tab):
+        if active_tab != "rq_topo_hub":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
+        if not repository.available(export_id, "trajectory_features"):
+            raise dash.exceptions.PreventUpdate
         dark = theme == "dark"
         if scope == "all":
-            data = rq1_pairs_grid(threshold, selected_replacement(export_id, trajectory_id), pairs_axis,
-                                  prewhiten, grid_manifests())
+            data = pairs_grid(threshold, selected_replacement(export_id, trajectory_id), pairs_axis,
+                              prewhiten, grid_manifests())
             return figures.rq1_pairs_all(data, pairs_axis, dark=dark)
-        pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten, score=score)
+        pairs_data = rq.cross_setting(repository, export_id, trajectory_id, threshold, pairs_axis, prewhiten)
         _, model, task = repository.identify(export_id)
         # The selected setting is the reference; its own column (r = 1) is kept and marked "(selected)".
         label = (f"{task} (selected) vs other tasks · {_short_model(model)}" if pairs_axis == "task"
                  else f"{_short_model(model)} (selected) vs other sizes · {task}")
         pairs = (figures.rq1_pairs(pairs_data["matrix"], pairs_data["rows"], pairs_data["cols"],
-                                   pairs_data["band"], f"RQ1 — all metrics, {label}",
+                                   pairs_data["band"], f"All metrics, {label}",
                                    selected=pairs_data["selected"])
                  if pairs_data and len(pairs_data["cols"]) > 1 else figures.empty(
-                     f"RQ1 — {label}", "No sibling exports with a matching ablation were found"))
+                     label, "No sibling exports with a matching ablation were found"))
         if dark:
             figures.apply_dark(pairs)
         return pairs
@@ -1190,10 +1203,6 @@ def create_app(repository, config, job=None):
     @functools.lru_cache(maxsize=8)
     def rq_topo_hub_grid(threshold, replacement, prewhiten, max_lag, score, manifests):
         return rq.grid_topology_hub(repository, threshold, replacement, prewhiten, max_lag, score=score)
-
-    @functools.lru_cache(maxsize=8)
-    def rq1_pairs_grid(threshold, replacement, axis, prewhiten, manifests):
-        return rq.cross_setting_all(repository, threshold, replacement, axis, prewhiten)
 
     @functools.lru_cache(maxsize=16)
     def threshold_fits(replacement, prewhiten, score, manifests):

@@ -883,25 +883,66 @@ def topology_system(repository, export_id, trajectory_id, threshold, method="dif
             "live": float(tf.is_live.mean()) if "is_live" in tf else 1.0}
 
 
+def _metric_columns(repository, export_id, trajectory_id, threshold):
+    """{steps, columns} of every metric of one setting (the predictors of the combined regression:
+    topology, hub turnover, hub composition), or None when unavailable.
+
+    All checkpoints are kept: a hub metric is NaN where it is undefined, and each correlation then uses
+    the checkpoints where both of its series are defined."""
+    data = _setting_columns(repository, export_id, trajectory_id, threshold)
+    if data is None:
+        return None
+    hub = _hub_series(repository, export_id, trajectory_id, threshold)
+    return {"steps": data["steps"],
+            "columns": {**data["columns"],
+                        **{name: series.reindex(data["steps"]).to_numpy(float) for name, series in hub.items()}}}
+
+
+def metric_settings(repository, threshold, replacement):
+    """[{task, model, steps, columns}] with every metric of every setting of the grid."""
+    out = []
+    for row in latest_full_exports(repository).itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        data = None if tid is None else _metric_columns(repository, row.export_id, tid, threshold)
+        if data is not None:
+            out.append({"task": row.task, "model": row.model, **data})
+    return out
+
+
+MIN_SHARED = 4  # checkpoints two series must share for their correlation to be reported
+
+
+def _paired_correlation(x, y, method):
+    """Lag-0 _cross_correlation on the positions where both series are defined (NaN when too few).
+
+    ts.cross_correlation drops the gaps of each series separately, which would misalign two series
+    with different gaps, so the shared positions are selected first."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    both = np.isfinite(x) & np.isfinite(y)
+    if both.sum() < MIN_SHARED:
+        return {"lag0": float("nan"), "band": float("nan")}
+    return _cross_correlation(x[both], y[both], 0, method)
+
+
 def _step_series(data):
     """{metric: {step: value}} for intersect-by-step cross-correlation across settings."""
     return {name: dict(zip(data["steps"], series)) for name, series in data["columns"].items()}
 
 
-def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", method="difference", score="margin"):
-    """RQ1: cross-correlate every topology metric between this setting and its siblings.
+def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", method="difference"):
+    """RQ1: cross-correlate every metric (topology and hub) between this setting and its siblings.
 
     The selected setting keeps its own column (`selected` names it; r = 1 wherever the metric varies),
     in the same task/size order as the others, so the plot always shows the full set of settings.
     axis='task' holds the model fixed and varies task; axis='model' holds the task fixed. Siblings
     are deduplicated to the most recent export per model/task (so a regenerated model is not listed
-    twice), and the rows span all graph-level and centrality metrics, not just the graph features.
+    twice), and the rows span all predictors of the combined regression.
     """
     _, model, task = repository.identify(export_id)
     frame = latest_full_exports(repository)
     current = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
     replacement = current.get("replacement_condition") or current.get("replacement")
-    base = _setting_columns(repository, export_id, trajectory_id, threshold, score)
+    base = _metric_columns(repository, export_id, trajectory_id, threshold)
     if base is None:
         return None
     base_series = _step_series(base)
@@ -916,7 +957,7 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
         tid = _representative_trajectory(repository, other.export_id, replacement)
         if tid is None:
             continue
-        data = _setting_columns(repository, other.export_id, tid, threshold, score)
+        data = _metric_columns(repository, other.export_id, tid, threshold)
         if data is None:
             continue
         label = str(getattr(other, column))
@@ -932,12 +973,10 @@ def cross_setting(repository, export_id, trajectory_id, threshold, axis="task", 
                 row.append(float("nan"))
                 continue
             steps = sorted(set(base_series[feature]) & set(other[feature]))
-            if len(steps) < 4:
-                row.append(float("nan"))
-                continue
-            out = _cross_correlation(np.array([base_series[feature][s] for s in steps], float),
-                                     np.array([other[feature][s] for s in steps], float), 0, method)
-            band = out["band"]
+            out = _paired_correlation([base_series[feature][s] for s in steps],
+                                      [other[feature][s] for s in steps], method)
+            if np.isfinite(out["band"]):
+                band = out["band"]
             row.append(out["lag0"])
         matrix.append(row)
     return {"matrix": matrix, "rows": rows, "cols": cols, "band": band, "selected": own}
@@ -984,31 +1023,29 @@ def lag_overview(crosscorr):
     return {"lags": lags, "metrics": metrics, "panels": panels}
 
 
-def cross_setting_all(repository, threshold, replacement, axis="task", method="difference"):
-    """RQ1: how similarly each topology metric evolves across settings, over the whole grid.
+def cross_setting_all(repository, threshold, replacement, axis="task", method="difference", settings=None):
+    """RQ1: how similarly each metric (topology and hub) evolves across settings, over the whole grid.
 
     axis='task' correlates every pair of tasks within a model size (one column per size);
     axis='model' correlates every pair of sizes within a task (one column per task). Each cell
     summarises the lag-0 correlations of its pairs, on the checkpoints the two settings share; the
-    last column, 'all', pools every pair. No setting is singled out as the reference."""
-    settings = {}
-    for row in latest_full_exports(repository).itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        data = None if tid is None else _setting_columns(repository, row.export_id, tid, threshold)
-        if data is not None:
-            fixed, varied = (row.model, row.task) if axis == "task" else (row.task, row.model)
-            settings.setdefault(str(fixed), {})[str(varied)] = data
-    cols = sorted(settings, key=model_size_key if axis == "task" else task_key)
-    rows = distinct_metrics([name for group in settings.values() for data in group.values() for name in data["columns"]])
+    last column, 'all', pools every pair. No setting is singled out as the reference. `settings` is
+    metric_settings(...) when already loaded."""
+    if settings is None:
+        settings = metric_settings(repository, threshold, replacement)
+    groups = {}
+    for data in settings:
+        fixed, varied = (data["model"], data["task"]) if axis == "task" else (data["task"], data["model"])
+        groups.setdefault(str(fixed), {})[str(varied)] = data
+    cols = sorted(groups, key=model_size_key if axis == "task" else task_key)
+    rows = distinct_metrics([name for group in groups.values() for data in group.values() for name in data["columns"]])
     pairs = {(name, col): ([], []) for name in rows for col in cols}
     for col in cols:
-        for a, b in itertools.combinations(settings[col].values(), 2):
+        for a, b in itertools.combinations(groups[col].values(), 2):
             shared, ia, ib = np.intersect1d(a["steps"], b["steps"], return_indices=True)
-            if shared.size < 4:
-                continue
             for name in rows:
                 if name in a["columns"] and name in b["columns"]:
-                    out = _cross_correlation(a["columns"][name][ia], b["columns"][name][ib], 0, method)
+                    out = _paired_correlation(a["columns"][name][ia], b["columns"][name][ib], method)
                     pairs[name, col][0].append(out["lag0"])
                     pairs[name, col][1].append(out["band"])
     table = {}
@@ -1045,57 +1082,74 @@ def topology_trends(repository, threshold, replacement):
             "live": float(np.mean(lives)) if lives else 1.0}
 
 
-def _comovement_pairs(columns, method):
-    """{(a, b): lag-0 correlation} of every distinct metric pair's prewhitened trajectory in one setting."""
+def _comovement_matrix(columns, method):
+    """(names, metric x metric lag-0 correlations) of the distinct metrics of one setting.
+
+    The same numbers as _paired_correlation for each pair, computed at once for all pairs of metrics
+    that are defined at the same checkpoints. NaN where a metric is constant or too few are shared."""
     names = distinct_metrics(list(columns))
-    out = {}
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            out[(a, b)] = _cross_correlation(np.asarray(columns[a], float), np.asarray(columns[b], float),
-                                             0, method)["lag0"]
-    return out
+    out = np.full((len(names), len(names)), np.nan)
+    if not names:
+        return names, out
+    values = np.array([columns[name] for name in names], float)
+    gaps = {}  # {defined checkpoints: indices of the metrics defined exactly there}
+    for index, row in enumerate(np.isfinite(values)):
+        gaps.setdefault(row.tobytes(), (row, []))[1].append(index)
+    for (row_a, a), (row_b, b) in itertools.combinations_with_replacement(gaps.values(), 2):
+        both = row_a & row_b
+        if both.sum() < MIN_SHARED:
+            continue
+        white = {k: ts._standardize(ts.prewhiten(values[k][both], method)) for k in {*a, *b}}
+        kept_a, kept_b = ([k for k in group if white[k].any()] for group in (a, b))
+        if not kept_a or not kept_b:
+            continue
+        left, right = (np.array([white[k] for k in kept]) for kept in (kept_a, kept_b))
+        block = left @ right.T / left.shape[1]
+        out[np.ix_(kept_a, kept_b)] = block
+        out[np.ix_(kept_b, kept_a)] = block.T
+    return names, out
 
 
 def metric_comovement(repository, threshold, replacement, method="ar1", scope="selected",
-                      export_id=None, trajectory_id=None):
-    """RQ1 co-movement: lower-triangular metric×metric correlation of topology-metric trajectories.
+                      export_id=None, trajectory_id=None, settings=None):
+    """Co-movement: lower-triangular metric x metric correlation of the trajectories of every metric
+    (topology, hub turnover, hub composition).
 
     scope='selected' uses the one selected setting; scope='all' averages the pairwise correlation over
-    every grid setting. Returns {"metrics": ordered names, "matrix": lower-triangular (upper = NaN)}, and
-    for 'all' also "sd", the SD over settings in the same layout."""
-    spreads = {}
+    every grid setting (`settings`: metric_settings(...) when already loaded). Returns {"metrics":
+    ordered names, "matrix": lower-triangular (upper = NaN)}, and for 'all' also "sd" and "n", the SD
+    over settings and the number of settings with a defined correlation, in the same layout."""
     if scope == "all":
-        accumulated = {}
-        for row in latest_full_exports(repository).itertuples():
-            tid = _representative_trajectory(repository, row.export_id, replacement)
-            data = None if tid is None else _setting_columns(repository, row.export_id, tid, threshold)
-            if data is None:
-                continue
-            for pair, value in _comovement_pairs(data["columns"], method).items():
-                accumulated.setdefault(pair, []).append(value)
-        pairs = {}
-        for pair, values in accumulated.items():
-            array = np.asarray(values, dtype=float)
-            array = array[np.isfinite(array)]
-            pairs[pair] = float(array.mean()) if array.size else float("nan")
-            spreads[pair] = float(array.std(ddof=1)) if array.size > 1 else float("nan")
-        names = distinct_metrics(list({name for pair in pairs for name in pair}))
+        if settings is None:
+            settings = metric_settings(repository, threshold, replacement)
     else:
-        data = None if export_id is None else _setting_columns(repository, export_id, trajectory_id, threshold)
-        if data is None:
-            return {"metrics": [], "matrix": []}
-        pairs = _comovement_pairs(data["columns"], method)
-        names = distinct_metrics(list(data["columns"]))
+        data = None if export_id is None else _metric_columns(repository, export_id, trajectory_id, threshold)
+        settings = [] if data is None else [data]
+    found = [_comovement_matrix(data["columns"], method) for data in settings]
+    names = distinct_metrics([name for own, _ in found for name in own])
+    if not names:
+        return {"metrics": [], "matrix": []}
     index = {name: position for position, name in enumerate(names)}
-    def lower(values):
-        matrix = [[float("nan")] * len(names) for _ in names]
-        for (a, b), value in values.items():
-            if a in index and b in index:
-                low, high = sorted((index[a], index[b]))
-                matrix[high][low] = value  # lower triangle (row > col)
-        return matrix
-
-    return {"metrics": names, "matrix": lower(pairs), **({"sd": lower(spreads)} if spreads else {})}
+    stack = np.full((len(found), len(names), len(names)), np.nan)
+    for layer, (own, matrix) in zip(stack, found):
+        keep = [k for k, name in enumerate(own) if name in index]
+        where = [index[own[k]] for k in keep]
+        layer[np.ix_(where, where)] = matrix[np.ix_(keep, keep)]
+    defined = np.isfinite(stack)
+    # A metric that never varies in any setting has no correlation at all: leave its row out.
+    kept = np.flatnonzero((defined.any(axis=0) & ~np.eye(len(names), dtype=bool)).any(axis=0))
+    names, stack, defined = [names[k] for k in kept], stack[:, kept][:, :, kept], defined[:, kept][:, :, kept]
+    n = defined.sum(axis=0)
+    total = np.where(defined, stack, 0).sum(axis=0)
+    mean = np.divide(total, n, out=np.full(n.shape, np.nan), where=n > 0)
+    squares = np.where(defined, (np.where(defined, stack, 0) - mean) ** 2, 0).sum(axis=0)
+    sd = np.sqrt(np.divide(squares, n - 1, out=np.full(n.shape, np.nan), where=n > 1))
+    upper = np.triu_indices(len(names))
+    mean[upper] = sd[upper] = np.nan
+    result = {"metrics": names, "matrix": mean.tolist()}
+    if scope == "all":
+        result.update(sd=sd.tolist(), n=n.tolist())
+    return result
 
 
 def hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile=.95, method="difference", score="margin"):
