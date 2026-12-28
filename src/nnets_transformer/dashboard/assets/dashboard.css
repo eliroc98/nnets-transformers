@@ -175,6 +175,9 @@ input[readonly] { color: var(--muted); }
   font-family: var(--font-serif); font-size: 17px; font-weight: 600;
 }
 .plot-panel > summary:hover { color: var(--accent); }
+.plot-panel > summary .panel-question {
+  font-family: var(--font-serif); font-size: 13px; font-weight: 400; color: var(--muted); margin-top: 2px;
+}
 .panel-body { padding: 4px 0 18px; }
 
 /* -- disclosure help ------------------------------------------------------ */

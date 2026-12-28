@@ -24,7 +24,7 @@ from .state import ViewState, metric_options, reconcile
 from .status import attempts, tail
 
 TABS = ("overview", "components", "roles", "compare", "network", "status",
-        "rq1_topology", "rq_topo_hub", "rq2_hubs", "rq3_phases")
+        "rq_topo_hub", "rq1_topology", "rq2_hubs", "rq3_phases")
 
 
 def _help(key):
@@ -36,10 +36,13 @@ def _help(key):
                          dcc.Markdown(body, className="help-note")], className="rq-help")
 
 
-def _panel(key, title, *children):
+def _panel(key, title, *children, question=None):
     """Collapsible section: only the title shows until opened (assets/panels.js keeps it open
-    across tab switches). Contents stay mounted, so callbacks update closed panels too."""
-    return html.Details([html.Summary(title), html.Div(list(children), className="panel-body")],
+    across tab switches). Contents stay mounted, so callbacks update closed panels too.
+
+    `question` renders a muted one-line subtitle under the title stating what the plot answers."""
+    summary = title if question is None else [html.Div(title), html.Div(question, className="panel-question")]
+    return html.Details([html.Summary(summary), html.Div(list(children), className="panel-body")],
                         id=f"panel-{key}", className="plot-panel")
 
 
@@ -300,6 +303,54 @@ def create_app(repository, config, job=None):
                        cyto.Cytoscape(id="network", layout={"name": "preset"}, style={"width": "100%", "height": "620px"},
                                       elements=[], stylesheet=network_stylesheet(), responsive=True),
                        html.Div(id="node-details", className="note"))]),
+            dcc.Tab(label="Regression", value="rq_topo_hub", children=[
+                html.Div([
+                    html.P("One standardized regression per (task, size) of the behavioral score on the "
+                           "topology metrics, the hub turnover (elbow top-k churn) of every centrality, "
+                           "AND the hub composition (elbow top-k component-type fractions) of every "
+                           "centrality. Threshold, ablation and score are the global selectors above. "
+                           "A predictor that never varies in a setting is excluded from the fit and "
+                           "shown as × (constant); one collinear with a kept predictor (e.g. the "
+                           "composition fractions sum to 1) as · (aliased).", className="note"),
+                    html.Div(id="rqth-score-banner"),
+                    html.Div(id="rqth-liveness", className="note"),
+                    html.Div([html.Label("Prewhiten"),
+                              dcc.RadioItems(id="rqth-prewhiten", inline=True, value="ar1",
+                                  options=[{"label": "AR(1) residual", "value": "ar1"},
+                                           {"label": "first difference", "value": "difference"},
+                                           {"label": "raw levels", "value": "none"}]),
+                              html.Label("Max lag (checkpoints)"),
+                              dcc.Slider(id="rqth-maxlag", min=1, max=20, step=1, value=20,
+                                         marks={1: "1", 5: "5", 10: "10", 15: "15", 20: "20"})],
+                             className="tab-pad", style={"width": "55%"}),
+                    _panel("rqth-table", "Regression table",
+                           _help("rq1_regression"), html.Div(id="rqth-table", className="rq-table-wrap"),
+                           question="Which topology/hub/composition features co-move with capability, and how strongly, per task and size?"),
+                    _panel("rqth-equations", "Regression equations",
+                           _help("rq1_equations"), html.Div(id="rqth-equations", className="rq-table-wrap"),
+                           question="The standardized model of capability per (task, size), as a sum of feature contributions."),
+                    _panel("rqth-coefs", "Coefficient sign & magnitude",
+                           _help("rqth_coefficients"),
+                           html.Div([html.Label("Pool over tasks and sizes, for"),
+                                     dcc.RadioItems(id="rqth-coef-scope", inline=True, value="selected",
+                                         options=[{"label": "selected threshold & replacement", "value": "selected"},
+                                                  {"label": "all settings (every threshold × replacement)",
+                                                   "value": "all"}])], className="field"),
+                           dcc.Interval(id="rqth-coef-poll", interval=3000, disabled=True),
+                           dcc.Graph(id="rqth-coefs"),
+                           html.Div(id="rqth-coef-note", className="note"),
+                           question="Across settings, is each feature's effect on capability consistently positive/negative and how large?"),
+                    _panel("rqth-lag-dots", "Lead-lag timing",
+                           dcc.Graph(id="rqth-lag-dots"),
+                           question="Does each feature lead or lag capability (does it change before or after performance)?"),
+                    _panel("reg-fit-quality", "Fit vs model size and performance",
+                           dcc.Graph(id="reg-fit-quality"), html.Div(id="reg-fit-quality-note", className="note"),
+                           question="Do larger or better-performing models have their capability better explained by the fit?"),
+                    _panel("reg-fit-factors", "Fit vs threshold, ablation, task and behavioural score",
+                           dcc.Interval(id="reg-fit-poll", interval=3000, disabled=True),
+                           dcc.Graph(id="reg-fit-factors"), html.Div(id="reg-fit-note", className="note"),
+                           question="Where does the combined fit best explain capability — which threshold, ablation, task and score?")],
+                    className="tab-pad")]),
             dcc.Tab(label="RQ1 · Topology", value="rq1_topology", children=[
                 html.Div([
                     html.P("Threshold and ablation are the global selectors above (ablation = the "
@@ -357,43 +408,6 @@ def create_app(repository, config, job=None):
                                options=[{"label": "across tasks (same size)", "value": "task"},
                                         {"label": "across sizes (same task)", "value": "model"}]),
                            dcc.Graph(id="rq1-pairs"))], className="tab-pad")]),
-            dcc.Tab(label="Topology + Hub", value="rq_topo_hub", children=[
-                html.Div([
-                    html.P("One standardized regression per (task, size) of the behavioral score on the "
-                           "topology metrics, the hub turnover (elbow top-k churn) of every centrality, "
-                           "AND the hub composition (elbow top-k component-type fractions) of every "
-                           "centrality. Threshold, ablation and score are the global selectors above. "
-                           "A predictor that never varies in a setting is excluded from the fit and "
-                           "shown as × (constant); one collinear with a kept predictor (e.g. the "
-                           "composition fractions sum to 1) as · (aliased).", className="note"),
-                    html.Div(id="rqth-score-banner"),
-                    html.Div(id="rqth-liveness", className="note"),
-                    html.Div([html.Label("Prewhiten"),
-                              dcc.RadioItems(id="rqth-prewhiten", inline=True, value="ar1",
-                                  options=[{"label": "AR(1) residual", "value": "ar1"},
-                                           {"label": "first difference", "value": "difference"},
-                                           {"label": "raw levels", "value": "none"}]),
-                              html.Label("Max lag (checkpoints)"),
-                              dcc.Slider(id="rqth-maxlag", min=1, max=20, step=1, value=20,
-                                         marks={1: "1", 5: "5", 10: "10", 15: "15", 20: "20"})],
-                             className="tab-pad", style={"width": "55%"}),
-                    _panel("rqth-table", "Topology + hub → behavior regression (table)",
-                           _help("rq1_regression"), html.Div(id="rqth-table", className="rq-table-wrap")),
-                    _panel("rqth-coefs", "Coefficient distributions (magnitude and sign)",
-                           _help("rqth_coefficients"),
-                           html.Div([html.Label("Pool over tasks and sizes, for"),
-                                     dcc.RadioItems(id="rqth-coef-scope", inline=True, value="selected",
-                                         options=[{"label": "selected threshold & replacement", "value": "selected"},
-                                                  {"label": "all settings (every threshold × replacement)",
-                                                   "value": "all"}])], className="field"),
-                           dcc.Interval(id="rqth-coef-poll", interval=3000, disabled=True),
-                           dcc.Graph(id="rqth-coefs"),
-                           html.Div(id="rqth-coef-note", className="note")),
-                    _panel("rqth-lag-dots", "Topology + hub lead-lag timing",
-                           dcc.Graph(id="rqth-lag-dots")),
-                    _panel("rqth-equations", "Regression equations",
-                           _help("rq1_equations"), html.Div(id="rqth-equations", className="rq-table-wrap"))],
-                    className="tab-pad")]),
             dcc.Tab(label="RQ2 · Hubs", value="rq2_hubs", children=[
                 html.Div([
                     html.Div([html.Label("Hub-set definition"),
@@ -940,6 +954,7 @@ def create_app(repository, config, job=None):
 
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
                   Output("rqth-lag-dots", "figure"), Output("rqth-equations", "children"),
+                  Output("reg-fit-quality", "figure"), Output("reg-fit-quality-note", "children"),
                   *selection, Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("rqth-maxlag", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq_topo_hub")
@@ -951,7 +966,7 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update
+            return note, no_update, no_update, no_update, no_update, no_update
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
         grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
@@ -960,6 +975,9 @@ def create_app(repository, config, job=None):
         dots = figures.leadlag_dots(rq.lag_overview(grid["crosscorr"]),
                                     "Topology + hub lead-lag timing with the score", dark)
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
+        fit = rq.fit_quality(regression)
+        fit_figure = figures.rq1_fit_quality(fit, dark=dark)
+        fit_note = figures.rq1_fit_quality_note(fit)
         live = regression["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
@@ -968,7 +986,7 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, dots, equations
+        return banner, table, dots, equations, fit_figure, fit_note
 
     @app.callback(Output("rqth-coefs", "figure"), Output("rqth-coef-note", "children"),
                   Output("rqth-coef-poll", "disabled"),
@@ -1006,6 +1024,37 @@ def create_app(repository, config, job=None):
             pooled = rq.setting_coefficients(grid["regression"], threshold, replacement)
         return (figures.coefficient_distributions(pooled, title, points=scope != "all", dark=dark),
                 figures.coefficient_note(pooled, scope), True)
+
+    @app.callback(Output("reg-fit-factors", "figure"), Output("reg-fit-note", "children"),
+                  Output("reg-fit-poll", "disabled"),
+                  *selection[:3], Input("score", "value"), Input("rqth-prewhiten", "value"),
+                  Input("reg-fit-poll", "n_intervals"), Input("theme", "data"), Input("tabs", "value"))
+    @logged("reg_fit_factors")
+    def reg_fit_factors_view(export_id, trajectory_id, threshold, score, prewhiten, _tick, theme, active_tab):
+        if active_tab != "rq_topo_hub":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        dark = theme == "dark"
+        title = "Combined fit — adjusted R² by factor"
+
+        def message(text):
+            figure = figures.empty(title, text)
+            return figures.apply_dark(figure) if dark else figure
+
+        result = all_coefficients(grid_manifests())
+        if "error" in result:
+            return message("Could not compute the fits"), html.Span(result["error"], className="warn"), True
+        if "fits" not in result:
+            done, total = result.get("progress", (0, 0))
+            return (message("Fitting every threshold × replacement (a few minutes, once)… "
+                            + (f"{done} of {total} runs" if total else "")), "", False)
+        replacement = selected_replacement(export_id, trajectory_id)
+        labels = {o["value"]: o["label"].rstrip(" ↑") for o in SCORE_OPTIONS}
+        summaries = rq.fit_vs_factors(result["fits"], score, prewhiten, threshold, replacement)
+        note = html.Span(f"Mean adjusted R² over (task, size) settings; each factor holds the other knobs at "
+                         f"threshold {threshold:g} · {replacement} · {labels.get(score, score)} · {prewhiten}. "
+                         f"Points are per-setting fits.", className="note")
+        return figures.fit_factor_grid(summaries, labels, dark=dark), note, True
 
     @app.callback(Output("rq1-lag-metric-graph", "figure"),
                   *selection[:3], Input("score", "value"), Input("rq1-maxlag", "value"), Input("rq1-prewhiten", "value"),
@@ -1091,9 +1140,10 @@ def create_app(repository, config, job=None):
 
     def run_pooling(result):
         try:
-            result["pooled"] = rq.topology_hub_coefficients(
+            out = rq.topology_hub_coefficients(
                 repository, tuple(o["value"] for o in SCORE_OPTIONS), rq.PREWHITEN_METHODS,
                 progress=lambda done, total: result.update(progress=(done, total)))
+            result["pooled"], result["fits"] = out["pooled"], out["fits"]
         except Exception as exc:
             result["error"] = f"Could not compute the coefficients: {exc}"
             if job is not None:

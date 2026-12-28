@@ -416,16 +416,19 @@ def grid_topology_hub(repository, threshold, replacement, method="ar1", max_lag=
 
 
 def topology_hub_coefficients(repository, scores=("margin",), methods=("ar1",), progress=None):
-    """Kept coefficients of the grid_topology_hub regression at EVERY threshold and replacement.
+    """Kept coefficients + per-fit quality of the grid_topology_hub regression at EVERY threshold and
+    replacement.
 
-    Returns {(score, method): {"coefs": {predictor: array}, "t": {predictor: array}, "settings":
-    {predictor: [(task, model)]}, "n_fits": fits with at least one coefficient, and "n_settings",
-    "n_thresholds", "n_replacements" those fits come from}}.
+    Returns {"pooled": {(score, method): {"coefs": {predictor: array}, "t": {predictor: array},
+    "settings": {predictor: [(task, model)]}, "n_fits", "n_settings", "n_thresholds", "n_replacements"}},
+    "fits": [{"task", "model", "threshold", "replacement", "score", "method", "adj_r2", "n", "live"}]}.
+    The `fits` records back the Regression tab's fit-vs-{threshold,replacement,task,score} panels.
     Reads each trajectory once. `progress(done, total)` is called after each one."""
     todo = [(row.task, row.model, row.export_id, name, tid)
             for row in latest_full_exports(repository).itertuples()
             for name, tid in _replacements(repository, row.export_id).items()]
     found = {(score, method): [] for score in scores for method in methods}
+    records = []
     for done, (task, model, export_id, replacement, tid) in enumerate(todo, 1):
         designs = _threshold_designs(repository, export_id, tid)
         hub = {}
@@ -437,6 +440,7 @@ def topology_hub_coefficients(repository, scores=("margin",), methods=("ar1",), 
             for threshold, group in comp.groupby("threshold"):
                 hub.setdefault(float(threshold), {}).update(_composition_series(group))
         for threshold, rows, columns in designs:
+            live = float(rows.is_live.mean()) if "is_live" in rows else 1.0
             for score in scores:
                 column = score_column(score)
                 if column not in rows.columns or not _has_values(rows[column]):
@@ -447,11 +451,14 @@ def topology_hub_coefficients(repository, scores=("margin",), methods=("ar1",), 
                     continue
                 for method in methods:
                     result = ts.standardized_ols(design["y"], design["columns"], method)
+                    records.append({"task": task, "model": model, "threshold": float(threshold),
+                                    "replacement": replacement, "score": score, "method": method,
+                                    "adj_r2": result["adj_r2"], "n": result["n"], "live": live})
                     if result["kept"]:
                         found[score, method].append(((task, model), threshold, replacement, result))
         if progress is not None:
             progress(done, len(todo))
-    return {key: _pool_coefficients(fits) for key, fits in found.items()}
+    return {"pooled": {key: _pool_coefficients(fits) for key, fits in found.items()}, "fits": records}
 
 
 def _pool_coefficients(fits):
@@ -470,6 +477,42 @@ def _pool_coefficients(fits):
             "settings": {name: [s for s, keep in zip(settings[name], kept[name]) if keep] for name in names},
             "n_fits": len(fits), "n_settings": len({fit[0] for fit in fits}),
             "n_thresholds": len({fit[1] for fit in fits}), "n_replacements": len({fit[2] for fit in fits})}
+
+
+FIT_FACTORS = ("threshold", "replacement", "task", "score")
+
+
+def fit_vs_factors(fits, score, method, threshold, replacement):
+    """Mean adjusted R² of the combined fit by each factor, from topology_hub_coefficients' `fits` records.
+
+    Returns {factor: {"labels", "mean", "n", "points": [(label, adj_r2)]}} for FIT_FACTORS. Each factor
+    sweeps its own values while holding the other knobs at the selected setting (method always fixed;
+    fit-vs-task holds all of threshold/replacement/score). The per-value mean is over that value's
+    (task, model) settings with a defined fit (NaN adj R² -> 0, so mostly-degenerate values are not
+    flattered); `points` are the per-setting values for an overlaid scatter."""
+    frame = pd.DataFrame(fits)
+    if frame.empty:
+        return {factor: {"labels": [], "mean": [], "n": [], "points": []} for factor in FIT_FACTORS}
+    frame = frame.assign(adj_r2=frame.adj_r2.where(np.isfinite(frame.adj_r2)))
+    frame = frame[frame.method == method]
+    holds = {"threshold": threshold, "replacement": replacement, "score": score}
+    orders = {"threshold": lambda values: sorted(values), "replacement": lambda values: sorted(values),
+              "task": lambda values: sorted(values, key=task_key), "score": lambda values: sorted(values)}
+    out = {}
+    for factor in FIT_FACTORS:
+        subset = frame
+        for key, value in holds.items():
+            if key != factor:
+                subset = subset[subset[key] == value]
+        labels, means, counts, points = [], [], [], []
+        for value in orders[factor](subset[factor].unique()):
+            per_setting = subset[subset[factor] == value].groupby(["task", "model"]).adj_r2.mean()
+            labels.append(value)
+            means.append(float(per_setting.fillna(0.0).mean()) if len(per_setting) else float("nan"))
+            counts.append(int(len(per_setting)))
+            points.extend((value, float(a)) for a in per_setting.dropna())
+        out[factor] = {"labels": labels, "mean": means, "n": counts, "points": points}
+    return out
 
 
 def setting_coefficients(regression, threshold, replacement):

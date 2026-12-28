@@ -1097,6 +1097,59 @@ def rq1_threshold_fit(points, method="difference", best=None, dark=False):
     return apply_dark(figure) if dark else figure
 
 
+_FIT_FACTOR_TITLES = {"threshold": "vs graph threshold", "replacement": "vs ablation",
+                      "task": "vs task", "score": "vs behavioural score"}
+
+
+def fit_factor_grid(summaries, score_labels=None, dark=False):
+    """Mean adjusted R² of the combined fit against each sweep factor: threshold, ablation, task, score.
+
+    One 2x2 panel per factor (from rq.fit_vs_factors), each holding the other knobs at the selected
+    setting. The mean over (task, size) settings is a line (threshold) or bars (categorical), with the
+    per-setting values as faint points. Answers where the combined fit best explains capability."""
+    score_labels = score_labels or {}
+    factors = ("threshold", "replacement", "task", "score")
+
+    def fmt(factor, value):
+        if factor == "threshold":
+            return f"{value:g}"
+        if factor == "score":
+            return score_labels.get(value, value)
+        if factor == "replacement":
+            return str(value).split("/")[0]  # compact ablation family (mean/zero/donor)
+        return str(value)
+
+    if not any(summaries.get(f, {}).get("labels") for f in factors):
+        figure = empty("Combined fit — adjusted R² by factor", "No defined fits yet")
+        return apply_dark(figure) if dark else figure
+    figure = make_subplots(rows=2, cols=2, vertical_spacing=.16, horizontal_spacing=.09,
+                           subplot_titles=[_FIT_FACTOR_TITLES[f] for f in factors])
+    muted = _rgba(MUTED, .45)
+    for index, factor in enumerate(factors):
+        row, col = index // 2 + 1, index % 2 + 1
+        summary = summaries.get(factor, {})
+        if not summary.get("labels"):
+            continue
+        labels = [fmt(factor, value) for value in summary["labels"]]
+        px = [(float(value) if factor == "threshold" else fmt(factor, value)) for value, _ in summary["points"]]
+        py = [adj for _, adj in summary["points"]]
+        figure.add_trace(go.Scatter(x=px, y=py, mode="markers", marker=dict(size=5, color=muted),
+                                    showlegend=False, hoverinfo="skip"), row=row, col=col)
+        hover = "%{x}<br>mean adj R² %{y:.2f}<br>%{customdata} settings<extra></extra>"
+        if factor == "threshold":
+            figure.add_trace(go.Scatter(x=summary["labels"], y=summary["mean"], mode="lines+markers",
+                line=dict(color=PALETTE[0], width=2), marker=dict(size=6, color=PALETTE[0]),
+                customdata=summary["n"], showlegend=False, hovertemplate=hover), row=row, col=col)
+        else:
+            figure.add_trace(go.Bar(x=labels, y=summary["mean"], marker_color=PALETTE[0], showlegend=False,
+                customdata=summary["n"], hovertemplate=hover), row=row, col=col)
+    figure.update_yaxes(range=[0, 1])
+    figure.update_yaxes(title_text="mean adj R²", col=1)
+    _theme(figure, "Combined fit — adjusted R² by factor")
+    figure.update_layout(height=640, margin=dict(l=55, r=20, t=96, b=56))
+    return apply_dark(figure) if dark else figure
+
+
 def _stars_by_row(z, bands):
     """Per-row significance stars: each row's own ±1.96/√n_eff band (bands differ by setting)."""
     return [[STAR if (v is not None and not math.isnan(v) and band == band and abs(v) > band) else ""
