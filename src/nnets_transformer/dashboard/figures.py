@@ -14,7 +14,14 @@ from dash import html
 from plotly.subplots import make_subplots
 
 from nnets_transformer.analysis.longitudinal import checkpoint_similarity
-from .rq import model_size_key
+from .rq import model_size_key, task_key
+
+
+def _task_colors(tasks, dark=False):
+    """Stable task -> colour map (canonical task order) shared across the fit-quality plots so a task
+    keeps its colour from the size/performance plot to the threshold/ablation/task/score plot."""
+    palette = PALETTE_DARK if dark else PALETTE
+    return {task: palette[index % len(palette)] for index, task in enumerate(sorted(tasks, key=task_key))}
 
 INIT_LABEL = "step 0 (initialization)"
 
@@ -1018,10 +1025,11 @@ def rq1_fit_quality(fit, dark=False):
         figure = empty(title, "No settings with a defined adjusted R² for this threshold / ablation")
         return apply_dark(figure) if dark else figure
     frame = pd.DataFrame(points)
+    colors = _task_colors(frame.task.unique())  # shared with fit_factor_grid so a task keeps its colour
     figure = make_subplots(rows=1, cols=2, shared_yaxes=True, horizontal_spacing=.06,
                            subplot_titles=("vs model size", "vs final task performance"))
-    for index, (task, data) in enumerate(frame.groupby("task", sort=False)):
-        color = PALETTE[index % len(PALETTE)]
+    for task, data in frame.groupby("task", sort=False):
+        color = colors[task]
         stats = fit["per_task"].get(task, {})
         size_rho, perf_rho = stats.get("size_r2", {}).get("rho"), stats.get("perf_r2", {}).get("rho")
         name = (f"{task} (ρ size {size_rho:+.2f} · perf {perf_rho:+.2f})"
@@ -1143,11 +1151,9 @@ _FIT_FACTOR_TITLES = {"threshold": "vs graph threshold", "replacement": "vs abla
 
 
 def fit_factor_grid(summaries, score_labels=None, dark=False):
-    """Mean adjusted R² of the combined fit against each sweep factor: threshold, ablation, task, score.
-
-    One 2x2 panel per factor (from rq.fit_vs_factors), each holding the other knobs at the selected
-    setting. The mean over (task, size) settings is a line (threshold) or bars (categorical), with the
-    per-setting values as faint points. Answers where the combined fit best explains capability."""
+    """Adjusted R² of the combined fit against each sweep factor: threshold, ablation, task, score —
+    one line/bar per task (same colours as the size/performance plot). Each 2x2 panel holds the other
+    knobs at the selected setting. Answers where the combined fit best explains capability."""
     score_labels = score_labels or {}
     factors = ("threshold", "replacement", "task", "score")
 
@@ -1163,31 +1169,43 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
     if not any(summaries.get(f, {}).get("labels") for f in factors):
         figure = empty("Combined fit — adjusted R² by factor", "No defined fits yet")
         return apply_dark(figure) if dark else figure
+    all_tasks = sorted({task for f in factors for task in summaries.get(f, {}).get("tasks", [])}, key=task_key)
+    colors = _task_colors(all_tasks)  # light palette; apply_dark remaps at the end like the other plots
     figure = make_subplots(rows=2, cols=2, vertical_spacing=.16, horizontal_spacing=.09,
                            subplot_titles=[_FIT_FACTOR_TITLES[f] for f in factors])
-    muted = _rgba(MUTED, .45)
+    legended = set()
     for index, factor in enumerate(factors):
         row, col = index // 2 + 1, index % 2 + 1
         summary = summaries.get(factor, {})
-        if not summary.get("labels"):
+        labels = summary.get("labels") or []
+        if not labels:
             continue
-        labels = [fmt(factor, value) for value in summary["labels"]]
-        px = [(float(value) if factor == "threshold" else fmt(factor, value)) for value, _ in summary["points"]]
-        py = [adj for _, adj in summary["points"]]
-        figure.add_trace(go.Scatter(x=px, y=py, mode="markers", marker=dict(size=5, color=muted),
-                                    showlegend=False, hoverinfo="skip"), row=row, col=col)
-        hover = "%{x}<br>mean adj R² %{y:.2f}<br>%{customdata} settings<extra></extra>"
-        if factor == "threshold":
-            figure.add_trace(go.Scatter(x=summary["labels"], y=summary["mean"], mode="lines+markers",
-                line=dict(color=PALETTE[0], width=2), marker=dict(size=6, color=PALETTE[0]),
-                customdata=summary["n"], showlegend=False, hovertemplate=hover), row=row, col=col)
-        else:
-            figure.add_trace(go.Bar(x=labels, y=summary["mean"], marker_color=PALETTE[0], showlegend=False,
-                customdata=summary["n"], hovertemplate=hover), row=row, col=col)
+        text = [fmt(factor, value) for value in labels]
+        if factor == "task":  # one bar per task, each in its own colour
+            values = [summary["by_task"][task][position] for position, task in enumerate(labels)]
+            figure.add_trace(go.Bar(x=text, y=values, showlegend=False,
+                marker_color=[colors.get(task, PALETTE[0]) for task in labels],
+                hovertemplate="%{x}<br>mean adj R² %{y:.2f}<extra></extra>"), row=row, col=col)
+            continue
+        for task in summary["tasks"]:
+            show = task not in legended
+            legended.add(task)
+            hover = f"{task}<br>%{{x}}<br>mean adj R² %{{y:.2f}}<extra></extra>"
+            if factor == "threshold":
+                figure.add_trace(go.Scatter(x=labels, y=summary["by_task"][task], mode="lines+markers",
+                    name=task, legendgroup=task, showlegend=show, line=dict(color=colors[task], width=1.6),
+                    marker=dict(size=5), hovertemplate=hover), row=row, col=col)
+            else:
+                figure.add_trace(go.Bar(x=text, y=summary["by_task"][task], name=task, legendgroup=task,
+                    showlegend=show, marker_color=colors[task], hovertemplate=hover), row=row, col=col)
     figure.update_yaxes(range=[0, 1])
     figure.update_yaxes(title_text="mean adj R²", col=1)
-    _theme(figure, "Combined fit — adjusted R² by factor")
-    figure.update_layout(height=640, margin=dict(l=55, r=20, t=96, b=56))
+    _theme(figure, "Combined fit — adjusted R² by factor (grouped by task)")
+    figure.update_layout(height=660, barmode="group", margin=dict(l=55, r=20, t=96, b=92),
+                         legend=dict(orientation="h", y=-.12, x=0, groupclick="togglegroup"))
+    for annotation in figure.layout.annotations:
+        if annotation.text in _FIT_FACTOR_TITLES.values():
+            annotation.font = dict(family=SANS, size=12, color=MUTED)
     return apply_dark(figure) if dark else figure
 
 

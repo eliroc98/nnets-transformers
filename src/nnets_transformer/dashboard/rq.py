@@ -489,35 +489,38 @@ FIT_FACTORS = ("threshold", "replacement", "task", "score")
 
 
 def fit_vs_factors(fits, score, method, threshold, replacement):
-    """Mean adjusted R² of the combined fit by each factor, from topology_hub_coefficients' `fits` records.
+    """Adjusted R² of the combined fit by each factor, broken down per task, from the `fits` records.
 
-    Returns {factor: {"labels", "mean", "n", "points": [(label, adj_r2)]}} for FIT_FACTORS. Each factor
-    sweeps its own values while holding the other knobs at the selected setting (method always fixed;
-    fit-vs-task holds all of threshold/replacement/score). The per-value mean is over that value's
-    (task, model) settings with a defined fit (NaN adj R² -> 0, so mostly-degenerate values are not
-    flattered); `points` are the per-setting values for an overlaid scatter."""
+    Returns {factor: {"labels", "tasks", "by_task": {task: [mean adj R² per label]}}} for FIT_FACTORS.
+    Each factor sweeps its own values while holding the other knobs at the selected setting (method
+    always fixed; fit-vs-task holds all of threshold/replacement/score). Each per-(task, label) mean is
+    over that task's model sizes with a defined fit (NaN adj R² -> 0 so degenerate sizes aren't
+    flattered), so every plot is grouped by task like the size/performance view."""
     frame = pd.DataFrame(fits)
     if frame.empty:
-        return {factor: {"labels": [], "mean": [], "n": [], "points": []} for factor in FIT_FACTORS}
+        return {factor: {"labels": [], "tasks": [], "by_task": {}} for factor in FIT_FACTORS}
     frame = frame.assign(adj_r2=frame.adj_r2.where(np.isfinite(frame.adj_r2)))
     frame = frame[frame.method == method]
     holds = {"threshold": threshold, "replacement": replacement, "score": score}
-    orders = {"threshold": lambda values: sorted(values), "replacement": lambda values: sorted(values),
-              "task": lambda values: sorted(values, key=task_key), "score": lambda values: sorted(values)}
+    orders = {"threshold": sorted, "replacement": sorted, "score": sorted,
+              "task": lambda values: sorted(values, key=task_key)}
     out = {}
     for factor in FIT_FACTORS:
         subset = frame
         for key, value in holds.items():
             if key != factor:
                 subset = subset[subset[key] == value]
-        labels, means, counts, points = [], [], [], []
-        for value in orders[factor](subset[factor].unique()):
-            per_setting = subset[subset[factor] == value].groupby(["task", "model"]).adj_r2.mean()
-            labels.append(value)
-            means.append(float(per_setting.fillna(0.0).mean()) if len(per_setting) else float("nan"))
-            counts.append(int(len(per_setting)))
-            points.extend((value, float(a)) for a in per_setting.dropna())
-        out[factor] = {"labels": labels, "mean": means, "n": counts, "points": points}
+        labels = orders[factor](subset[factor].unique())
+        tasks = sorted(subset.task.unique(), key=task_key)
+        by_task = {}
+        for task in tasks:
+            task_rows = subset[subset.task == task]
+            row = []
+            for label in labels:
+                per_size = task_rows[task_rows[factor] == label].groupby("model").adj_r2.mean()
+                row.append(float(per_size.fillna(0.0).mean()) if len(per_size) else float("nan"))
+            by_task[task] = row
+        out[factor] = {"labels": labels, "tasks": tasks, "by_task": by_task}
     return out
 
 
