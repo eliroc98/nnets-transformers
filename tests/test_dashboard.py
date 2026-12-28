@@ -101,24 +101,30 @@ class DashboardContracts(unittest.TestCase):
 
     def test_topology_hub_regression_and_phase_signals(self):
         from nnets_transformer.dashboard import rq, figures
-        # Hub-churn predictors sort after the whole topology block (graph features, then centralities).
-        ordered = rq.order_predictors(["hub churn: pagerank", "num_edges", "betweenness (mean)",
-                                       "hub churn: betweenness"])
+        # Blocks sort topology < churn < composition; within composition, by centrality then type.
+        ordered = rq.order_predictors(["hub comp: pagerank/mlp.post", "hub churn: pagerank", "num_edges",
+                                       "betweenness (mean)", "hub churn: betweenness",
+                                       "hub comp: betweenness/attn.q"])
         self.assertEqual(ordered, ["num_edges", "betweenness (mean)",
-                                   "hub churn: betweenness", "hub churn: pagerank"])
+                                   "hub churn: betweenness", "hub churn: pagerank",
+                                   "hub comp: betweenness/attn.q", "hub comp: pagerank/mlp.post"])
         repl = "mean/noising/position-aligned-example-mean-v1"
-        reg = rq.grid_topology_hub(self.repository, .7, repl, "ar1")["regression"]
+        grid = rq.grid_topology_hub(self.repository, .7, repl, "ar1")
+        reg = grid["regression"]
         self.assertEqual(set(reg), {"cells", "models", "tasks", "predictors", "n_settings", "live"})
-        # Every hub-churn predictor seen is named and ordered after topology; table/equations render.
-        self.assertTrue(all(p.startswith(rq.HUB_CHURN_PREFIX) or rq.predictor_key(p)[0] < 2
-                            for p in reg["predictors"]))
+        # Every predictor is either topology (group < 2) or a named hub predictor; table/equations render.
+        self.assertTrue(all(rq.is_hub_predictor(p) or rq.predictor_key(p)[0] < 2 for p in reg["predictors"]))
         self.assertIsNotNone(figures.rq1_regression_table(reg))
         self.assertIsNotNone(figures.rq1_equations(reg, "ar1"))
-        # Significance helper returns a subset of the hub-churn names; all_signals runs with hubs folded.
-        established = rq.significant_hub_churn(self.repository, self.export_id, self.mean, .7, method="ar1")
-        self.assertTrue(set(established) <= set(rq.HUB_CHURN_NAMES))
+        # Pooled coefficient distributions (the ridgeline feature) cover the same predictors and render.
+        coefs = rq.setting_coefficients(reg, .7, repl)
+        self.assertTrue(set(coefs["coefs"]) <= set(reg["predictors"]))
+        self.assertIsNotNone(figures.coefficient_distributions(coefs, "coef dist"))
+        # Significance helper returns only hub predictors; all_signals folds exactly those in.
+        established = rq.significant_hub_signals(self.repository, self.export_id, self.mean, .7, method="ar1")
+        self.assertTrue(all(rq.is_hub_predictor(n) for n in established))
         steps, signals = rq.all_signals(self.repository, self.export_id, self.mean, .7)
-        self.assertTrue(set(n for n in signals if n.startswith(rq.HUB_CHURN_PREFIX)) <= set(established))
+        self.assertTrue(set(n for n in signals if rq.is_hub_predictor(n)) <= set(established))
 
     def test_slim_export_matches_full_export(self):
         from nnets_transformer.analysis.export import normalize

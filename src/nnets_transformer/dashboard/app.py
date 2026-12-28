@@ -359,12 +359,13 @@ def create_app(repository, config, job=None):
                            dcc.Graph(id="rq1-pairs"))], className="tab-pad")]),
             dcc.Tab(label="Topology + Hub", value="rq_topo_hub", children=[
                 html.Div([
-                    html.P("One standardized regression per (task, size) of the behavioral score on "
-                           "BOTH the topology metrics AND the hub turnover (elbow top-k churn) of "
-                           "every centrality. Threshold, ablation and score are the global selectors "
-                           "above. A predictor that never varies in a setting is excluded from the "
-                           "fit and shown as × (constant); one collinear with a kept predictor as · "
-                           "(aliased).", className="note"),
+                    html.P("One standardized regression per (task, size) of the behavioral score on the "
+                           "topology metrics, the hub turnover (elbow top-k churn) of every centrality, "
+                           "AND the hub composition (elbow top-k component-type fractions) of every "
+                           "centrality. Threshold, ablation and score are the global selectors above. "
+                           "A predictor that never varies in a setting is excluded from the fit and "
+                           "shown as × (constant); one collinear with a kept predictor (e.g. the "
+                           "composition fractions sum to 1) as · (aliased).", className="note"),
                     html.Div(id="rqth-score-banner"),
                     html.Div(id="rqth-liveness", className="note"),
                     html.Div([html.Label("Prewhiten"),
@@ -962,7 +963,7 @@ def create_app(repository, config, job=None):
         live = regression["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
-            f"live settings · score on topology + hub-turnover predictors.",
+            f"live settings · score on topology + hub turnover + hub composition predictors.",
             className="note") if live > .5 else html.Span(
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "

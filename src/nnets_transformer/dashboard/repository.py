@@ -359,6 +359,14 @@ class Repository:
                 rows.loc[row.Index, "churn"] = set_dynamics(pair)[int(row.step)][0] if len(pair) == 2 else None
         return rows.drop(columns="piece")
 
+    def composition_by_threshold(self, export_id, trajectory_id, quantile):
+        """Hub composition (threshold, metric, step, type, fraction) at every threshold, across pieces.
+
+        Each step's composition is self-contained — the hub-member type fractions at that checkpoint —
+        so, unlike churn, no cross-piece boundary needs recomputing: the pieces' rows are concatenated."""
+        return self._pieces_rows(export_id, "hub_composition", trajectory_id,
+                                 ["threshold", "metric", "step", "type", "fraction"], quantile=quantile)
+
     def _pieces_rows(self, export_id, name, trajectory_id, columns, **equal):
         return pd.concat([self._select(export_id, name, tid, columns, **equal)
                           for tid in self.pieces(export_id, trajectory_id)], ignore_index=True)
