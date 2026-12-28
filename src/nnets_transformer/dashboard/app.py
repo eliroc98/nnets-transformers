@@ -332,9 +332,16 @@ def create_app(repository, config, job=None):
                                                   *({"label": str(n), "value": n} for n in (50, 100, 130))])],
                                     className="field"),
                            dcc.Interval(id="reg-best-poll", interval=3000, disabled=True),
-                           html.Div(id="reg-best-table", className="rq-table-wrap"),
+                           html.Div([html.Label("Layout"),
+                                     dcc.RadioItems(id="reg-best-layout", inline=True, value="split",
+                                         options=[{"label": "one panel per replacement", "value": "split"},
+                                                  {"label": "all together", "value": "together"}])],
+                                    className="field"),
+                           dcc.Graph(id="reg-best-radar"),
                            html.Div(id="reg-best-note", className="note"),
-                           question="Which replacement, threshold and score give the highest R² with enough checkpoints behind it?"),
+                           html.Details([html.Summary("Exact values (top 10 by mean R²)"),
+                                         html.Div(id="reg-best-table", className="rq-table-wrap")]),
+                           question="Which replacement, threshold and score do best across tasks, robustness and checkpoint support?"),
                     _panel("rqth-table", "Regression table",
                            _help("rq1_regression"), html.Div(id="rqth-table", className="rq-table-wrap"),
                            question="Which topology/hub/composition features co-move with capability, and how strongly, per task and size?"),
@@ -1086,33 +1093,42 @@ def create_app(repository, config, job=None):
                          f"task means. Undefined fits count as 0.", className="note")
         return figures.fit_factor_grid(summaries, labels, dark=dark), note, True
 
-    @app.callback(Output("reg-best-table", "children"), Output("reg-best-note", "children"),
+    @app.callback(Output("reg-best-radar", "figure"), Output("reg-best-table", "children"),
+                  Output("reg-best-note", "children"),
                   Output("reg-best-poll", "disabled"),
                   Input("rqth-prewhiten", "value"), Input("reg-best-min", "value"),
+                  Input("reg-best-layout", "value"),
                   Input("reg-best-poll", "n_intervals"), Input("theme", "data"), Input("tabs", "value"))
     @logged("reg_best_settings")
-    def reg_best_settings_view(prewhiten, min_checkpoints, _tick, theme, active_tab):
+    def reg_best_settings_view(prewhiten, min_checkpoints, layout, _tick, theme, active_tab):
         if active_tab != "rq_topo_hub":
             raise dash.exceptions.PreventUpdate
+        dark = theme == "dark"
+
+        def message(text):
+            figure = figures.empty("Experimental settings compared", text)
+            return figures.apply_dark(figure) if dark else figure
+
         result = all_coefficients(grid_manifests())
         if "error" in result:
-            return html.Span(result["error"], className="warn"), "", True
+            return message("Could not compute the fits"), "", html.Span(result["error"], className="warn"), True
         if "fits" not in result:
             done, total = result.get("progress", (0, 0))
-            return ("Fitting every threshold × replacement (a few minutes, once)… "
-                    + (f"{done} of {total} runs" if total else ""), "", False)
+            return (message("Fitting every threshold × replacement (a few minutes, once)… "
+                            + (f"{done} of {total} runs" if total else "")), "", "", False)
         labels = {o["value"]: o["label"].rstrip(" ↑") for o in SCORE_OPTIONS}
         best = rq.supported_configurations(result["fits"], prewhiten, min_checkpoints)
-        shown = min(10, len(best["rows"]))
-        note = (f"Top {shown} of the {len(best['rows'])} configurations that meet the minimum "
-                f"({best['tried']} tried), over {best['n_settings']} task × size settings. "
+        note = (f"{len(best['rows'])} configurations meet the minimum ({best['tried']} tried), over "
+                f"{best['n_settings']} task × size settings. Each axis runs from the worst of them (inner ring) to "
+                f"the best (rim), so small differences look large: read the values under each axis name. "
                 f"Prewhitening: {figures.PREWHITEN_LABELS[prewhiten]}.")
         if best["partial_scores"]:
             names = ", ".join(labels.get(s, s) for s in best["partial_scores"])
             note += f" Not eligible, because it is not recorded in every setting: {names}."
         if prewhiten == "none":
             note += " Raw levels share the training trend, which inflates R²."
-        return figures.best_settings_table(best, labels, dark=theme == "dark"), note, True
+        return (figures.best_settings_radar(rq.radar_profiles(best), labels, split=layout == "split", dark=dark),
+                figures.best_settings_table(best, labels, dark=dark), note, True)
 
     @functools.lru_cache(maxsize=8)
     def rq1_comovement_grid(threshold, replacement, prewhiten, manifests):

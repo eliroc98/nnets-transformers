@@ -13,6 +13,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from dash import html
 from dash.development.base_component import Component
+from plotly.colors import sample_colorscale
 from plotly.subplots import make_subplots
 
 from nnets_transformer.analysis.longitudinal import checkpoint_similarity
@@ -1365,10 +1366,129 @@ def ablation_label(replacement):
     return "<br>".join(_ABLATION_WORDS.get(part, part) for part in str(replacement).split("/"))
 
 
+# How a setting is drawn in the radar: dash = replacement, colour = threshold, marker = score. Dashes and
+# markers are fixed per value, so a setting looks the same whatever else is listed.
+_REPLACEMENT_DASHES = {
+    "zero/noising": "solid", "mean/noising/global-valid-position-mean-v1": "dash",
+    "mean/noising/position-aligned-example-mean-v1": "dot", "donor/noising/resample": "dashdot",
+    "donor/noising/matched": "longdash", "donor/denoising/matched": "longdashdot"}
+_SCORE_MARKERS = {"normp": "circle", "margin": "diamond-open", "accuracy": "square"}
+_RADAR_FAINT = .16  # opacity of the settings outside the top
+
+
+def _threshold_colors(thresholds, dark=False):
+    """{threshold: hex} along viridis (ordered, safe for colour-vision deficiency), evenly spaced over the
+    listed values. The highest threshold contrasts most with the page; the end that fades into it is cut."""
+    ends = (.3, 1.0) if dark else (.85, 0.0)
+    points = np.linspace(*ends, len(thresholds)) if len(thresholds) > 1 else [ends[1]]
+    colors = sample_colorscale("Viridis", [float(p) for p in points], colortype="tuple")
+    return {t: "#" + "".join(f"{round(255 * c):02x}" for c in color) for t, color in zip(thresholds, colors)}
+
+
+def best_settings_radar(profiles, score_labels=None, top=10, split=False, dark=False):
+    """Radar of rq.radar_profiles. Dash = replacement, colour = threshold, marker = score; the `top`
+    outlines by area are opaque and thick, every other one is transparent and thin. With `split`, one panel
+    per replacement on the same axes, so that outlines sharing a threshold colour do not overlap."""
+    score_labels = score_labels or {}
+    title = "Experimental settings compared (outward is better on every axis)"
+    axes, rows = profiles["axes"], profiles["rows"]
+    if not rows:
+        figure = empty(title, "No configuration has this many checkpoints in every fit. Choose a lower minimum.")
+        return apply_dark(figure) if dark else figure
+    ink, muted, grid = (INK_DARK, MUTED_DARK, GRID_DARK) if dark else (INK, MUTED, GRID)
+    thresholds = sorted({row["threshold"] for row in rows})
+    colors = _threshold_colors(thresholds, dark)
+
+    def fmt(value, axis):
+        return "n/a" if math.isnan(value) else f"{value:.{axis['digits']}f}"
+
+    def ablation(value):
+        return ablation_label(value).replace("<br>", " · ")
+
+    def dash(replacement):
+        return _REPLACEMENT_DASHES.get(replacement, "solid")
+
+    def marker(score):
+        return _SCORE_MARKERS.get(score, "x")
+
+    angles = [360 * i / len(axes) for i in range(len(axes))]
+    labels = [f"<b>{a['name'].replace('threshold ', 'threshold<br>')}</b><br>{fmt(a['worst'], a)} → {fmt(a['best'], a)}"
+              for a in axes]
+    figure = go.Figure()
+    order = list(_REPLACEMENT_DASHES)
+    replacements = sorted({r["replacement"] for r in rows}, key=lambda v: (order.index(v) if v in order else 99, v))
+    split = split and len(replacements) > 1
+    panel = {value: f"polar{i + 1}" if split and i else "polar" for i, value in enumerate(replacements)}
+    for index in reversed(range(len(rows))):  # best last, so it is drawn on top
+        row, leading = rows[index], index < top
+        score = score_labels.get(row["score"], row["score"]).split(" (")[0]  # the marker key has the full label
+        name = f"{ablation(row['replacement'])} · {row['threshold']:.2f} · {score}"
+        hover = [f"{a['name']}: {fmt(v, a)}" for a, v in zip(axes, row["values"])]
+        color = _rgba(colors[row["threshold"]], 1 if leading else _RADAR_FAINT)
+        figure.add_trace(go.Scatterpolar(
+            r=[*row["radii"], row["radii"][0]], theta=[*angles, angles[0]], mode="lines+markers",
+            text=[*hover, hover[0]], legendrank=index + 1, showlegend=leading, subplot=panel[row["replacement"]],
+            name=f"{index + 1}. {name}  (area {row['area']:.0%}, mean R² {row['mean']:.2f})",
+            line=dict(color=color, width=2.4 if leading else 1.2, dash=dash(row["replacement"])),
+            marker=dict(color=color, size=9 if leading else 6, symbol=marker(row["score"]),
+                        line=dict(color=color, width=2 if leading else 1)),
+            hovertemplate=f"<b>{name}</b><br>#{index + 1} by area ({row['area']:.0%}) · mean R² {row['mean']:.2f}<br>%{{text}}<extra></extra>"))
+    # Keys: empty traces, one legend per visual channel, and a stepped colour bar for the threshold.
+    for value in replacements:
+        figure.add_trace(go.Scatterpolar(r=[None], theta=[None], mode="lines", name=ablation(value), legend="legend2",
+                                         line=dict(color=ink, width=2, dash=dash(value)), hoverinfo="skip"))
+    for value in sorted({r["score"] for r in rows}, key=lambda v: (v != "normp", v)):
+        figure.add_trace(go.Scatterpolar(r=[None], theta=[None], mode="markers", name=score_labels.get(value, value),
+                                         legend="legend3", hoverinfo="skip",
+                                         marker=dict(color=ink, size=9, symbol=marker(value), line=dict(width=2))))
+    n = len(thresholds)
+    steps = [[edge / n, colors[t]] for i, t in enumerate(thresholds) for edge in (i, i + 1)]
+    small = dict(color=muted, size=12)
+    figure.add_trace(go.Scatterpolar(
+        r=[None], theta=[None], mode="markers", showlegend=False, hoverinfo="skip",
+        marker=dict(color=[0], cmin=-.5, cmax=n - .5, colorscale=steps, showscale=True, colorbar=dict(
+            orientation="h", x=.69, xanchor="left", y=.06, yanchor="bottom", len=.3, thickness=14, outlinewidth=0,
+            tickvals=list(range(n)), ticktext=[f"{t:.2f}" for t in thresholds], tickangle=-60 if n > 12 else 0,
+            tickfont=dict(size=11, color=ink), title=dict(text="Colour: threshold", side="top", font=small)))))
+    _theme(figure, title)
+    if dark:
+        apply_dark(figure)
+
+    def legend(y, text, **kwargs):
+        return dict(x=.68, xanchor="left", y=y, yanchor="top", bgcolor="rgba(0,0,0,0)", font=dict(size=13, color=ink),
+                    title=dict(text=text, font=small), **kwargs)
+
+    height = 400 * math.ceil(len(replacements) / 2) + 160 if split else 700
+    fixed = dict(itemclick=False, itemdoubleclick=False)  # keys describe the encoding; nothing to toggle
+    figure.update_layout(
+        height=height, margin=dict(l=20, r=20, t=100, b=60),
+        legend=legend(1.04 if not split else 1.02, f"Top {min(top, len(rows))} by area (opaque); "
+                                                   f"the other {max(0, len(rows) - top)} are transparent"),
+        legend2=legend(.56 if not split else .62, "Line pattern: replacement", **fixed),
+        legend3=legend(.29 if not split else .40, "Marker: behavioural score", **fixed))
+    n_rows = math.ceil(len(replacements) / 2) if split else 1
+    for i, value in enumerate(replacements if split else replacements[:1]):
+        row, col = divmod(i, 2)
+        x, y = ([.06 + .32 * col, .25 + .32 * col], [1 - (row + .88) / n_rows, 1 - (row + .16) / n_rows]) if split \
+            else ([.07, .59], [0, 1])
+        size = 10 if split else 12
+        figure.update_layout({panel[value]: dict(
+            domain=dict(x=x, y=y), bgcolor="rgba(0,0,0,0)",
+            radialaxis=dict(range=[0, 1.02], tickvals=[.2, .4, .6, .8, 1], showticklabels=False, ticks="",
+                            showline=False, gridcolor=grid),
+            angularaxis=dict(tickvals=angles, ticktext=labels, direction="clockwise", rotation=90,
+                             gridcolor=grid, linecolor=grid, tickfont=dict(size=size, color=ink)))})
+        if split:
+            figure.add_annotation(text=f"<b>{ablation(value)}</b>", x=sum(x) / 2, y=1 - (row + .04) / n_rows, xref="paper",
+                                  yref="paper", xanchor="center", yanchor="bottom", showarrow=False,
+                                  font=dict(size=14, color=ink))
+    return figure
+
+
 def best_settings_table(best, score_labels=None, top=10, dark=False):
     """The `top` rows of rq.supported_configurations as a table: what was set, how well the combined fit
     explains the score, how many checkpoints support it, and the fit per task. Only the R² cells are
-    shaded, on one 0-1 scale; the first row is the answer, so it is the only emphasised one."""
+    shaded, on one 0-1 scale; only the first row is emphasised."""
     score_labels = score_labels or {}
     rows, tasks = best["rows"][:top], best["tasks"]
     if not rows:
@@ -1421,7 +1541,7 @@ def best_settings_table(best, score_labels=None, top=10, dark=False):
             *[r2_cell(row["tasks"][task], f"{task}: mean adj R² {row['tasks'][task]:.3f} over model sizes",
                       split if i == 0 else None) for i, task in enumerate(tasks)]]))
     first = rows[0]
-    lead = html.P([html.B("Best: "), f"{ablation(first['replacement'])}, threshold {first['threshold']:.2f}, "
+    lead = html.P([html.B("Highest mean R²: "), f"{ablation(first['replacement'])}, threshold {first['threshold']:.2f}, "
                    f"{score_labels.get(first['score'], first['score'])}. Mean adjusted R² {first['mean']:.2f}, "
                    f"with at least {first['min_n']} checkpoints in every fit."], style={"margin": "8px 0", "fontSize": "15px"})
     table = html.Table([html.Thead(header), html.Tbody(body)],

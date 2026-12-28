@@ -236,6 +236,46 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertIn("lower minimum", str(figures.best_settings_table(empty)))
         self.assertEqual(rq.supported_configurations([], "ar1")["rows"], [])
 
+    def test_radar_ranks_by_area_and_encodes_the_setting(self):
+        from nnets_transformer.dashboard import figures, rq
+        rows = [{"replacement": ("zero/noising", "donor/noising/resample")[i % 2], "threshold": i / 10, "score": "margin",
+                 "mean": .1 * i, "weak": .05 * i, "shift": None if i == 0 else .1 - .01 * i,
+                 "min_n": 100 + i, "tasks": {"a": .1 * i, "b": .7 - .1 * i}} for i in range(7)]
+        profiles = rq.radar_profiles({"rows": rows, "tasks": ["a", "b"]})
+        self.assertEqual([a["name"] for a in profiles["axes"]],
+                         ["R² a", "R² b", "weak-fit R²", "threshold stability (ΔR²)", "fewest checkpoints"])
+        best, last = profiles["rows"][0], next(r for r in profiles["rows"] if r["threshold"] == 0)
+        self.assertEqual(best["threshold"], .6)
+        for got, expected in zip(best["radii"], [1, rq.RADAR_FLOOR, 1, 1, 1]):  # smallest shift is outermost
+            self.assertAlmostEqual(got, expected)
+        self.assertAlmostEqual(best["area"], (3 + 2 * rq.RADAR_FLOOR) / 5)
+        self.assertAlmostEqual(last["radii"][3], rq.RADAR_FLOOR)  # no neighbouring threshold
+        for dark in (False, True):
+            for split in (False, True):
+                figure = figures.best_settings_radar(profiles, top=5, split=split, dark=dark)
+                outlines = [t for t in figure.data if t.r[0] is not None]
+                self.assertEqual(len(outlines), 7)
+                self.assertEqual(len({t.line.color for t in outlines}), 7)  # one colour per threshold
+                self.assertEqual({(t.line.dash, t.marker.symbol) for t in outlines},
+                                 {("solid", "diamond-open"), ("dashdot", "diamond-open")})
+                self.assertEqual([t.line.color.endswith(",1)") for t in outlines], [False] * 2 + [True] * 5)
+                self.assertEqual(len({t.subplot for t in outlines}), 2 if split else 1)
+                self.assertTrue(all((t.subplot == "polar2") == (split and t.line.dash == "dashdot") for t in outlines))
+        few = figures.best_settings_radar(rq.radar_profiles({"rows": rows[:2], "tasks": ["a", "b"]}))
+        self.assertEqual(sum(t.r[0] is not None for t in few.data), 2)
+        self.assertEqual(len(set(figures._REPLACEMENT_DASHES.values())), 6)  # no two replacements look alike
+        self.assertEqual(rq.radar_profiles({"rows": [], "tasks": []})["rows"], [])
+        figures.best_settings_radar({"axes": [], "rows": []}, dark=True)
+
+    def test_configuration_shift_is_the_larger_neighbouring_change(self):
+        from nnets_transformer.dashboard import rq
+        fits = [{"task": "a", "model": model, "threshold": t, "replacement": "zero/noising", "score": "margin",
+                 "method": "ar1", "adj_r2": r2, "n": n, "live": 1.0}
+                for t, r2, n in ((.1, .1, 150), (.2, .4, 150), (.3, .5, 20)) for model in MODELS[:2]]
+        rows = {row["threshold"]: row for row in rq.supported_configurations(fits, "ar1", 100)["rows"]}
+        self.assertAlmostEqual(rows[.2]["shift"], .3)
+        self.assertAlmostEqual(rows[.2]["weak"], .4)
+
     def test_best_configuration_uses_the_same_settings_everywhere(self):
         from unittest import mock
         from nnets_transformer.dashboard import figures, rq

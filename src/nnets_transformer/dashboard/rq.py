@@ -727,7 +727,9 @@ def supported_configurations(fits, method, min_checkpoints=100):
     reaches an R² close to 1 whatever the data, so without this limit such fits decide the ranking.
 
     `fits` are the records of topology_hub_coefficients. Returns {"rows": [{"replacement", "threshold",
-    "score", "mean", "sd" (over settings), "min_n", "median_n", "tasks": {task: mean over sizes}}],
+    "score", "mean", "sd" (over settings), "weak" (10th percentile over settings), "shift" (largest change
+    of the mean at the next lower or higher threshold, None without a neighbour fitted in every setting),
+    "min_n", "median_n", "tasks": {task: mean over sizes}}],
     "tasks", "n_settings", "tried", "partial_scores": scores not recorded in every setting}."""
     out = {"rows": [], "tasks": [], "n_settings": 0, "tried": 0, "partial_scores": []}
     frame = pd.DataFrame(fits)
@@ -739,16 +741,61 @@ def supported_configurations(fits, method, min_checkpoints=100):
     frame = frame.assign(adj_r2=frame.adj_r2.where(np.isfinite(frame.adj_r2)))
     out.update(tasks=sorted(frame.task.unique(), key=task_key), n_settings=n_settings,
                partial_scores=sorted(recorded.index[recorded < n_settings]))
+    grid = sorted(frame.threshold.unique())
+    complete = {key: values.mean() for key, values in frame.groupby(["replacement", "score", "threshold"]).adj_r2
+                if values.count() == n_settings}
     for (replacement, threshold, score), group in frame.groupby(["replacement", "threshold", "score"]):
         out["tried"] += 1
+        at = grid.index(threshold)
+        near = [complete[replacement, score, t] for t in grid[max(at - 1, 0):at] + grid[at + 1:at + 2]
+                if (replacement, score, t) in complete]
         if group.adj_r2.count() < n_settings or group.n.min() < min_checkpoints:
             continue
         out["rows"].append({"replacement": replacement, "threshold": float(threshold), "score": score,
                             "mean": float(group.adj_r2.mean()), "sd": float(group.adj_r2.std(ddof=1)),
+                            "weak": float(group.adj_r2.quantile(.1)),
+                            "shift": float(max(abs(v - group.adj_r2.mean()) for v in near)) if near else None,
                             "min_n": int(group.n.min()), "median_n": float(group.n.median()),
                             "tasks": group.groupby("task").adj_r2.mean().to_dict()})
     out["rows"].sort(key=lambda row: (-row["mean"], -row["min_n"]))
     return out
+
+
+RADAR_FLOOR = .2  # radius of the worst configuration on each axis
+
+
+def radar_profiles(best):
+    """The metrics of supported_configurations as radar axes; outward is better on all of them.
+
+    Each axis runs from the worst listed configuration (radius RADAR_FLOOR, so that one worst value does
+    not collapse the outline) to the best (radius 1). On an axis where all are equal, all sit at 1; a missing
+    value sits at RADAR_FLOOR. `area` is the share of the full polygon that an outline covers; it depends on
+    the order of the axes, which is fixed. Returns {"axes": [{"name", "worst", "best", "digits"}], "rows":
+    [{**row, "values", "radii", "area"}] with the largest area first}."""
+    rows, tasks = best["rows"], best["tasks"]
+    if not rows:
+        return {"axes": [], "rows": []}
+    # name, digits, sign (-1: lower is better, so the axis is reversed), values
+    metrics = [*[(f"R² {task.replace('_', ' ')}", 2, 1, [r["tasks"][task] for r in rows]) for task in tasks],
+               ("weak-fit R²", 2, 1, [r["weak"] for r in rows]),
+               ("threshold stability (ΔR²)", 3, -1, [r["shift"] for r in rows]),
+               ("fewest checkpoints", 0, 1, [r["min_n"] for r in rows])]
+    axes, radii, columns = [], [], []
+    for name, digits, sign, values in metrics:
+        values = np.array([np.nan if v is None else v for v in values], dtype=float)
+        if np.isnan(values).all():
+            continue
+        signed = sign * values
+        low, high = np.nanmin(signed), np.nanmax(signed)
+        radius = RADAR_FLOOR + (1 - RADAR_FLOOR) * (signed - low) / (high - low) if high > low else signed * 0 + 1
+        radii.append(np.where(np.isnan(radius), RADAR_FLOOR, radius))
+        columns.append(values)
+        axes.append({"name": name, "worst": float(sign * low), "best": float(sign * high), "digits": digits})
+    radii, columns = np.column_stack(radii), np.column_stack(columns)
+    areas = (radii * np.roll(radii, -1, axis=1)).mean(axis=1)
+    out = [{**row, "values": columns[i].tolist(), "radii": radii[i].tolist(), "area": float(areas[i])}
+           for i, row in enumerate(rows)]
+    return {"axes": axes, "rows": sorted(out, key=lambda row: -row["area"])}
 
 
 def _model_params(model):

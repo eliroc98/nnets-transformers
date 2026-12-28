@@ -90,15 +90,23 @@ HELP_TEXT = {
                 "in brackets, that are of that component type."},
     "reg_best": {
         "method": "The topology + hub regression of this tab, fitted at every replacement × threshold × "
-                  "behavioral score. Each row is one such configuration, ranked by its adjusted R² averaged "
-                  "over all task × model size settings.",
+                  "behavioral score. Each outline is one such configuration. The axes are the "
+                  "adjusted R² of each task averaged over model sizes; the weak-fit R², the 10th percentile of "
+                  "adjusted R² over all task × size settings; "
+                  "the threshold stability, the largest change of the mean adjusted R² at the next lower or "
+                  "higher threshold; and the fewest checkpoints in any fit.",
         "how": "A configuration is listed only if its fit is defined in every setting and each fit uses at "
                "least the selected number of checkpoints. With few checkpoints the regression has almost as "
                "many predictors as points and reaches an R² near 1 whatever the data. The number counted is "
                "the points in the regression. Prewhitening follows the selector at the top of the tab; the "
-               "threshold, replacement and score selectors do not apply, since the table compares them.",
-        "read": "The first row is the best setting. Darker green is a higher R², on the same 0 to 1 scale in "
-                "every column. ± is the SD over the settings: when it is much larger than the gap between two "
+               "threshold, replacement and score selectors do not apply, since the plot compares them.",
+        "read": "Outward is better on every axis. An axis runs from the worst listed configuration (inner "
+                "ring) to the best (rim), with both values under its name, so the shape shows relative "
+                "standing, not size of effect. The line pattern is the replacement, the colour "
+                "the threshold and the marker the behavioral score. The ten outlines with the largest area "
+                "are opaque, the rest transparent; hover for the values. Area rewards being good on neighbouring axes, so it depends on "
+                "their order, and its winner can differ from the one with the highest mean R² (in the legend). The scale and the areas change with the minimum. In the table of "
+                "exact values, ± is the SD over the settings: when it is much larger than the gap between two "
                 "rows, treat them as equivalent. The winner is the best of many configurations, so its R² is "
                 "optimistic. Raw levels share the training trend, which inflates R²: do not compare them with "
                 "the other prewhitening modes.",
