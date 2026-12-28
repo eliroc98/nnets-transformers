@@ -405,21 +405,32 @@ def create_app(repository, config, job=None):
                               dcc.RadioItems(id="rq2-prewhiten", inline=True, value="ar1",
                                   options=[{"label": "AR(1) residual", "value": "ar1"},
                                            {"label": "first difference", "value": "difference"},
-                                           {"label": "raw levels", "value": "none"}]),
-                              html.Label("Composition grid order"),
-                              dcc.RadioItems(id="rq2-composition-order", inline=True, value="task",
-                                  options=[{"label": "group by task", "value": "task"},
-                                           {"label": "group by model size", "value": "model"}])],
+                                           {"label": "raw levels", "value": "none"}])],
                              className="tab-pad", style={"width": "60%"}),
                     html.P("The hub-set definition (a quantile cut, or the parameter-free elbow top-k) "
-                           "drives every RQ2 analysis (turnover, composition, overlap). The elbow set "
-                           "spans all of training wherever a hub tail exists, but is empty on a flat "
-                           "distribution (e.g. a centrality that is 0 everywhere). Fixed k is a scree "
-                           "comparison only.", className="note"),
+                           "drives every RQ2 analysis. The small multiples span all six centralities; the "
+                           "composition, overlap and membership plots use the globally-selected model size "
+                           "and checkpoint. Fixed k is a scree comparison only.", className="note"),
                     html.Div(id="rq2-score-banner"),
-                    _panel("rq2-churn", "Hub reassignment across the grid (how much roles churn)",
-                           dcc.Graph(id="rq2-churn-summary")),
-                    _panel("rq2-turnover", "Hub turnover: selected setting", _help("rq2_turnover"),
+                    _panel("rq2-churn", "Hub reassignment headline (late-training churn)",
+                           dcc.Graph(id="rq2-churn-summary"),
+                           question="Which (task, size) settings still reassign their hubs late in training?"),
+                    _panel("rq2-churn-trends", "Hub churn over training",
+                           dcc.Graph(id="rq2-churn-trends"),
+                           question="How much does hub membership churn over training, across centralities, tasks and sizes?"),
+                    _panel("rq2-persistence", "Hub-set persistence over training",
+                           dcc.Graph(id="rq2-persistence"),
+                           question="How stable is the upper-tail hub set from one checkpoint to the next?"),
+                    _panel("rq2-scree", "Scree curves", _help("rq2_scree"), dcc.Graph(id="rq2-scree"),
+                           question="Where is the hub cut-off (elbow) in the centrality distribution, and how does it vary by task and size?"),
+                    _panel("rq2-composition", "Hub composition", _help("rq2_composition"), dcc.Graph(id="rq2-composition"),
+                           question="What component types make up the hub set over training, across centralities and tasks?"),
+                    _panel("rq2-overlap", "Hub overlap across tasks", _help("rq2_overlap"), dcc.Graph(id="rq2-overlap"),
+                           question="Do different tasks rely on the same hub components, and does that depend on the centrality?"),
+                    _panel("rq2-membership", "Hub membership by centrality",
+                           html.Div(id="rq2-overlap-members"),
+                           question="Which components are hubs under which centrality measures at this checkpoint?"),
+                    _panel("rq2-turnover", "Hub turnover ↔ score: selected setting", _help("rq2_turnover"),
                            dcc.Graph(id="rq2-turnover")),
                     _panel("rq2-turnover-table", "Hub turnover ↔ score (table)",
                            html.Div(id="rq2-turnover-table", className="rq-table-wrap")),
@@ -427,17 +438,12 @@ def create_app(repository, config, job=None):
                            html.Div(id="rq2-turnover-equations", className="rq-table-wrap")),
                     _panel("rq2-turnover-crosscorr", "Hub turnover lead-lag timing",
                            html.Div(id="rq2-turnover-crosscorr")),
-                    _panel("rq2-scree", "Scree curve", _help("rq2_scree"), dcc.Graph(id="rq2-scree")),
-                    _panel("rq2-composition", "Hub composition", _help("rq2_composition"),
-                           dcc.Graph(id="rq2-composition")),
                     _panel("rq2-composition-table", "Hub composition ↔ score (table)", _help("rq2_composition_cc"),
                            html.Div(id="rq2-composition-table", className="rq-table-wrap")),
                     _panel("rq2-composition-equations", "Hub composition equations", _help("rq2_composition_equations"),
                            html.Div(id="rq2-composition-equations", className="rq-table-wrap")),
                     _panel("rq2-composition-crosscorr", "Hub composition lead-lag timing",
-                           html.Div(id="rq2-composition-crosscorr")),
-                    _panel("rq2-overlap", "Hub overlap", _help("rq2_overlap"), dcc.Graph(id="rq2-overlap"),
-                           html.Div(id="rq2-overlap-members"))], className="tab-pad")]),
+                           html.Div(id="rq2-composition-crosscorr"))], className="tab-pad")]),
             dcc.Tab(label="RQ3 · Phases", value="rq3_phases", children=[
                 html.Div([
                     html.Div([html.Label("Signal (first plot)"),
@@ -1144,13 +1150,13 @@ def create_app(repository, config, job=None):
                   Output("rq2-composition-equations", "children"),
                   Output("rq2-composition-crosscorr", "children"), Output("rq2-overlap", "figure"),
                   Output("rq2-overlap-members", "children"), Output("rq2-churn-summary", "figure"),
+                  Output("rq2-churn-trends", "figure"), Output("rq2-persistence", "figure"),
                   *selection, Input("score", "value"), Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
                   Input("rq2-maxlag", "value"), Input("rq2-prewhiten", "value"),
-                  Input("rq2-composition-order", "value"),
                   Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq2")
     def rq2_view(export_id, trajectory_id, threshold, metric, index, score, quantile, fixed_k, max_lag,
-                 prewhiten, comp_order, log_x, theme, active_tab):
+                 prewhiten, log_x, theme, active_tab):
         if active_tab != "rq2_hubs":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold, metric)
@@ -1160,12 +1166,13 @@ def create_app(repository, config, job=None):
                 figures.apply_dark(note)
             empty_note = html.Span("Feature tables not built.", className="warn")
             return (note, empty_note, empty_note, [], note, note, empty_note, empty_note, [], note,
-                    empty_note, note)
+                    empty_note, note, note, note)
         dark = theme == "dark"
         quantile = float(quantile)
         state = current(export_id, trajectory_id, threshold, metric, index, log_x=log_x, quantile=quantile)
         meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
         replacement = meta.get("replacement_condition") or meta.get("replacement")
+        model = repository.identify(export_id)[1]
 
         # Per-setting series (intuition) + the grid cross-correlation (the actual result, like RQ1).
         rows, cc = rq.hub_turnover(repository, export_id, trajectory_id, threshold, metric, quantile,
@@ -1187,12 +1194,12 @@ def create_app(repository, config, job=None):
             [html.Summary("Full cross-correlation heatmaps (per task, every lag)"), *turnover_heatmaps],
             className="rq-drilldown")]
 
-        values, elbow = rq.scree(repository, export_id, trajectory_id, threshold, metric, state.step)
-        scree = (figures.rq2_scree(values, quantile, int(fixed_k) if fixed_k else None, elbow, state.step)
-                 if values else figures.empty("RQ2 — scree", "No components at this checkpoint"))
+        scree = figures.scree_grid(rq.grid_scree(repository, threshold, replacement, metric, state.step),
+                                   metric, state.step, dark=dark)
 
-        items = rq.grid_composition(repository, threshold, replacement, metric, quantile, comp_order)
-        composition = figures.rq2_composition_grid(items, comp_order, dark=dark, log_x=state.log_x)
+        composition = figures.composition_metric_grid(
+            rq.grid_composition_metrics(repository, threshold, replacement, model, quantile),
+            model, dark=dark, log_x=state.log_x)
 
         # Time-series analysis of the composition panel: each hub component-type fraction ↔ score.
         comp_grid = rq.grid_composition_dynamics(repository, threshold, replacement, metric, quantile,
@@ -1209,17 +1216,22 @@ def create_app(repository, config, job=None):
             [html.Summary("Full cross-correlation heatmaps (per task, every lag)"), *composition_heatmaps],
             className="rq-drilldown")]
 
-        overlap = rq.hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, quantile, step=state.step)
-        overlap_fig = figures.rq2_overlap_heatmap(overlap, dark=dark)
-        members = figures.rq2_members_table(overlap, metric, quantile, dark=dark)
+        overlaps = rq.grid_overlap_metrics(repository, export_id, trajectory_id, threshold, state.step, quantile)
+        overlap_fig = figures.overlap_metric_grid(overlaps, figures._size_label(model), dark=dark)
+        members = dcc.Graph(figure=figures.hub_membership_grid(
+            rq.hub_membership(repository, export_id, trajectory_id, threshold, state.step, quantile),
+            state.step, dark=dark))
 
         churn_summary = rq.grid_churn_level(repository, threshold, replacement, quantile, score=score)
         churn_fig = figures.rq2_churn_summary(churn_summary, dark=dark)
+        churn_trends = rq.grid_churn_trends(repository, threshold, replacement, quantile)
+        churn_trend_fig = figures.churn_trend_grid(churn_trends, dark=dark, log_x=state.log_x)
+        persistence_fig = figures.hub_persistence_grid(churn_trends, dark=dark, log_x=state.log_x)
         if dark:
-            for figure in (turnover, scree):
-                figures.apply_dark(figure)
+            figures.apply_dark(turnover)
         return (turnover, turnover_table, turnover_equations, turnover_cc, scree, composition,
-                composition_table, composition_equations, composition_cc, overlap_fig, members, churn_fig)
+                composition_table, composition_equations, composition_cc, overlap_fig, members, churn_fig,
+                churn_trend_fig, persistence_fig)
 
     @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
                   Output("rq3-joint-grid", "children"), Output("rq3-universal-cut", "figure"),

@@ -469,7 +469,13 @@ def _pool_coefficients(fits):
             coefs.setdefault(name, []).append(coef)
             tstats.setdefault(name, []).append(t)
             settings.setdefault(name, []).append(setting)
-    names = order_predictors(coefs)
+
+    def magnitude(name):
+        array = np.abs(np.asarray(coefs[name], dtype=float))
+        return -float(np.nanmean(array)) if np.isfinite(array).any() else float("inf")
+
+    # Ridgelines read best ordered by effect size: biggest mean |coefficient| first, never-kept last.
+    names = sorted(coefs, key=lambda name: (magnitude(name), predictor_key(name)))
     coefs = {name: np.asarray(coefs[name], dtype=float) for name in names}
     kept = {name: np.isfinite(coefs[name]) for name in names}
     return {"coefs": {name: coefs[name][kept[name]] for name in names},
@@ -1211,6 +1217,105 @@ def hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, qua
                 shared[node] = shared.get(node, 0) + 1
     return {"model": model, "tasks": tasks, "pairs": pairs, "steps": steps, "matrix": matrix,
             "members": members_at, "shared": shared, "step": step}
+
+
+def grid_churn_trends(repository, threshold, replacement, quantile=ELBOW_QUANTILE):
+    """RQ2 churn small multiples: per centrality metric and (task, size), the hub-set churn over training
+    (consecutive-checkpoint 1 - Jaccard of the elbow top-k hub set). Same shape as topology_trends:
+    {"metrics", "tasks", "series": {(metric, task): [{"model", "steps", "values"}] by size}}."""
+    series, tasks = {}, set()
+    for row in latest_full_exports(repository).itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        mf = repository.select(row.export_id, "trajectory_metric_features", tid,
+                               threshold=threshold, quantile=quantile)
+        if mf.empty:
+            continue
+        tasks.add(row.task)
+        for metric, group in mf.groupby("metric"):
+            ordered = group.sort_values("step")
+            series.setdefault((metric, row.task), []).append(
+                {"model": row.model, "steps": ordered.step.tolist(), "values": ordered.churn.to_numpy(float)})
+    for entries in series.values():
+        entries.sort(key=lambda entry: model_size_key(entry["model"]))
+    tasks = sorted(tasks, key=task_key)
+    metrics = [metric for metric in CENTRALITY_METRICS if any((metric, task) in series for task in tasks)]
+    return {"metrics": metrics, "tasks": tasks, "series": series}
+
+
+def grid_scree(repository, threshold, replacement, metric, step):
+    """RQ2 scree small multiples: sorted centrality values + elbow at one checkpoint, for every (task,
+    size). Returns {"tasks", "models", "cells": {(task, model): {"values", "elbow"}}}."""
+    cells, tasks, models = {}, set(), set()
+    for row in latest_full_exports(repository).itertuples():
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        values, elbow = scree(repository, row.export_id, tid, threshold, metric, step)
+        if values:
+            cells[(row.task, row.model)] = {"values": values, "elbow": elbow}
+            tasks.add(row.task)
+            models.add(row.model)
+    return {"tasks": sorted(tasks, key=task_key), "models": sorted(models, key=model_size_key), "cells": cells}
+
+
+def grid_composition_metrics(repository, threshold, replacement, model, quantile=ELBOW_QUANTILE):
+    """RQ2 composition small multiples across all centralities, at one model size: for each (metric,
+    task), the hub component-type composition over training. Returns {"metrics", "tasks",
+    "cells": {(metric, task): df}} with df columns step/type/fraction."""
+    cells, tasks = {}, set()
+    for row in latest_full_exports(repository).itertuples():
+        if row.model != model:
+            continue
+        tid = _representative_trajectory(repository, row.export_id, replacement)
+        if tid is None:
+            continue
+        df = repository.select(row.export_id, "hub_composition", tid, threshold=threshold, quantile=quantile)
+        if df.empty:
+            continue
+        tasks.add(row.task)
+        for metric, group in df.groupby("metric"):
+            cells[(metric, row.task)] = group
+    return {"metrics": [m for m in CENTRALITY_METRICS if any((m, t) in cells for t in tasks)],
+            "tasks": sorted(tasks, key=task_key), "cells": cells}
+
+
+def grid_overlap_metrics(repository, export_id, trajectory_id, threshold, step, quantile=ELBOW_QUANTILE):
+    """RQ2 overlap small multiples across all centralities, at the selected model size: for each metric,
+    the task-pair × step hub-set Jaccard (from hub_overlap_all). Returns {"metrics", "per_metric"}."""
+    per_metric = {}
+    for metric in CENTRALITY_METRICS:
+        overlap = hub_overlap_all(repository, export_id, trajectory_id, threshold, metric, quantile, step=step)
+        if overlap["pairs"]:
+            per_metric[metric] = overlap
+    return {"metrics": [m for m in CENTRALITY_METRICS if m in per_metric], "per_metric": per_metric}
+
+
+def hub_membership(repository, export_id, trajectory_id, threshold, step, quantile=ELBOW_QUANTILE):
+    """RQ2 cross-metric hub membership at one checkpoint: which components are in the elbow top-k hub set
+    under each centrality. Returns {"components": [ids, by layer], "metrics", "member": {(component,
+    metric): bool}}, components ordered by the architecture-reachability order the roles table records."""
+    member, components = {}, []
+    for metric in CENTRALITY_METRICS:
+        by_step = _members_by_step(repository, export_id, trajectory_id, threshold, metric, quantile)
+        for component in by_step.get(int(step), set()):
+            if component not in components:
+                components.append(component)
+            member[(component, metric)] = True
+    components.sort(key=_component_order)
+    return {"components": components, "metrics": list(CENTRALITY_METRICS), "member": member}
+
+
+def _component_order(component_id):
+    """Order components by layer then site so the membership grid reads embed -> blocks -> logit."""
+    cid = str(component_id)
+    if cid.startswith("hook_embed") or cid in ("embed", "hook_pos_embed"):
+        return (-1, 0, cid)
+    if cid == "logit":
+        return (1_000_000, 0, cid)
+    match = re.match(r"blocks\.(\d+)\.", cid)
+    return (int(match.group(1)) if match else 999_999, 0, cid)
 
 
 def phase_signals(repository, export_id, trajectory_id, threshold, metric, score="margin"):

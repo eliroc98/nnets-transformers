@@ -5,6 +5,7 @@ separate panels with their own units, step 0 drawn as a labeled initialization
 marker on log axes, and display limits that never alter full-graph metrics.
 """
 import math
+import re
 
 import numpy as np
 import pandas as pd
@@ -585,6 +586,46 @@ def _size_label(model):
     return str(model).split("/")[-1].replace("pythia-", "")
 
 
+_SITE_WORDS = {"q": "Q", "k": "K", "v": "V", "z": "Z", "rot_q": "RotQ", "rot_k": "RotK", "pre": "Pre"}
+
+
+def site_label(site_type):
+    """Hub-composition site-type label: 'attn.z' -> 'Attn Z', 'mlp.post' -> 'MLP', 'hook_embed' -> 'Embed'."""
+    site = str(site_type)
+    if site in ("hook_embed", "embed"):
+        return "Embed"
+    if site in ("hook_pos_embed", "pos_embed"):
+        return "Pos-Embed"
+    if site == "logit":
+        return "Logit"
+    if site.startswith("attn."):
+        suffix = site.split(".", 1)[1]
+        return f"Attn {_SITE_WORDS.get(suffix, suffix.upper())}".strip()
+    if site.startswith("mlp"):
+        return "MLP"
+    return site
+
+
+def component_label(component_id):
+    """Layer-first component label: 'blocks.0.attn.hook_z' -> 'L0 · Attn-Z', 'blocks.3.attn.hook_q.2' ->
+    'L3 · Attn-Q h2', 'blocks.5.mlp.hook_post' -> 'L5 · MLP', 'hook_embed' -> 'Embed', 'logit' -> 'Logit'."""
+    cid = str(component_id)
+    if cid in ("hook_embed", "embed"):
+        return "Embed"
+    if cid in ("hook_pos_embed", "pos_embed"):
+        return "Pos-Embed"
+    if cid == "logit":
+        return "Logit"
+    if cid.startswith("ln_final"):
+        return "LN-final"
+    match = re.match(r"blocks\.(\d+)\.(attn|mlp)\.hook_(\w+?)(?:\.(\d+))?$", cid)
+    if not match:
+        return cid
+    layer, module, site, head = match.groups()
+    body = "MLP" if module == "mlp" else f"Attn-{_SITE_WORDS.get(site, site.upper())}"
+    return f"L{layer} · {body}" + (f" h{head}" if head else "")
+
+
 def _heat_rgba(value, vmax, dark, kind="div"):
     """(background, text) colour for a heatmap table cell. 'div' centres at 0, 'seq' runs 0..vmax."""
     ink = INK_DARK if dark else INK
@@ -1150,13 +1191,13 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
     return apply_dark(figure) if dark else figure
 
 
-def topology_trend_grid(trends, dark=False, log_x=True):
-    """RQ1 small multiples: rows = topology metric, columns = task; one line per model size per cell,
-    showing that metric's trajectory over training. Answers how topology evolves and whether the
-    trajectory differs by model size and task."""
+def topology_trend_grid(trends, dark=False, log_x=True, title=None):
+    """Small multiples: rows = metric, columns = task; one line per model size per cell, showing that
+    metric's trajectory over training. Shared by RQ1 topology trends and the RQ2 churn/persistence grids."""
+    title = title or "RQ1 — topology metric trajectories  (row = metric · column = task · line = model size)"
     metrics, tasks, series = trends["metrics"], trends["tasks"], trends["series"]
     if not metrics or not tasks:
-        figure = empty("RQ1 — topology trajectories", "No settings with feature tables for this threshold / ablation.")
+        figure = empty(title.split("  ")[0], "No settings with feature tables for this threshold / ablation.")
         return apply_dark(figure) if dark else figure
     models = sorted({entry["model"] for entries in series.values() for entry in entries}, key=model_size_key)
     palette = PALETTE_DARK if dark else PALETTE
@@ -1175,12 +1216,144 @@ def topology_trend_grid(trends, dark=False, log_x=True):
                     legendgroup=entry["model"], showlegend=show, line=dict(color=colors[entry["model"]], width=1.3),
                     hovertemplate=f"{metric} · {task} · {_size_label(entry['model'])}"
                                   "<br>step %{x}<br>%{y:.3f}<extra></extra>"), row=row_index, col=col_index)
-    _theme(figure, "RQ1 — topology metric trajectories  (row = metric · column = task · line = model size)")
+    _theme(figure, title)
     if log_x:
         figure.update_xaxes(type="log")
     figure.update_layout(height=max(360, 120 * len(metrics)), margin=dict(l=70, r=80, t=96, b=48),
                          legend=dict(orientation="h", y=-.03, yanchor="top", x=0))
     figure.update_annotations(font=dict(family=SANS, size=11))
+    return apply_dark(figure) if dark else figure
+
+
+def churn_trend_grid(trends, dark=False, log_x=True):
+    """RQ2 small multiples: hub-set churn (turnover) over training, rows = centrality, cols = task, one
+    line per size. Answers how much hub membership churns across centralities, tasks and sizes."""
+    return topology_trend_grid(trends, dark=dark, log_x=log_x,
+                               title="RQ2 — hub churn (1 - Jaccard of consecutive hub sets)  "
+                                     "(row = centrality · column = task · line = size)")
+
+
+def hub_persistence_grid(trends, dark=False, log_x=True):
+    """RQ2 small multiples: consecutive-checkpoint hub-set persistence = 1 - churn, rows = centrality,
+    cols = task, one line per size. Answers how stable the upper-tail hub set is between checkpoints."""
+    flipped = {"metrics": trends["metrics"], "tasks": trends["tasks"],
+               "series": {key: [{**entry, "values": 1.0 - np.asarray(entry["values"], dtype=float)}
+                                for entry in entries] for key, entries in trends["series"].items()}}
+    return topology_trend_grid(flipped, dark=dark, log_x=log_x,
+                               title="RQ2 — hub-set persistence (Jaccard with previous checkpoint)  "
+                                     "(row = centrality · column = task · line = size)")
+
+
+def scree_grid(grid, metric, step, dark=False):
+    """RQ2 scree small multiples: sorted centrality values + elbow cut at one checkpoint, cols = task,
+    rows = model size. Answers where the hub cut-off sits and how it varies by task and size."""
+    tasks, models, cells = grid["tasks"], grid["models"], grid["cells"]
+    if not cells:
+        figure = empty("RQ2 — scree", "No components at this checkpoint for this selection.")
+        return apply_dark(figure) if dark else figure
+    line = PALETTE_DARK[0] if dark else PALETTE[0]
+    figure = make_subplots(rows=len(models), cols=len(tasks), column_titles=list(tasks),
+                           row_titles=[_size_label(model) for model in models],
+                           vertical_spacing=min(.04, .9 / max(1, len(models))), horizontal_spacing=.03)
+    for row_index, model in enumerate(models, 1):
+        for col_index, task in enumerate(tasks, 1):
+            cell = cells.get((task, model))
+            if not cell:
+                continue
+            values = cell["values"]
+            figure.add_trace(go.Scatter(x=list(range(1, len(values) + 1)), y=values, mode="lines",
+                line=dict(color=line, width=1.3), showlegend=False,
+                hovertemplate="rank %{x}<br>value %{y:.3f}<extra></extra>"), row=row_index, col=col_index)
+            if cell["elbow"] is not None:
+                figure.add_vline(x=cell["elbow"] + 1, line=dict(color=INK, width=1, dash="dot"),
+                                 row=row_index, col=col_index)
+    _theme(figure, f"RQ2 — scree ({metric}, step {step}); elbow top-k cut marked  (row = size · column = task)")
+    figure.update_layout(height=max(360, 140 * len(models)), margin=dict(l=60, r=60, t=96, b=40))
+    figure.update_annotations(font=dict(family=SANS, size=11))
+    return apply_dark(figure) if dark else figure
+
+
+def composition_metric_grid(grid, model, dark=False, log_x=True):
+    """RQ2 composition small multiples: hub component-type fractions over training, rows = centrality,
+    cols = task, at one model size. Answers what makes up the hub set across centralities and tasks."""
+    metrics, tasks, cells = grid["metrics"], grid["tasks"], grid["cells"]
+    if not cells:
+        figure = empty("RQ2 — hub composition", "No hub composition at this size for this selection.")
+        return apply_dark(figure) if dark else figure
+    types = sorted({t for df in cells.values() for t in df["type"].unique()})
+    palette = PALETTE_DARK if dark else PALETTE
+    colors = {site: palette[index % len(palette)] for index, site in enumerate(types)}
+    figure = make_subplots(rows=len(metrics), cols=len(tasks), shared_xaxes=True, column_titles=list(tasks),
+                           row_titles=list(metrics), vertical_spacing=min(.03, .9 / max(1, len(metrics))),
+                           horizontal_spacing=.015)
+    seen = set()
+    for row_index, metric in enumerate(metrics, 1):
+        for col_index, task in enumerate(tasks, 1):
+            df = cells.get((metric, task))
+            if df is None:
+                continue
+            pivot = df.pivot_table(index="step", columns="type", values="fraction", aggfunc="first").fillna(0.0)
+            for site in types:
+                if site not in pivot.columns:
+                    continue
+                show = site not in seen
+                seen.add(site)
+                figure.add_trace(go.Scatter(x=pivot.index, y=pivot[site], mode="lines", name=site_label(site),
+                    legendgroup=site, showlegend=show, stackgroup=f"s{row_index}_{col_index}",
+                    line=dict(width=0, color=colors[site]), fillcolor=colors[site],
+                    hovertemplate=f"{site_label(site)} · {metric} · {task}<br>step %{{x}}<br>%{{y:.2f}}<extra></extra>"),
+                    row=row_index, col=col_index)
+    _theme(figure, f"RQ2 — hub composition ({_size_label(model)})  (row = centrality · column = task)")
+    if log_x:
+        figure.update_xaxes(type="log")
+    figure.update_yaxes(range=[0, 1], showticklabels=False)
+    figure.update_layout(height=max(360, 130 * len(metrics)), margin=dict(l=70, r=80, t=96, b=48),
+                         legend=dict(orientation="h", y=-.03, yanchor="top"))
+    figure.update_annotations(font=dict(family=SANS, size=11))
+    return apply_dark(figure) if dark else figure
+
+
+def overlap_metric_grid(overlaps, size_label, dark=False):
+    """RQ2 overlap small multiples: task-pair hub-set Jaccard over training, one heatmap row per
+    centrality, at the selected model size. Answers whether tasks share hubs, and whether it depends
+    on the centrality."""
+    metrics, per_metric = overlaps["metrics"], overlaps["per_metric"]
+    if not metrics:
+        figure = empty("RQ2 — hub overlap", "No overlapping tasks at this size for this selection.")
+        return apply_dark(figure) if dark else figure
+    figure = make_subplots(rows=len(metrics), cols=1, row_titles=list(metrics),
+                           vertical_spacing=min(.06, .9 / max(1, len(metrics))))
+    for row_index, metric in enumerate(metrics, 1):
+        overlap = per_metric[metric]
+        figure.add_trace(go.Heatmap(z=overlap["matrix"], x=overlap["steps"], y=overlap["pairs"], zmin=0, zmax=1,
+            coloraxis="coloraxis", hovertemplate="%{y}<br>step %{x}: Jaccard %{z:.2f}<extra></extra>"),
+            row=row_index, col=1)
+    _theme(figure, f"RQ2 — hub overlap across tasks ({size_label})  (row = centrality · cell = task-pair × step)")
+    figure.update_layout(coloraxis=dict(colorscale="YlGnBu", cmin=0, cmax=1,
+                                        colorbar=dict(title="Jaccard", thickness=12)),
+                         height=max(360, 150 * len(metrics)), margin=dict(l=140, r=20, t=96, b=40))
+    figure.update_annotations(font=dict(family=SANS, size=11))
+    return apply_dark(figure) if dark else figure
+
+
+def hub_membership_grid(data, step, dark=False):
+    """RQ2 cross-metric hub membership at one checkpoint: rows = component (layer-first), cols =
+    centrality, filled where the component is a hub under that centrality. Answers which components
+    are hubs under which centrality measures."""
+    components, metrics, member = data["components"], data["metrics"], data["member"]
+    if not components:
+        figure = empty("RQ2 — hub membership", "No hub members at this checkpoint for this selection.")
+        return apply_dark(figure) if dark else figure
+    z = [[1 if member.get((component, metric)) else 0 for metric in metrics] for component in components]
+    labels = [component_label(component) for component in components]
+    figure = go.Figure(go.Heatmap(z=z, x=metrics, y=labels, zmin=0, zmax=1, showscale=False, xgap=1, ygap=1,
+        colorscale=[[0, _rgba(MUTED, .12)], [1, PALETTE[2]]],
+        customdata=[["hub" if value else "—" for value in row] for row in z],
+        hovertemplate="%{y} · %{x}: %{customdata}<extra></extra>"))
+    _theme(figure, f"RQ2 — hub membership by centrality (step {step})")
+    figure.update_xaxes(tickangle=-30)
+    figure.update_yaxes(autorange="reversed")
+    figure.update_layout(height=max(360, 16 * len(components) + 150), margin=dict(l=130, r=20, t=90, b=80))
     return apply_dark(figure) if dark else figure
 
 
@@ -1391,7 +1564,8 @@ def rq_leadlag_dots(facets, lags, title, dark=False):
                            vertical_spacing=.14 if rows_n > 1 else .1)
     for index, facet in enumerate(facets):
         r, c = index // cols + 1, index % cols + 1
-        figure.add_vline(x=0, line=dict(color=muted, width=1, dash="dot"), row=r, col=c)
+        # Prominent zero line: lag 0 (coincident) is the reference the eye reads leads/lags against.
+        figure.add_vline(x=0, line=dict(color=INK, width=1.5), row=r, col=c)
         for row in facet["rows"]:
             for lobe in row["lobes"]:
                 color = palette[0] if lobe["peak_value"] >= 0 else palette[3]
