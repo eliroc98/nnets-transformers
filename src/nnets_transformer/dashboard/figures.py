@@ -1719,78 +1719,129 @@ def explained_variance_grid(contrib, spread=None, dark=False):
     return apply_dark(figure) if dark else figure
 
 
-def topology_trend_grid(trends, dark=False, log_x=True, title=None):
+def _component_stat_rows(metrics):
+    """Trend-grid rows with the mean and the median over components of one centrality in the same plot:
+    mean solid, median dashed. A metric without its counterpart keeps its own row."""
+    rows, done = [], set()
+    for metric in metrics:
+        if metric in done:
+            continue
+        base, _, stat = metric.rpartition(" (")
+        pair = [f"{base} (mean)", f"{base} (median)"]
+        if stat in ("mean)", "median)") and all(name in metrics for name in pair):
+            # Only the mean over sizes of each statistic: a median over sizes too would be a 4th summary line.
+            rows.append((base, list(zip(pair, ("solid", "dash"))), ("mean",)))
+            done.update(pair)
+        else:
+            rows.append((metric, [(metric, "dash" if stat == "median)" else "solid")], ("mean", "median")))
+    return rows
+
+
+def topology_trend_grid(trends, dark=False, log_x=True, title=None, stats="separate", rows=None, median_dash="dot"):
     """Small multiples: rows = metric, columns = task; one line per model size per cell, showing that
     metric's trajectory over training, plus the mean ± SD and the median over sizes at the checkpoints they
-    share. A single line is one experimental setting, so it has no SD. Shared by RQ1 topology trends and the RQ2 churn/persistence grids."""
+    share. A single line is one experimental setting, so it has no SD. Shared by RQ1 topology trends and the RQ2 churn/persistence grids.
+
+    `stats="together"` puts the mean and median over components of one centrality in the same plot.
+    `rows` overrides the layout: [(row title, [(metric, dash)], summaries over sizes to draw)]."""
     title = title or "RQ1 — topology metric trajectories  (row = metric · column = task · line = model size)"
     metrics, tasks, series = trends["metrics"], trends["tasks"], trends["series"]
     if not metrics or not tasks:
         figure = empty(title.split("  ")[0], "No settings with feature tables for this threshold / ablation.")
         return apply_dark(figure) if dark else figure
+    if rows is None and stats == "together" and "out_strength (median)" in metrics \
+            and "in_strength (mean)" in metrics and "out_strength (mean)" not in metrics:
+        # Left out of the metrics as a duplicate (rq.DUPLICATE_METRICS), but here the median needs its pair.
+        at = metrics.index("out_strength (median)")
+        metrics = [*metrics[:at], "out_strength (mean)", *metrics[at:]]
+        series = {**series, **{("out_strength (mean)", task): series[("in_strength (mean)", task)]
+                               for task in tasks if ("in_strength (mean)", task) in series}}
+    if rows is None:
+        rows = (_component_stat_rows(metrics) if stats == "together"
+                else [(metric, [(metric, "solid")], ("mean", "median")) for metric in metrics])
     models = sorted({entry["model"] for entries in series.values() for entry in entries}, key=model_size_key)
     colors = {model: _line_color(index) for index, model in enumerate(models)}  # apply_dark maps them
-    figure = make_subplots(rows=len(metrics), cols=len(tasks), shared_xaxes=True,
-                           column_titles=list(tasks), row_titles=list(metrics),
-                           vertical_spacing=min(.03, .9 / len(metrics)), horizontal_spacing=.035)
+    figure = make_subplots(rows=len(rows), cols=len(tasks), shared_xaxes=True,
+                           column_titles=list(tasks), row_titles=[name for name, _, _ in rows],
+                           vertical_spacing=min(.03, .9 / len(rows)), horizontal_spacing=.035)
     seen = set()
-    for row_index, metric in enumerate(metrics, 1):
+
+    def first(key):
+        """Whether `key` still needs its legend entry."""
+        return key not in seen and not seen.add(key)
+
+    if any(dash == "dash" for _, lines, _ in rows for _, dash in lines):
+        for name, dash in (("mean over components", "solid"), ("median over components", "dash")):
+            figure.add_trace(go.Scatter(x=[None], y=[None], mode="lines", name=name, hoverinfo="skip",
+                                        legendgroup=name, legendrank=800, line=dict(color=MUTED, width=1.6, dash=dash)), row=1, col=1)
+    for row_index, (_, lines, summaries) in enumerate(rows, 1):
         for col_index, task in enumerate(tasks, 1):
-            entries = series.get((metric, task), [])
-            if len(entries) > 1:
-                table = pd.concat([pd.Series(np.asarray(e["values"], float), index=e["steps"]) for e in entries],
-                                  axis=1).sort_index()
-                table = table[(table.notna().sum(axis=1) == table.notna().any().sum()) & table.notna().any(axis=1)]
-                if log_x:
-                    table = table[table.index > 0]  # step 0 has no place on the log axis
-                mean, sd = table.mean(axis=1), table.std(axis=1, ddof=1)
-                traces = [_sd_band(table.index, mean, sd, INK, .13, legendgroup="mean"),
-                          go.Scatter(x=table.index, y=mean, mode="lines", name="mean over sizes ± SD",
-                                     legendgroup="mean", showlegend="mean" not in seen, customdata=sd,
-                                     line=dict(color=INK, width=2.4),
-                                     hovertemplate=f"{metric} · {task} · mean over sizes<br>step %{{x}}<br>%{{y:.3f}} "
-                                                   "± %{customdata:.3f} SD<extra></extra>"),
-                          go.Scatter(x=table.index, y=table.median(axis=1), mode="lines", name="median over sizes",
-                                     legendgroup="median", showlegend="mean" not in seen,
-                                     line=dict(color=_rgba(INK, .5), width=2.2, dash="dot"),
-                                     hovertemplate=f"{metric} · {task} · median over sizes<br>step %{{x}}<br>%{{y:.3f}}"
-                                                   "<extra></extra>")]
+            for metric, dash in lines:
+                entries = series.get((metric, task), [])
+                traces = []  # summaries over sizes, drawn over the lines of the sizes
+                if len(entries) > 1:
+                    table = pd.concat([pd.Series(np.asarray(e["values"], float), index=e["steps"]) for e in entries],
+                                      axis=1).sort_index()
+                    table = table[(table.notna().sum(axis=1) == table.notna().any().sum()) & table.notna().any(axis=1)]
+                    if log_x:
+                        table = table[table.index > 0]  # step 0 has no place on the log axis
+                    if "mean" in summaries:
+                        mean, sd = table.mean(axis=1), table.std(axis=1, ddof=1)
+                        figure.add_trace(_sd_band(table.index, mean, sd, INK, .13, legendgroup="mean"),
+                                         row=row_index, col=col_index)
+                        traces.append(go.Scatter(
+                            x=table.index, y=mean, mode="lines", name="mean over sizes ± SD",
+                            legendgroup="mean", legendrank=900, showlegend=first("mean"), customdata=sd,
+                            line=dict(color=INK, width=2.4, dash=dash),
+                            hovertemplate=f"{metric} · {task} · mean over sizes<br>step %{{x}}<br>"
+                                          "%{y:.3f} ± %{customdata:.3f} SD<extra></extra>"))
+                    if "median" in summaries:
+                        traces.append(go.Scatter(
+                            x=table.index, y=table.median(axis=1), mode="lines", name="median over sizes",
+                            legendgroup="median", legendrank=901, showlegend=first("median"),
+                            line=dict(color=_rgba(INK, .5), width=2.2, dash=median_dash),
+                            hovertemplate=f"{metric} · {task} · median over sizes<br>step %{{x}}<br>%{{y:.3f}}"
+                                          "<extra></extra>"))
+                for entry in entries:
+                    figure.add_trace(go.Scatter(
+                        x=entry["steps"], y=entry["values"], mode="lines", name=_size_label(entry["model"]),
+                        legendgroup=entry["model"], showlegend=first(entry["model"]),
+                        line=dict(color=colors[entry["model"]], width=1.3, dash=dash),
+                        hovertemplate=f"{metric} · {task} · {_size_label(entry['model'])}"
+                                      "<br>step %{x}<br>%{y:.3f}<extra></extra>"), row=row_index, col=col_index)
                 figure.add_traces(traces, rows=row_index, cols=col_index)
-                seen.add("mean")
-            for entry in entries:
-                show = entry["model"] not in seen
-                seen.add(entry["model"])
-                figure.add_trace(go.Scatter(
-                    x=entry["steps"], y=entry["values"], mode="lines", name=_size_label(entry["model"]),
-                    legendgroup=entry["model"], showlegend=show, line=dict(color=colors[entry["model"]], width=1.3),
-                    hovertemplate=f"{metric} · {task} · {_size_label(entry['model'])}"
-                                  "<br>step %{x}<br>%{y:.3f}<extra></extra>"), row=row_index, col=col_index)
     _theme(figure, title)
     if log_x:
         figure.update_xaxes(type="log")
-    figure.update_layout(height=max(360, 120 * len(metrics)), margin=dict(l=70, r=80, t=96, b=48),
+    figure.update_layout(height=max(360, 120 * len(rows)), margin=dict(l=70, r=80, t=96, b=48),
                          legend=dict(orientation="h", y=-.03, yanchor="top", x=0))
     figure.update_annotations(font=dict(family=SANS, size=11))
     return apply_dark(figure) if dark else figure
 
 
-def churn_trend_grid(trends, dark=False, log_x=True):
+def _size_stat_grid(trends, dark, log_x, title, stats):
+    """RQ2 trend grid: one value per centrality, so its mean and median are the ones over model sizes.
+    `stats` puts them in the same plot (median dashed) or in one row each ("separate")."""
+    rows = [(f"{metric} · {stat} over sizes", [(metric, "solid")], (stat,))
+            for metric in trends["metrics"] for stat in ("mean", "median")] if stats == "separate" else None
+    return topology_trend_grid(trends, dark=dark, log_x=log_x, title=title, rows=rows, median_dash="dash")
+
+
+def churn_trend_grid(trends, dark=False, log_x=True, stats="together"):
     """RQ2 small multiples: hub-set churn (turnover) over training, rows = centrality, cols = task, one
     line per size. Answers how much hub membership churns across centralities, tasks and sizes."""
-    return topology_trend_grid(trends, dark=dark, log_x=log_x,
-                               title="RQ2 — hub churn (1 - Jaccard of consecutive hub sets)  "
-                                     "(row = centrality · column = task · line = size)")
+    return _size_stat_grid(trends, dark, log_x, "RQ2 — hub churn (1 - Jaccard of consecutive hub sets)  "
+                           "(row = centrality · column = task · line = size)", stats)
 
 
-def hub_persistence_grid(trends, dark=False, log_x=True):
+def hub_persistence_grid(trends, dark=False, log_x=True, stats="together"):
     """RQ2 small multiples: consecutive-checkpoint hub-set persistence = 1 - churn, rows = centrality,
     cols = task, one line per size. Answers how stable the upper-tail hub set is between checkpoints."""
     flipped = {"metrics": trends["metrics"], "tasks": trends["tasks"],
                "series": {key: [{**entry, "values": 1.0 - np.asarray(entry["values"], dtype=float)}
                                 for entry in entries] for key, entries in trends["series"].items()}}
-    return topology_trend_grid(flipped, dark=dark, log_x=log_x,
-                               title="RQ2 — hub-set persistence (Jaccard with previous checkpoint)  "
-                                     "(row = centrality · column = task · line = size)")
+    return _size_stat_grid(flipped, dark, log_x, "RQ2 — hub-set persistence (Jaccard with previous checkpoint)  "
+                           "(row = centrality · column = task · line = size)", stats)
 
 
 def scree_grid(grid, metric, step, dark=False):

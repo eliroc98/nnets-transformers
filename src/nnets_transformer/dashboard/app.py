@@ -404,7 +404,11 @@ def create_app(repository, config, job=None):
                     html.Div([html.Label("Training axis"),
                               dcc.RadioItems(id="rq1-trend-logx", inline=True, value="log",
                                   options=[{"label": "log steps", "value": "log"},
-                                           {"label": "linear steps", "value": "linear"}])],
+                                           {"label": "linear steps", "value": "linear"}]),
+                              html.Label("Mean and median over components"),
+                              dcc.RadioItems(id="rq1-trend-stats", inline=True, value="separate",
+                                  options=[{"label": "separate plots", "value": "separate"},
+                                           {"label": "same plot (mean solid, median dashed)", "value": "together"}])],
                              className="tab-pad", style={"width": "55%"}),
                     _panel("rq1-trends", "Topology metric trajectories",
                            dcc.Graph(id="rq1-trends"),
@@ -436,6 +440,11 @@ def create_app(repository, config, job=None):
                     _panel("rq2-churn", "Hub reassignment headline (late-training churn)",
                            dcc.Graph(id="rq2-churn-summary"),
                            question="Which (task, size) settings still reassign their hubs late in training?"),
+                    html.Div([html.Label("Mean and median over sizes (churn and persistence plots)"),
+                              dcc.RadioItems(id="rq2-trend-stats", inline=True, value="together",
+                                  options=[{"label": "separate plots", "value": "separate"},
+                                           {"label": "same plot (mean solid, median dashed)", "value": "together"}])],
+                             className="tab-pad", style={"width": "60%"}),
                     _panel("rq2-churn-trends", "Hub churn over training",
                            dcc.Graph(id="rq2-churn-trends"),
                            question="How much does hub membership churn over training, across centralities, tasks and sizes?"),
@@ -928,9 +937,10 @@ def create_app(repository, config, job=None):
         return rq.topology_trends(repository, threshold, replacement)
 
     @app.callback(Output("rq1-liveness", "children"), Output("rq1-trends", "figure"),
-                  *selection[:3], Input("rq1-trend-logx", "value"), Input("theme", "data"), Input("tabs", "value"))
+                  *selection[:3], Input("rq1-trend-logx", "value"), Input("rq1-trend-stats", "value"),
+                  Input("theme", "data"), Input("tabs", "value"))
     @logged("rq1")
-    def rq1_view(export_id, trajectory_id, threshold, log_x, theme, active_tab):
+    def rq1_view(export_id, trajectory_id, threshold, log_x, stats, theme, active_tab):
         if active_tab != "rq1_topology":
             raise dash.exceptions.PreventUpdate
         ready(export_id, trajectory_id, threshold)
@@ -941,7 +951,7 @@ def create_app(repository, config, job=None):
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
         trends = rq1_trends(threshold, replacement, grid_manifests())
-        figure = figures.topology_trend_grid(trends, dark=dark, log_x=log_x == "log")
+        figure = figures.topology_trend_grid(trends, dark=dark, log_x=log_x == "log", stats=stats)
         live = trends["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {len(trends['tasks'])} tasks.",
@@ -1269,7 +1279,6 @@ def create_app(repository, config, job=None):
                   Output("rq2-composition-equations", "children"),
                   Output("rq2-composition-crosscorr", "children"), Output("rq2-overlap", "figure"),
                   Output("rq2-overlap-members", "children"), Output("rq2-churn-summary", "figure"),
-                  Output("rq2-churn-trends", "figure"), Output("rq2-persistence", "figure"),
                   *selection, Input("score", "value"), Input("rq2-quantile", "value"), Input("rq2-fixedk", "value"),
                   Input("rq2-maxlag", "value"), Input("rq2-prewhiten", "value"),
                   Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
@@ -1285,7 +1294,7 @@ def create_app(repository, config, job=None):
                 figures.apply_dark(note)
             empty_note = html.Span("Feature tables not built.", className="warn")
             return (note, empty_note, empty_note, [], note, note, empty_note, empty_note, [], note,
-                    empty_note, note, note, note)
+                    empty_note, note)
         dark = theme == "dark"
         quantile = float(quantile)
         state = current(export_id, trajectory_id, threshold, metric, index, log_x=log_x, quantile=quantile)
@@ -1343,14 +1352,33 @@ def create_app(repository, config, job=None):
 
         churn_summary = rq.grid_churn_level(repository, threshold, replacement, quantile, score=score)
         churn_fig = figures.rq2_churn_summary(churn_summary, dark=dark)
-        churn_trends = rq.grid_churn_trends(repository, threshold, replacement, quantile)
-        churn_trend_fig = figures.churn_trend_grid(churn_trends, dark=dark, log_x=state.log_x)
-        persistence_fig = figures.hub_persistence_grid(churn_trends, dark=dark, log_x=state.log_x)
         if dark:
             figures.apply_dark(turnover)
         return (turnover, turnover_table, turnover_equations, turnover_cc, scree, composition,
-                composition_table, composition_equations, composition_cc, overlap_fig, members, churn_fig,
-                churn_trend_fig, persistence_fig)
+                composition_table, composition_equations, composition_cc, overlap_fig, members, churn_fig)
+
+    @functools.lru_cache(maxsize=8)
+    def rq2_trends(threshold, replacement, quantile, manifests):
+        return rq.grid_churn_trends(repository, threshold, replacement, quantile)
+
+    # Apart from rq2_view, so that switching the layout does not recompute the whole tab.
+    @app.callback(Output("rq2-churn-trends", "figure"), Output("rq2-persistence", "figure"),
+                  *selection[:3], Input("rq2-quantile", "value"), Input("rq2-trend-stats", "value"),
+                  Input("log-x", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq2_trends")
+    def rq2_trends_view(export_id, trajectory_id, threshold, quantile, stats, log_x, theme, active_tab):
+        if active_tab != "rq2_hubs":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        dark = theme == "dark"
+        if not repository.available(export_id, "trajectory_metric_features"):
+            note = figures.empty("RQ2 — hubs", "Feature tables not built; run scripts/build_features.py")
+            if dark:
+                figures.apply_dark(note)
+            return note, note
+        trends = rq2_trends(threshold, selected_replacement(export_id, trajectory_id), float(quantile), grid_manifests())
+        options = dict(dark=dark, log_x=bool(log_x and "log" in log_x), stats=stats)
+        return figures.churn_trend_grid(trends, **options), figures.hub_persistence_grid(trends, **options)
 
     @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
                   Output("rq3-joint-grid", "children"), Output("rq3-universal-cut", "figure"),

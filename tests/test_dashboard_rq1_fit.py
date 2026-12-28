@@ -158,6 +158,42 @@ class RQ1FitQuality(unittest.TestCase):
             single = {**trends, "series": {key: entries[:1] for key, entries in trends["series"].items()}}
             self.assertEqual(len(figures.topology_trend_grid(single, dark=dark).data), 1)
 
+    def test_mean_and_median_share_a_plot_or_not(self):
+        import numpy as np
+        from nnets_transformer.dashboard import figures
+        def trends(metrics):
+            return {"metrics": metrics, "tasks": ["a"], "series": {(name, "a"): [
+                {"model": m, "steps": [1, 2, 3], "values": np.arange(3.) + i} for i, m in enumerate(MODELS[:2])]
+                for name in metrics}}
+        def titles(figure):
+            return [note.text for note in figure.layout.annotations if note.text != "a"]
+        def sizes(figure, axis):
+            return [t.line.dash for t in figure.data if t.yaxis == axis and t.legendgroup in MODELS]
+        rq1 = trends(["num_edges", "betweenness (mean)", "betweenness (median)", "pagerank (median)"])
+        self.assertEqual(titles(figures.topology_trend_grid(rq1)), rq1["metrics"])
+        together = figures.topology_trend_grid(rq1, stats="together")
+        self.assertEqual(titles(together), ["num_edges", "betweenness", "pagerank (median)"])
+        self.assertEqual(sizes(together, "y2"), ["solid", "solid", "dash", "dash"])
+        self.assertEqual(sizes(together, "y3"), ["dash", "dash"])  # no mean to pair it with
+        self.assertEqual([t.line.dash for t in together.data if t.yaxis == "y2" and t.name == "mean over sizes ± SD"],
+                         ["solid", "dash"])
+        # The mean out-strength is not a metric of its own (it equals the mean in-strength).
+        strengths = trends(["in_strength (mean)", "in_strength (median)", "out_strength (median)"])
+        strengths = figures.topology_trend_grid(strengths, stats="together")
+        self.assertEqual(titles(strengths), ["in_strength", "out_strength"])
+        self.assertEqual(sizes(strengths, "y2"), ["solid", "solid", "dash", "dash"])
+        rq2 = trends(["pagerank"])
+        for build in (figures.churn_trend_grid, figures.hub_persistence_grid):
+            same, apart = build(rq2), build(rq2, stats="separate")
+            self.assertEqual(titles(same), ["pagerank"])
+            self.assertEqual(next(t for t in same.data if t.name == "median over sizes").line.dash, "dash")
+            self.assertEqual(titles(apart), ["pagerank · mean over sizes", "pagerank · median over sizes"])
+            self.assertEqual([t.yaxis for t in apart.data if t.name == "mean over sizes ± SD"], ["y"])
+            self.assertEqual([t.yaxis for t in apart.data if t.name == "median over sizes"], ["y2"])
+        for figure in (together, same, apart):  # one legend entry per name
+            shown = [t.name for t in figure.data if t.showlegend is not False]
+            self.assertEqual(len(shown), len(set(shown)))
+
     def test_titles_wrap_to_their_panel(self):
         from dash import dcc, html
         from plotly.subplots import make_subplots
