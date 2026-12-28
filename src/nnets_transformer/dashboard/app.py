@@ -1069,7 +1069,7 @@ def create_app(repository, config, job=None):
         summaries = rq.fit_vs_factors(result["fits"], score, prewhiten, threshold, replacement)
         note = html.Span(f"Mean adjusted R² over (task, size) settings; each factor holds the other knobs at "
                          f"threshold {threshold:g} · {replacement} · {labels.get(score, score)} · {prewhiten}. "
-                         f"Boxes: one point per model size, dashed diamond = mean ± 1 SD. Task "
+                         f"Boxes: distribution over model sizes, dashed diamond = mean ± 1 SD. Task "
                          f"bands: ± 1 SD over model sizes. Dark line and band: mean ± 1 SD of the "
                          f"task means. Undefined fits count as 0.", className="note")
         return figures.fit_factor_grid(summaries, labels, dark=dark), note, True

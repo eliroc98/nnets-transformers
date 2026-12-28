@@ -1269,21 +1269,20 @@ def _sd_bars(sds):
     return dict(type="data", array=list(sds), color=MUTED, thickness=1.2, width=2)
 
 
-def _fit_box(cells, task, color, showlegend=False, **kwargs):
-    """Box per (x, {model: adj R²}) of `cells`, every fit shown as a point; dashed diamond = mean ± SD."""
+def _fit_box(cells, task, color, **kwargs):
+    """Box per (x, {model: adj R²}) of `cells`; dashed diamond = mean ± SD, points = outliers only."""
     rows = [(x, value, _size_label(model)) for x, cell in cells for model, value in cell.items()]
     return go.Box(x=[r[0] for r in rows], y=[r[1] for r in rows], text=[r[2] for r in rows], name=task,
-                  legendgroup=task, showlegend=showlegend, boxpoints="all", pointpos=0, jitter=.4, boxmean="sd",
-                  line=dict(color=color, width=1.3), fillcolor=_rgba(color, .22),
-                  marker=dict(size=4, color=_rgba(color, .75)),
-                  hovertemplate=f"{task} · %{{text}}<br>adj R² %{{y:.2f}}<extra></extra>", **kwargs)
+                  legendgroup=task, showlegend=False, boxpoints="outliers", boxmean="sd",
+                  line=dict(color=color, width=1.3), fillcolor=_rgba(color, .3), marker=dict(size=4, color=color),
+                  **kwargs)
 
 
 def fit_factor_grid(summaries, score_labels=None, dark=False):
     """Adjusted R² of the combined fit against each sweep factor: threshold, ablation, task, score —
     one line/box per task (same colours as the size/performance plot). Each 2x2 panel holds the other
-    knobs at the selected setting. Task lines show the mean ± SD over model sizes; boxes hold one fit per
-    model size (all drawn as points) with the mean ± SD as a dashed diamond. The dark mean line
+    knobs at the selected setting. Task lines show the mean ± SD over model sizes; boxes show the
+    distribution over model sizes, with the mean ± SD as a dashed diamond. Each panel has its own y range. The dark mean line
     (every panel but "vs task") shows the mean ± SD of the task means. Answers where the combined fit best explains capability."""
     score_labels = score_labels or {}
     factors = ("threshold", "replacement", "task", "score")
@@ -1304,7 +1303,7 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
     colors = _task_colors(all_tasks)  # light palette; apply_dark remaps at the end like the other plots
     figure = make_subplots(rows=2, cols=2, vertical_spacing=.16, horizontal_spacing=.09,
                            subplot_titles=[_FIT_FACTOR_TITLES[f] for f in factors])
-    legended, low, high = set(), 0.0, 1.0
+    legended = set()
     for index, factor in enumerate(factors):
         row, col = index // 2 + 1, index % 2 + 1
         summary = summaries.get(factor, {})
@@ -1313,14 +1312,6 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
             continue
         text = [fmt(factor, value) for value in labels]
         tasks = summary["tasks"]
-        for means, sds in [*((summary["by_task"][t], summary["sd"][t]) for t in tasks),
-                           (summary["mean"], summary["mean_sd"])]:
-            means, sds = np.asarray(means, float), np.nan_to_num(np.asarray(sds, float))
-            if np.isfinite(means).any():
-                low, high = min(low, np.nanmin(means - sds)), max(high, np.nanmax(means + sds))
-        fitted = [v for t in tasks for cell in summary["values"][t] for v in cell.values()]
-        if factor != "threshold" and fitted:
-            low, high = min(low, min(fitted)), max(high, max(fitted))
         if factor == "task":  # one box per task, each in its own colour
             for position, task in enumerate(labels):
                 figure.add_trace(_fit_box([(task, summary["values"][task][position])], task, colors[task],
@@ -1338,8 +1329,8 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
                     name=task, legendgroup=task, showlegend=show, line=dict(color=colors[task], width=1.6),
                     marker=dict(size=5), hovertemplate=f"{task}<br>threshold %{{x}}" + tail), row=row, col=col)
             else:  # numeric positions, so the mean segments below can span each group of boxes
-                figure.add_trace(_fit_box(list(enumerate(summary["values"][task])), task, colors[task],
-                                          offsetgroup=task, showlegend=show), row=row, col=col)
+                figure.add_trace(_fit_box(enumerate(summary["values"][task]), task, colors[task],
+                                          offsetgroup=task), row=row, col=col)
         counts = [sum(np.isfinite(summary["by_task"][t][i]) for t in tasks) for i in range(len(labels))]
         show = "mean" not in legended
         legended.add("mean")
@@ -1354,7 +1345,6 @@ def fit_factor_grid(summaries, score_labels=None, dark=False):
             figure.update_xaxes(tickvals=list(range(len(labels))), ticktext=text, range=[-.5, len(labels) - .5],
                                 tickfont_size=10, showgrid=False, row=row, col=col)
         figure.add_traces(traces, rows=row, cols=col)
-    figure.update_yaxes(range=[low - .02 if low < 0 else 0, high + .02])
     figure.update_yaxes(title_text="mean adj R²", col=1)
     _theme(figure, "Combined fit — adjusted R² by factor (mean ± SD)")
     figure.update_layout(height=900, boxmode="group", boxgap=.16, boxgroupgap=.15, margin=dict(l=55, r=20, t=96, b=92),

@@ -173,10 +173,11 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertEqual(len({figures.ablation_label(r) for r in ablations}), 3)
         figure = figures.fit_factor_grid(summaries, dark=True)
         self.assertEqual(sum(t.name == figures.MEAN_NAME for t in figure.data), 3)  # all but "vs task"
+        self.assertTrue(all(axis.range is None and axis.matches is None for axis in figure.select_yaxes()))
         boxes = [t for t in figure.data if t.type == "box"]
         self.assertEqual(len(boxes), 6)  # two tasks in each of vs ablation, vs task, vs score
         self.assertTrue(all(t.boxmean == "sd" for t in boxes))
-        self.assertEqual((list(boxes[0].x), len(boxes[0].y)), ([0, 0, 1, 1, 2, 2], 6))  # one point per size
+        self.assertEqual((list(boxes[0].x), len(boxes[0].y)), ([0, 0, 1, 1, 2, 2], 6))  # one value per size
 
     def test_best_configuration_uses_the_same_settings_everywhere(self):
         from unittest import mock
