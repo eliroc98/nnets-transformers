@@ -88,6 +88,21 @@ HELP_TEXT = {
                 "large and opposite, so read them together. Pooled fits share the same runs, so they are "
                 "not independent samples. 'Hub share' is the fraction of the hubs, ranked by the centrality "
                 "in brackets, that are of that component type."},
+    "reg_best": {
+        "method": "The topology + hub regression of this tab, fitted at every replacement × threshold × "
+                  "behavioral score. Each row is one such configuration, ranked by its adjusted R² averaged "
+                  "over all task × model size settings.",
+        "how": "A configuration is listed only if its fit is defined in every setting and each fit uses at "
+               "least the selected number of checkpoints. With few checkpoints the regression has almost as "
+               "many predictors as points and reaches an R² near 1 whatever the data. The number counted is "
+               "the points in the regression. Prewhitening follows the selector at the top of the tab; the "
+               "threshold, replacement and score selectors do not apply, since the table compares them.",
+        "read": "The first row is the best setting. Darker green is a higher R², on the same 0 to 1 scale in "
+                "every column. ± is the SD over the settings: when it is much larger than the gap between two "
+                "rows, treat them as equivalent. The winner is the best of many configurations, so its R² is "
+                "optimistic. Raw levels share the training trend, which inflates R²: do not compare them with "
+                "the other prewhitening modes.",
+    },
     "rq1_threshold_fit": {
         "method": "The same topology → behavior regression as the table, refitted at every available "
                   "graph threshold for each (task, model size), at the selected ablation and behavioral "

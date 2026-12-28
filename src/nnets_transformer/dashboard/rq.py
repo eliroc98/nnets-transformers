@@ -720,6 +720,37 @@ def best_configurations(repository, scores):
             for method, rows in table.groupby("method")}
 
 
+def supported_configurations(fits, method, min_checkpoints=100):
+    """Configurations (replacement, threshold, score) of the combined fit, best mean adjusted R² first,
+    limited to the well-supported ones: a defined fit in every (task, model) setting, each on at least
+    `min_checkpoints` checkpoints. A fit on few checkpoints has nearly as many predictors as points and
+    reaches an R² close to 1 whatever the data, so without this limit such fits decide the ranking.
+
+    `fits` are the records of topology_hub_coefficients. Returns {"rows": [{"replacement", "threshold",
+    "score", "mean", "sd" (over settings), "min_n", "median_n", "tasks": {task: mean over sizes}}],
+    "tasks", "n_settings", "tried", "partial_scores": scores not recorded in every setting}."""
+    out = {"rows": [], "tasks": [], "n_settings": 0, "tried": 0, "partial_scores": []}
+    frame = pd.DataFrame(fits)
+    if frame.empty:
+        return out
+    n_settings = len(frame[["task", "model"]].drop_duplicates())
+    recorded = frame.drop_duplicates(["score", "task", "model"]).groupby("score").size()
+    frame = frame[frame.method == method]
+    frame = frame.assign(adj_r2=frame.adj_r2.where(np.isfinite(frame.adj_r2)))
+    out.update(tasks=sorted(frame.task.unique(), key=task_key), n_settings=n_settings,
+               partial_scores=sorted(recorded.index[recorded < n_settings]))
+    for (replacement, threshold, score), group in frame.groupby(["replacement", "threshold", "score"]):
+        out["tried"] += 1
+        if group.adj_r2.count() < n_settings or group.n.min() < min_checkpoints:
+            continue
+        out["rows"].append({"replacement": replacement, "threshold": float(threshold), "score": score,
+                            "mean": float(group.adj_r2.mean()), "sd": float(group.adj_r2.std(ddof=1)),
+                            "min_n": int(group.n.min()), "median_n": float(group.n.median()),
+                            "tasks": group.groupby("task").adj_r2.mean().to_dict()})
+    out["rows"].sort(key=lambda row: (-row["mean"], -row["min_n"]))
+    return out
+
+
 def _model_params(model):
     """Parameter count in millions parsed from a Pythia-style id (pythia-1.4b -> 1400), else NaN."""
     known, value, _ = model_size_key(model)

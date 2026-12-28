@@ -1265,6 +1265,70 @@ def ablation_label(replacement):
     return "<br>".join(_ABLATION_WORDS.get(part, part) for part in str(replacement).split("/"))
 
 
+def best_settings_table(best, score_labels=None, top=10, dark=False):
+    """The `top` rows of rq.supported_configurations as a table: what was set, how well the combined fit
+    explains the score, how many checkpoints support it, and the fit per task. Only the R² cells are
+    shaded, on one 0-1 scale; the first row is the answer, so it is the only emphasised one."""
+    score_labels = score_labels or {}
+    rows, tasks = best["rows"][:top], best["tasks"]
+    if not rows:
+        return html.Div("No configuration has a defined fit with this many checkpoints in every task and "
+                        "model size. Choose a lower minimum.", className="note")
+    border, muted = (GRID_DARK, MUTED_DARK) if dark else (GRID, MUTED)
+    accent = (PALETTE_DARK if dark else PALETTE)[0]
+    base = {"padding": "8px 14px", "fontSize": "13px", "whiteSpace": "nowrap", "textAlign": "left",
+            "borderBottom": f"1px solid {border}"}
+    number = {**base, "textAlign": "right", "fontVariantNumeric": "tabular-nums"}
+    center = {**number, "textAlign": "center"}
+    head = {"color": muted, "fontWeight": "600", "fontSize": "12px"}
+    group = {**center, **head, "borderBottom": "none", "paddingBottom": "0"}
+    split = {"borderLeft": f"1px solid {border}"}
+
+    def ablation(value):
+        return ablation_label(value).replace("<br>", " · ")
+
+    def r2_cell(value, title, style=None, suffix=None):
+        background, color = _heat_rgba(value, 1.0, dark, "seq")
+        if not dark and value < .8:
+            color = INK  # white is hard to read on the mid greens, where most of these values lie
+        return html.Td([f"{value:.2f}", suffix], title=title,
+                       style={**center, "backgroundColor": background, "color": color, **(style or {})})
+
+    header = [html.Tr([html.Th("", style=group), html.Th("Experimental setting", colSpan=3, style=group),
+                       html.Th("Fit", style={**group, **split}),
+                       html.Th("Checkpoints per fit", colSpan=2, style={**group, **split}),
+                       html.Th("Adjusted R² by task (mean over sizes)", colSpan=len(tasks), style={**group, **split})]),
+              html.Tr([html.Th("#", style={**base, **head}), html.Th("Replacement", style={**base, **head}),
+                       html.Th("Threshold", style={**number, **head}), html.Th("Behavioural score", style={**base, **head}),
+                       html.Th("Mean adj. R² ± SD", style={**center, **head, **split}),
+                       html.Th("Fewest", style={**number, **head, **split}), html.Th("Median", style={**number, **head}),
+                       *[html.Th(task.replace("_", " "), style={**center, **head, **(split if i == 0 else {})})
+                         for i, task in enumerate(tasks)]])]
+    body = []
+    for rank, row in enumerate(rows, 1):
+        strong = {"fontWeight": "700"} if rank == 1 else {}
+        mark = {"borderLeft": f"4px solid {accent if rank == 1 else 'transparent'}"}
+        sd = html.Span(f" ± {row['sd']:.2f}", style={"fontWeight": "400", "fontSize": "11px"})
+        body.append(html.Tr([
+            html.Td(str(rank), style={**base, **strong, **mark}),
+            html.Td(ablation(row["replacement"]), title=row["replacement"], style={**base, **strong}),
+            html.Td(f"{row['threshold']:.2f}", style={**number, **strong}),
+            html.Td(score_labels.get(row["score"], row["score"]), style={**base, **strong}),
+            r2_cell(row["mean"], f"mean {row['mean']:.3f}, SD {row['sd']:.3f} over {best['n_settings']} settings",
+                    {**strong, **split}, sd),
+            html.Td(str(row["min_n"]), style={**number, **strong, **split}),
+            html.Td(f"{row['median_n']:.0f}", style={**number, **strong}),
+            *[r2_cell(row["tasks"][task], f"{task}: mean adj R² {row['tasks'][task]:.3f} over model sizes",
+                      split if i == 0 else None) for i, task in enumerate(tasks)]]))
+    first = rows[0]
+    lead = html.P([html.B("Best: "), f"{ablation(first['replacement'])}, threshold {first['threshold']:.2f}, "
+                   f"{score_labels.get(first['score'], first['score'])}. Mean adjusted R² {first['mean']:.2f}, "
+                   f"with at least {first['min_n']} checkpoints in every fit."], style={"margin": "8px 0", "fontSize": "15px"})
+    table = html.Table([html.Thead(header), html.Tbody(body)],
+                       style={"borderCollapse": "collapse", "fontFamily": SANS})
+    return html.Div([lead, html.Div(table, style={"overflowX": "auto", "maxWidth": "100%"})])
+
+
 def _sd_bars(sds):
     return dict(type="data", array=list(sds), color=MUTED, thickness=1.2, width=2)
 

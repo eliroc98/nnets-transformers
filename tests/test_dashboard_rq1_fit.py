@@ -179,6 +179,28 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertTrue(all(t.boxmean == "sd" for t in boxes))
         self.assertEqual((list(boxes[0].x), len(boxes[0].y)), ([0, 0, 1, 1, 2, 2], 6))  # one value per size
 
+    def test_supported_configurations_need_checkpoints_in_every_setting(self):
+        from nnets_transformer.dashboard import figures, rq
+
+        def fits(threshold, r2, n, score="margin", tasks=("a", "b"), method="ar1"):
+            return [{"task": task, "model": model, "threshold": threshold, "replacement": "zero/noising",
+                     "score": score, "method": method, "adj_r2": r2, "n": n, "live": 1.0}
+                    for task in tasks for model in MODELS[:2]]
+        records = fits(.1, .4, 150) + fits(.2, .6, 120) + fits(.3, .9, 150) + fits(.4, .95, 150)
+        records[8]["n"] = 4                        # threshold .3: one fit on too few checkpoints
+        records[12]["adj_r2"] = float("nan")       # threshold .4: one undefined fit
+        records += fits(.5, .99, 150, score="accuracy", tasks=("a",)) + fits(.6, .99, 150, method="none")
+        best = rq.supported_configurations(records, "ar1", 100)
+        self.assertEqual([row["threshold"] for row in best["rows"]], [.2, .1])
+        self.assertEqual((best["n_settings"], best["tried"], best["partial_scores"]), (4, 5, ["accuracy"]))
+        self.assertEqual((best["rows"][0]["min_n"], sorted(best["rows"][0]["tasks"])), (120, ["a", "b"]))
+        self.assertEqual(rq.supported_configurations(records, "ar1", 0)["rows"][0]["threshold"], .3)
+        text = str(figures.best_settings_table(best, {"margin": "margin"}, dark=True))
+        self.assertIn("at least 120 checkpoints", text)
+        empty = rq.supported_configurations(records, "ar1", 1000)
+        self.assertIn("lower minimum", str(figures.best_settings_table(empty)))
+        self.assertEqual(rq.supported_configurations([], "ar1")["rows"], [])
+
     def test_best_configuration_uses_the_same_settings_everywhere(self):
         from unittest import mock
         from nnets_transformer.dashboard import figures, rq
