@@ -145,27 +145,32 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Are the cuts special for the graph?** Compared with the same windows moved slightly earlier and later: 0.52 for level and overlap (0.5 expected from drift). So no sign that the graph jumps at the cuts, but only 7 cuts, at steps 15,000 to 60,000, have room for this. The early ones, where most changes happen, cannot be checked. A first version with random places was dropped: it favoured early cuts.
 - **Limits:** the phase before the main rise is mostly close to initialization, so its change also contains "trained against untrained". Hub turnover before step 1,000 is not comparable with later, because checkpoints are closer together.
 
-### Every phase, matched by what the score does in it (user, 29 December 2026)
-The before/after main rise views were replaced on the dashboard; the results above stay as a record. Matching by phase number was tried first and dropped: in 7 small-model settings phase 1 lasts to step 10,000 or beyond.
+### Rule version 6: every checkpoint is judged against the noise around it (29 December 2026)
+**These numbers replace the ones above wherever they differ.** Results of version 5 are kept in `artifacts/phases-first-20261229/rule5/`.
 
-**Kinds** (`graph.kinds`, from the score only): *start* (everything before the fast rise or, without one, a flat first phase), *fast rise*, *slow rise*, *plateau* (flat), *fall*. Fast means more than 6.8% of the setting's fitted score range per checkpoint, inside the widest gap between all rising phases. 41 settings have exactly one fast rise, 9 have none. Phases of the same kind in one setting are pooled.
+**Why:** version 5 assumed equal noise along the curve, but late noise is about 40 times the early noise in the typical setting. Clear early changes were hidden: 14M greater-than, visibly flat, falling, then flat, had no cut before step 25,000.
 
-**Unclear start:** 7 first phases whose beginning cannot be separated from what follows (14M gendered pronoun and greater-than, 31M greater-than, 70M IOI, greater-than and SVA, 160M SVA). They stay in the ridge plot and are left out of the similarity.
+**What changed:** checkpoints are weighted by local noise (21 checkpoints; a stretch counts as at most 3 times quieter than usual, so tiny drifts are not phases), and a cut needs evidence 18 instead of 15. On simulated curves (5 shapes, 4 kinds of noise) it finds 91% of the cuts instead of 87% and adds too many in 5% of curves instead of 14%. It is worse only for modest changes under equal noise (75% against 94% for flat, fall, flat).
 
-**Similarity:** the 5%, 25%, 50%, 75% and 95% quantiles of the 64 metrics, each centred and scaled over all rows (otherwise low quantiles below high ones would make everything look alike), then rank correlation between two settings.
+**Phases:** 103 firm cuts, 18 transition zones, 18 doubtful cuts merged: 171 phases, 3 or 4 in every setting. 111 of 121 cuts pass every robustness check (110 of 127 before); early firm cuts 94 of 96, zones 13 of 18. All 50 settings have a separate start, ending by step 3,000. 46 settings are learned; 14M and 31M IOI and greater-than are not kept.
+
+**Kinds** (`graph.kinds`, from the score only): *start* (the beginning, while the score has changed by at most 25% of its range; the largest is 18%), *fast rise*, *slow rise*, *plateau*, *fall*. Fast means more than 3.3% of the fitted score range per checkpoint, the middle of a wide gap (1.9% to 5.7%). 46 settings have a fast rise; in 3 of them it has two parts. Phases of the same kind in one setting are pooled. All cuts are used and the 10 less robust ones are dashed (user, 29 December 2026).
+
+**Similarity:** the 5%, 25%, 50%, 75% and 95% quantiles of the 64 metrics, each centred and scaled over all rows, then rank correlation between two settings.
 
 | Kind | Settings | Same size | Same task | Neither |
 |---|---|---|---|---|
-| Start | 43 | 0.81 | 0.55 | 0.53 |
-| Fast rise | 41 | 0.41 | 0.30 | 0.15 |
-| Slow rise | 38 | 0.68 | 0.34 | 0.31 |
-| Plateau | 17 | 0.67 | 0.34 | 0.29 |
-| Fall | 19 | 0.58 | 0.26 | 0.20 |
+| Start | 50 | 0.80 | 0.53 | 0.50 |
+| Fast rise | 46 | 0.44 | 0.28 | 0.14 |
+| Slow rise | 31 | 0.76 | 0.39 | 0.36 |
+| Plateau | 19 | 0.76 | 0.47 (p 0.05) | 0.36 |
+| Fall | 18 | 0.57 | 0.30 (p 0.08) | 0.21 |
 
-- **Size** counts in every kind (p < 0.001), most of all for topology (0.75 to 0.92).
-- **Task** is above chance in every kind (p 0.001 to 0.04), but the difference from "neither" is 0.02 to 0.06, except in the fast rise: 0.15. That one is not only timing: adjusted for size and for when the rise happens it is +0.08 (p 0.001); among different sizes rising at nearly the same steps, 0.40 with the same task against 0.29. Found by looking, and 35 of the 41 fast rises have only 3 or 4 checkpoints: a lead to confirm at other thresholds and replacements.
+- **Size** counts in every kind (p < 0.001), most of all for topology (0.77 to 0.92).
+- **Task** counts most clearly in the fast rise. Adjusted for size and for when the rise happens it is still +0.09 (p 0.001); among different sizes rising at nearly the same steps, 0.39 with the same task against 0.24. With at least 5 checkpoints (12 settings): 0.38 against 0.22, p 0.02. Still a lead: found by looking, and 38 of the 49 fast rises have 3 or 4 checkpoints. Plateau and fall show a similar difference (0.11 and 0.09) with few settings.
+- **After the start, slow rise, plateau and fall are alike to each other** (0.28 to 0.40) and opposite to the start.
 
-**The 64-metric task-swap test on all 127 cuts** (`step3/all_cuts_late.txt`): over all phases nothing passes at any threshold (whole set p 0.11 to 0.77). After step 8,000 (41 phases) the whole set has p 0.008 at threshold 0.9 and 0.017 at 0.85, but 0.27 to 0.48 at 0.7, 0.8 and 0.95; number of edges passes the correction only at 0.9 (r 0.56). Still a hint that depends on the threshold, not a finding.
+**Task-swap test, 64 metrics, all cuts** (`step3/all_cuts_late.txt`): over all phases no metric passes at any threshold (whole set p 0.18 to 0.68). After step 8,000 only 25 phases are left and the hint is weaker: whole set p 0.03 at 0.9, 0.06 at 0.85, 0.18 to 0.69 elsewhere; number of edges no longer passes the correction. One metric (median closeness-in) passes, at threshold 0.7 only.
 
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
@@ -189,6 +194,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, rule version 6 and full rerun:** logs `logs/phases-feasibility/20261229T144933-c0cab1742c/` and `logs/phases-graph/20261229T144954-a4b1f90e15/`.
 - **29 December 2026, all 127 cuts on the graph pages:** log in `logs/phases-graph/`, last run of the day.
 - **29 December 2026, phases matched by what the score does:** log `logs/phases-graph/20261229T143509-55a29c7d7e/`.
 - **29 December 2026, ridge and similarity pages:** log `logs/phases-graph/20261229T142834-b610c71bbb/`.

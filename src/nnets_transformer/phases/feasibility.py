@@ -5,7 +5,7 @@ import pandas as pd
 
 from .rule import fate, find_bends, phases, refits, stretches, support, transitions
 
-VARIANTS = {"evidence 10": dict(evidence=10), "evidence 20": dict(evidence=20), "shortest 2": dict(shortest=2),
+VARIANTS = {"evidence 12": dict(evidence=12), "evidence 24": dict(evidence=24), "shortest 2": dict(shortest=2),
             "shortest 5": dict(shortest=5), "dips kept": dict(dips=True), "time in steps": {}, "to step 100000": {}}
 
 

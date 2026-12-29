@@ -1,13 +1,15 @@
 """Phases of one score curve, found from the curve alone: no fixed number, order, direction or names.
 
 Connected straight lines are fitted to the whole curve, one line per phase, over checkpoints. A cut is a bend between two
-lines. Any number of bends is tried, and each must improve the fit by more than EVIDENCE. Only then is each phase
+lines. Any number of bends is tried, and each must improve the fit by more than EVIDENCE. Every checkpoint is judged
+against the noise around it, because curves are often far noisier late in training than at the start. Only then is each phase
 described (rising, falling or flat, and how fast) and the setting labelled as learned or not."""
 import numpy as np
 from scipy.stats import norm, t as student
 
-RULE_VERSION = 5
-EVIDENCE = 15.   # needed per bend, as twice the log-likelihood ratio; set on simulated curves (about 1% invent a bend)
+RULE_VERSION = 6
+EVIDENCE = 18.   # needed per bend, as twice the log-likelihood ratio; set on simulated curves (about 5% get too many bends)
+QUIET = 3.       # a stretch counts as at most this many times quieter than usual, so that tiny drifts are not phases
 SHORTEST = 3     # checkpoints between two bends
 MOST = 12        # largest number of bends tried
 TAIL = 60        # last checkpoints, used to measure how similar neighbouring checkpoints are
@@ -48,8 +50,25 @@ def inflation(score):
     return float((1 + r) / (1 - r))
 
 
+def local_noise(score, side=10):
+    """Noise around each checkpoint: median size of the second differences over 21 checkpoints, at least 1/QUIET of the
+    median over the whole curve; None if the curve has no noise to measure."""
+    size = np.abs(np.diff(score, 2)) / np.sqrt(6) / .6745
+    size = np.r_[size[0], size, size[-1]]
+    usual = np.median(size)
+    if usual <= 1e-12:
+        return None
+    return np.maximum([np.median(size[max(0, i - side):i + side + 1]) for i in range(len(size))], usual / QUIET)
+
+
+def weights(score):
+    """1 / local noise, with a mean square of 1."""
+    noise = local_noise(score)
+    return np.ones(len(score)) if noise is None else 1 / noise / np.sqrt(np.mean(1 / noise ** 2))
+
+
 class Lines:
-    """Least-squares connected lines through `score`, for a growing number of bends."""
+    """Connected lines through `score` by weighted least squares, for a growing number of bends."""
 
     def __init__(self, score, shortest=SHORTEST, most=MOST, time=None):
         n = len(score)
@@ -58,6 +77,8 @@ class Lines:
         self.score, self.shortest, self.most, index = score - score.mean(), shortest, most, np.arange(n)
         self.line, self.hinges = np.column_stack([np.ones(n), time]), np.maximum(time[:, None] - time[None], 0)
         self.index, self.apart = index, index[None] - index[:, None] >= shortest
+        w = weights(score)[:, None]
+        self.score, self.line, self.hinges = self.score * w[:, 0], self.line * w, self.hinges * w
         self.size = np.maximum((self.hinges ** 2).sum(0), 1e-12)
 
     def add(self, bends, count):
@@ -181,17 +202,18 @@ def stretches(cuts, n):
     return list(zip([0, *(c["end"] for c in used)], [*(c["first"] for c in used), n - 1]))
 
 
-def describe(score, bends, alpha=.05):
+def describe(score, bends, alpha=.01):  # flat stretches are called rising or falling in about 5% of simulated cases
     """One dict per phase: first and end checkpoint, direction, fitted gain, gain per checkpoint; and the fitted curve."""
     y, n = without_dips(np.asarray(score, float)), len(score)
     time, edges = np.arange(n, dtype=float), [0, *bends, n - 1]
     design = np.column_stack([np.ones(n), *(np.clip(time - a, 0, b - a) for a, b in zip(edges, edges[1:]))])
-    weights = np.linalg.lstsq(design, y, rcond=None)[0]
-    line = design @ weights
-    noise = ((y - line) ** 2).sum() / (n - design.shape[1]) * inflation(y)
-    errors = np.sqrt(np.maximum(np.diag(np.linalg.inv(design.T @ design)) * noise, 0))
+    w = weights(y)
+    slopes = np.linalg.lstsq(design * w[:, None], y * w, rcond=None)[0]
+    line = design @ slopes
+    noise = ((w * (y - line)) ** 2).sum() / (n - design.shape[1]) * inflation(y)
+    errors = np.sqrt(np.maximum(np.diag(np.linalg.inv((design * w[:, None]).T @ (design * w[:, None]))) * noise, 0))
     out = []
-    for a, b, slope, error in zip(edges, edges[1:], weights[1:], errors[1:]):
+    for a, b, slope, error in zip(edges, edges[1:], slopes[1:], errors[1:]):
         clear = abs(slope) > norm.ppf(1 - alpha / 2) * error and abs(slope) > 1e-12
         out.append(dict(first=a, end=b, direction=("rising" if slope > 0 else "falling") if clear else "flat",
                         gain=float(slope * (b - a)), rate=float(slope), checkpoints=b - a + (b == n - 1)))

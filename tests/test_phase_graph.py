@@ -38,9 +38,11 @@ class Graph(unittest.TestCase):
         score = np.r_[np.linspace(0, .03, 10), np.linspace(.1, .8, 5), np.linspace(.8, 1, 35), np.full(30, 1.)] + noise
         self.assertEqual(kinds(score, [(0, 9), (9, 14), (14, 49), (49, 79)]), ["Start", "Fast rise", "Slow rise", "Plateau"])
         self.assertEqual(kinds(1 - score, [(0, 9), (9, 14), (14, 49), (49, 79)])[1:], ["Fall", "Fall", "Plateau"])
-        self.assertEqual(kinds(score[9:], [(0, 40), (40, 70)])[0], "Unclear start")
+        self.assertEqual(kinds(np.linspace(0, 1, 80) + noise, [(0, 40), (40, 79)])[0], "Unclear start")
         dip = np.r_[np.linspace(.5, .3, 16), np.linspace(.35, .6, 5), np.full(40, .6)] + noise[:61]
         self.assertEqual(kinds(dip, [(0, 15), (15, 20), (20, 60)]), ["Unclear start", "Fast rise", "Plateau"])
+        fall = np.r_[np.full(12, .5), np.linspace(.47, .37, 4), np.linspace(.365, .31, 18), np.full(46, .31)] + noise
+        self.assertEqual(kinds(fall, [(0, 11), (11, 33), (33, 79)]), ["Start", "Fall", "Plateau"])
         self.assertEqual(kinds(noise, [(0, 40), (40, 79)]), ["Start", "Plateau"])
 
     def test_slowing_drift_is_not_special_but_a_step_is(self):

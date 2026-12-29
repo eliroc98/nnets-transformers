@@ -214,8 +214,8 @@ def build(settings, folder, tasks, position, font):
         html.P("One column per task, one row per metric. Each ridge is the distribution of the metric over the checkpoints of one phase; "
                "phases come from P(correct) alone and are numbered in order. The colour says what the score does in them."),
         html.Div([dcc.Dropdown(order_size, "pythia-1b", id="g-model", clearable=False, style=dict(width=180)),
-                  html.Div([key(k) for k in [*KINDS, UNCLEAR, "Transition"]])], style=line),
-        html.P("Start: everything before the fast rise or, without one, a flat first phase. Fast rise: more than 7% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge. Unclear start: the beginning cannot be separated from what follows; left out of the similarity page. A solid line is a cut that passed the robustness checks, a dashed one did not pass all of them.", style=dict(color=SOFT)),
+                  html.Div([key(k) for k in [*KINDS, "Transition"]])], style=line),
+        html.P("Start: the beginning, while the score has hardly changed. Fast rise: more than 3.3% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge. A solid line is a cut that passed the robustness checks, a dashed one did not pass all of them.", style=dict(color=SOFT)),
         html.P("The five tasks share one scale per metric, shown under its name; it covers the middle 96% of each phase. Every ridge has the same height. "
                "Left is low, right is high, and a filled dot marks the median. Phases with fewer than 5 checkpoints show one open circle per checkpoint and no ridge. "
                "Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",

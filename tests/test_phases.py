@@ -78,5 +78,14 @@ class Phases(unittest.TestCase):
         self.assertEqual(phases(STEPS, np.full(N, .5))["kind"], "no rise")
 
 
+class LocalNoise(unittest.TestCase):
+    def test_quiet_start_is_not_hidden_by_late_noise(self):
+        x = np.arange(154.)
+        for seed in range(5):
+            noise = np.random.default_rng(seed).normal(size=154) * np.where(x < 12, .0001, .025)
+            bends = find_bends(np.interp(x, [0, 11, 15, 33, 153], [.5, .5, .37, .31, .31]) + noise)
+            self.assertTrue(any(abs(b - 11) <= 2 for b in bends), bends)
+
+
 if __name__ == "__main__":
     unittest.main()

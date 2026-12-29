@@ -1,6 +1,6 @@
 """Step 3: the distribution of every graph metric in every phase, and whether sizes and tasks change alike.
 
-Phases come from the score only (all 127 cuts). For a metric and two phases: level is the median, overlap is how often a
+Phases come from the score only (every firm or moving cut). For a metric and two phases: level is the median, overlap is how often a
 value of the later phase exceeds one of the earlier (from -1, always lower, to 1, always higher), spread is the
 standard deviation around the phase's own straight line."""
 import glob
@@ -174,25 +174,23 @@ GROUPS = ["All metrics", "Topology", "Hub turnover", "Hub composition"]
 
 KINDS = ["Start", "Fast rise", "Slow rise", "Plateau", "Fall"]
 UNCLEAR = "Unclear start"
-CHANGE = .25  # a start may change the fitted score by this share of its range; real ones reach .14, the only exception .71
-FAST = .068  # share of the fitted score range gained per checkpoint: middle of the widest gap between all rising phases
+CHANGE = .25  # a start may change the fitted score by this share of its range; the largest is .18
+FAST = .033  # share of the fitted score range gained per checkpoint: middle of the widest gap (.019 to .057) between all rising phases
 
 
 def kinds(score, phases, fast=FAST):
-    """What the score does in each phase. "Start" is everything before the fast rise or, without one, a flat first phase.
-    A first phase that is neither, or in which the score already changes a lot, has no separable beginning: "Unclear start"."""
+    """What the score does in each phase. "Start" is the stretch before the fast rise (without one, the first phase) as long
+    as the score has hardly changed yet; a first phase that is not has no separable beginning: "Unclear start"."""
     parts, line = describe(score, sorted({b for _, b in phases[:-1]} | {a for a, _ in phases[1:]}))
     size, out = max(np.ptp(line), 1e-12), []
     for a, b in phases:
         way = max(parts, key=lambda q: min(q["end"], b) - max(q["first"], a))["direction"]
         rate = (line[b] - line[a]) / (b - a) / size
         out.append({"flat": "Plateau", "falling": "Fall"}.get(way) or ("Fast rise" if rate > fast else "Slow rise"))
-    first = out.index("Fast rise") if "Fast rise" in out else int(out[0] == "Plateau")
-    moves = out[0] != "Plateau" and np.ptp(line[phases[0][0]:phases[0][1] + 1]) > CHANGE * size
-    out[:first] = ["Start"] * first
-    if out[0] != "Start" or moves:
-        out[0] = UNCLEAR
-    return out
+    before = out.index("Fast rise") if "Fast rise" in out else 1
+    still = [i < before and (i == 0 and k == "Plateau" or np.ptp(line[:b + 1]) <= CHANGE * size) for i, ((_, b), k) in enumerate(zip(phases, out))]
+    first = still.index(False) if False in still else len(still)
+    return ["Start"] * first + out[first:] if first else [UNCLEAR, *out[1:]]
 
 
 def pooled(values, phases, labels):
