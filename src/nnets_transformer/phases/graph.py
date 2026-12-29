@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from . import data
-from .rule import SMALL, describe, stretches
+from .rule import VISIBLE, describe, stretches
 
 CENTRALITIES = ["betweenness", "closeness_in", "closeness_out", "in_strength", "out_strength", "pagerank"]
 LEFT_OUT = {"density", "admissible_density", "betweenness (median)", "pagerank (mean)"}  # duplicates; never vary
@@ -176,10 +176,10 @@ CHANGE = .25  # a start may change the fitted score by this share of its range; 
 FAST = .033  # share of the fitted score range gained per checkpoint: middle of the widest gap (.019 to .057) between all rising phases
 
 
-def kinds(score, phases, fast=FAST, small=SMALL):
+def kinds(score, phases, fast=FAST, visible=VISIBLE):
     """What the score does in each phase. "Start" is the stretch before the fast rise (without one, the first phase) as long
     as the score has hardly changed yet; a first phase that is not has no separable beginning: "Unclear start"."""
-    parts, line = describe(score, sorted({b for _, b in phases[:-1]} | {a for a, _ in phases[1:]}), small=small)
+    parts, line = describe(score, sorted({b for _, b in phases[:-1]} | {a for a, _ in phases[1:]}), visible=visible)
     size, out = max(np.ptp(line), 1e-12), []
     for a, b in phases:
         way = max(parts, key=lambda q: min(q["end"], b) - max(q["first"], a))["direction"]

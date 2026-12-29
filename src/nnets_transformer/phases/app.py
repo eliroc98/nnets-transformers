@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
 from .rule import describe, phases, refits, stretches, transitions
-from . import graph_page
+from . import graph_page, splits_page
 from .uncertain import content
 
 FLAT, RISING, FALLING, FASTEST = (185, 188, 200), (217, 72, 15), (29, 43, 216), .15
@@ -39,7 +39,7 @@ def color(part):
 
 def words(part, steps):
     return (f"{steps[part['first']]:,} to {steps[part['end']]:,}: {part['direction']}, {part['gain']:+.3f} "
-            f"in {part['checkpoints']} checkpoints")
+            f"in {part['checkpoints']} checkpoints, fluctuation {part['noise']:.4f}")
 
 
 def overview(rows, found):
@@ -89,10 +89,10 @@ def build(settings, cuts):
         frame, saved = setting[task, model]["frame"], known(changed).get((task, model))
         score, p = frame.score.to_numpy(), phases(frame.step, frame.score)
         out = transitions(p["bends"], saved["refits"] if saved else refits(score))
-        kept = sorted(b for c in out if c["kind"] != "merged" for b in [c["at"], *c.get("also", [])])
-        parts, line = describe(score, kept)
+        found = stretches(out, len(score))
+        parts, line = describe(score, sorted({b for _, b in found[:-1]} | {a for a, _ in found[1:]}))
         shown = []
-        for a, b in stretches(out, len(score)):
+        for a, b in found:
             part = max(parts, key=lambda q: min(q["end"], b) - max(q["first"], a))
             shown.append(dict(part, first=a, end=b, gain=float(line[b] - line[a]), checkpoints=b - a + (b == len(score) - 1)))
         return dict(p, cuts=out, phases=shown, fit=line)
@@ -106,8 +106,8 @@ def build(settings, cuts):
                                                           marginRight=6, verticalAlign="middle")), text], style=dict(marginRight=18))
     first = html.Div([
         html.H1("Which phases does each score curve have?", style=dict(fontSize=32, margin="20px 0 8px")),
-        html.P("Each phase is a stretch where P(correct) changes at a steady rate. The curve alone decides how many there are and "
-               "where they are cut. Flat: no significant change, or less than 10% of the curve's range. No graph metric is used."),
+        html.P("Each phase is a stretch with one steepness and one noise level, so two plateaus in a row differ in how much the score fluctuates. The curve alone decides how many there are and "
+               "where they are cut. Flat: no significant change, or less than 1.5 times the fluctuation in that phase. No graph metric is used."),
         html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220))],
                  style=dict(display="flex", gap=12, flexWrap="wrap", margin="12px 0")),
         html.Div([key("flat", "rgb({},{},{})".format(*FLAT)), key("rising, slow to fast", ramp(RISING)),
@@ -116,7 +116,9 @@ def build(settings, cuts):
         html.P("Select a bar to see that model. Vertical lines are firm cuts. A transition zone is where the pace clearly changes but the "
                "exact step is uncertain. Cuts that may not exist are left out; see the other tab.", style=dict(color="#5c5f6b"))])
     third, fourth, register = graph_page.build(settings, Path(cuts).parent, TASKS, position, FONT)
+    fifth, register_splits = splits_page.build(settings, Path(cuts).parent, TASKS, position, AXIS, FONT)
     app.layout = html.Main([dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
+                                      dcc.Tab(fifth, label="How the splits are found", value="splits"),
                                       dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain"),
                                       dcc.Tab(third, label="The graph in each phase", value="graph"),
                                       dcc.Tab(fourth, label="Similarity between settings", value="similarity")],
@@ -144,4 +146,5 @@ def build(settings, cuts):
     def _uncertain(tab):
         return content(cuts, settings, TASKS, FONT) if tab == "uncertain" else None
     register(app)
+    register_splits(app)
     return app

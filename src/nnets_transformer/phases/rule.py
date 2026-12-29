@@ -1,20 +1,23 @@
 """Phases of one score curve, found from the curve alone: no fixed number, order, direction or names.
 
-Connected straight lines are fitted to the whole curve, one line per phase, over checkpoints. A cut is a bend between two
-lines. Any number of bends is tried, and each must improve the fit by more than EVIDENCE. Every checkpoint is judged
-against the noise around it, because curves are often far noisier late in training than at the start. A steep phase is
-judged by its own error, so that a rise that is not quite straight cannot hide what follows it. The lines stay within the
-observed scores. Only then is each phase described (rising, falling or flat, and how fast) and the setting labelled as learned or not."""
+A phase is a stretch with one steepness and one noise level. Connected straight lines are fitted to the whole curve, one per
+phase, each phase with its own noise. A split into phases has one score: the error of every phase, given its own noise, added up,
+plus a price per cut. The split with the lowest score is searched directly. Steepness keeps its sign, so a rise followed by a
+fall is a change. Only then is each phase described (rising, falling or flat, and how fast) and the setting labelled as learned
+or not."""
+from math import log
+
 import numpy as np
-from scipy.optimize import lsq_linear
 from scipy.stats import norm, t as student
 
-RULE_VERSION = 7
-EVIDENCE = 18.   # needed per bend, as twice the log-likelihood ratio; set on simulated curves (about 5% get too many bends)
+RULE_VERSION = 8
+PRICE = 3.       # price of a cut in units of log(number of checkpoints): it adds a position, a slope and a noise level (as in BIC)
+NEAR = 3         # a phase's noise is averaged with the noise of its neighbourhood, which counts as this many checkpoints
 QUIET = 3.       # a stretch counts as at most this many times quieter than usual, so that tiny drifts are not phases
 SHORTEST = 3     # checkpoints between two bends
-STEEP = .033     # share of the fitted range per checkpoint from which a phase is judged by its own error
-SMALL = .1       # a phase that changes by less than this share of the fitted range is called flat
+VISIBLE = 1.5    # a phase whose score changes by less than this many times the noise around its line is called flat
+TINY = .02       # and so is one that changes by less than this share of the fitted range
+LARGE = .1       # in phases under 5 checkpoints, a change of this share needs no significance test, which they cannot pass
 MOST = 12        # largest number of bends tried
 TAIL = 60        # last checkpoints, used to measure how similar neighbouring checkpoints are
 FLAT = 256       # "learned" compares the score with the checkpoints up to this step
@@ -71,46 +74,114 @@ def weights(score):
     return np.ones(len(score)) if noise is None else 1 / noise / np.sqrt(np.mean(1 / noise ** 2))
 
 
-def fit(score, bends, w):
-    """(values at the first checkpoint, the bends and the last one, fitted curve, design): connected lines by weighted
-    least squares, kept within the observed scores."""
-    knots = [0, *bends, len(score) - 1]
-    design = np.column_stack([np.interp(np.arange(len(score)), knots, row) for row in np.eye(len(knots))])
-    values = np.linalg.lstsq(design * w[:, None], score * w, rcond=None)[0]
-    low, high = score.min(), score.max()
-    if high > low and (values.min() < low or values.max() > high):
-        values = lsq_linear(design * w[:, None], score * w, (low, high), method="bvls").x
-    return values, design @ values, design
+class Split:
+    """Scores of ways to split one curve into phases; lower is better."""
 
+    def __init__(self, score, price=PRICE, shortest=SHORTEST, time=None):
+        self.score, self.n, self.shortest = score, len(score), shortest
+        self.time = np.arange(self.n, dtype=float) if time is None else np.asarray(time, float)
+        noise = local_noise(score)
+        self.noise = np.full(self.n, 1e-9) if noise is None else noise
+        self.usual, self.inflation, self.price, self.known = np.median(self.noise), inflation(score), price * np.log(self.n), {}
+        self.low, self.high, self.sums = float(score.min()), float(score.max()), {}
 
-def trust(score, bends, w):
-    """`w` with every steep phase that fits worse than the rest of the curve weighted down to the error of the rest, and the bends around the
-    steep phases.    The checkpoint where it begins keeps its weight, since it also ends the phase before."""
-    values, line, _ = fit(score, bends, w)
-    knots, rest = [0, *bends, len(score) - 1], ((score - line) * w) ** 2
-    steep = [(a, b) for a, b, p, q in zip(knots, knots[1:], values, values[1:]) if abs(q - p) > STEEP * (b - a) * max(np.ptp(line), 1e-12)]
-    inside = np.zeros(len(score), bool)
-    for a, b in steep:
-        inside[a + 1:b + 1] = True
-    if not steep or inside.all():
-        return w, []
-    usual, out = max(rest[~inside].mean(), 1e-300), w.copy()
-    for a, b in steep:
-        out[a + 1:b + 1] = w[a + 1:b + 1] / np.sqrt(max(rest[a + 1:b + 1].mean() / usual, 1))
-    return out, sorted({b for part in steep for b in part} - {0, len(score) - 1})
+    def fit(self, bends):
+        """(values at the first checkpoint, the bends and the last one; fitted curve; noise of each phase; design)"""
+        knots, edges = [0, *bends, self.n - 1], [0, *bends, self.n]
+        design = np.column_stack([np.interp(self.time, self.time[knots], row) for row in np.eye(len(knots))])
+        w, around = 1 / self.noise, self.noise ** 2
+        for _ in range(3):  # lines given the noise, noise given the lines
+            left = design * w[:, None]
+            square = left.T @ left
+            values = np.linalg.solve(square + 1e-9 * np.trace(square) / len(square) * np.eye(len(square)), left.T @ (self.score * w))
+            line = design @ np.clip(values, self.score.min(), self.score.max())
+            rest = (self.score - line) ** 2
+            own = np.array([np.sqrt((rest[a:b].sum() + NEAR * around[a:b].mean()) / (b - a + NEAR)) for a, b in zip(edges, edges[1:])])
+            w = 1 / np.repeat(own, np.diff(edges))
+        return np.clip(values, self.score.min(), self.score.max()), line, own, design
+
+    def stretch(self, a, b):
+        """Sums over checkpoints a to b (excluded) that are enough to fit a line between two values: with local weights, then
+        without; and the mean local noise variance."""
+        if (a, b) not in self.sums:
+            t, y = self.time[a:b], self.score[a:b] - self.low
+            right = (t - t[0]) / (self.time[min(b, self.n - 1)] - t[0])
+            parts, around = np.stack([1 - right, right, y]), self.noise[a:b] ** 2
+            local, plain = (parts / around) @ parts.T, parts @ parts.T
+            self.sums[a, b] = [[float(m[i, j]) for i, j in ((0, 0), (0, 1), (1, 1), (0, 2), (1, 2), (2, 2))] for m in (local, plain)] + [float(around.mean())]
+        return self.sums[a, b]
+
+    def noises(self, bends):
+        """Noise of each phase: the same as in `fit`, from the stored sums."""
+        edges = [0, *bends, self.n]
+        parts = [self.stretch(a, b) for a, b in zip(edges, edges[1:])]
+        k, top = len(parts), self.high - self.low
+        use = [p[0] for p in parts]
+        for _ in range(3):
+            main, side, goal = [0.] * (k + 1), [q[1] for q in use], [0.] * (k + 1)
+            for i, q in enumerate(use):
+                main[i] += q[0]
+                main[i + 1] += q[2]
+                goal[i] += q[3]
+                goal[i + 1] += q[4]
+            ridge = 1e-9 * sum(main) / (k + 1)
+            main = [m + ridge for m in main]
+            for i in range(k):  # neighbouring values only: solved by one pass down and one up
+                f = side[i] / main[i]
+                main[i + 1] -= f * side[i]
+                goal[i + 1] -= f * goal[i]
+            values = [0.] * k + [goal[k] / main[k]]
+            for i in range(k - 1, -1, -1):
+                values[i] = (goal[i] - side[i] * values[i + 1]) / main[i]
+            values = [min(max(v, 0.), top) for v in values]
+            own = []
+            for a, b, u, v, (_, q, around) in zip(edges, edges[1:], values, values[1:], parts):
+                rest = u * u * q[0] + 2 * u * v * q[1] + v * v * q[2] - 2 * u * q[3] - 2 * v * q[4] + q[5]
+                own.append((max(rest, 0.) + NEAR * around) / (b - a + NEAR))
+            use = [[x / o for x in p[1]] for p, o in zip(parts, own)]
+        return [o ** .5 for o in own]
+
+    def error(self, bends):
+        """Error of the whole split: over the phases, twice the checkpoints times the log of the phase's noise; neighbouring
+        checkpoints that move together count less."""
+        bends = tuple(bends)
+        if bends not in self.known:
+            edges = [0, *bends, self.n]
+            self.known[bends] = 2 * sum((b - a) * log(o / self.usual) for a, b, o in zip(edges, edges[1:], self.noises(bends))) / self.inflation
+        return self.known[bends]
+
+    def total(self, bends):
+        return self.error(bends) + self.price * len(bends)
+
+    def allowed(self, bends):
+        return all(b - a >= self.shortest for a, b in zip([0, *bends], [*bends, self.n - 1]))
+
+    def improve(self, bends, same_number=False):
+        """Move, drop or add one bend at a time for as long as the score falls."""
+        bends = tuple(bends)
+        while True:
+            tries = [bends[:i] + (b + k,) + bends[i + 1:] for i, b in enumerate(bends) for k in (-8, -4, -2, -1, 1, 2, 4, 8)]
+            if not same_number:
+                tries += [bends[:i] + bends[i + 1:] for i in range(len(bends))]
+                if len(bends) < MOST:
+                    tries += [tuple(sorted((*bends, b))) for b in range(self.shortest, self.n - self.shortest, 2) if b not in bends]
+            best = min(filter(self.allowed, tries), key=self.total, default=bends)
+            if self.total(best) >= self.total(bends) - 1e-9:
+                return list(bends)
+            bends = best
 
 
 class Lines:
-    """Connected lines through `score` by weighted least squares, for a growing number of bends."""
+    """Connected lines through `score` by weighted least squares, for a growing number of bends: starting points for the search."""
 
-    def __init__(self, score, shortest=SHORTEST, most=MOST, time=None, w=None):
+    def __init__(self, score, shortest=SHORTEST, most=MOST, time=None):
         n = len(score)
         time = np.arange(n, dtype=float) if time is None else np.asarray(time, float)
         time = (time - time[0]) / (time[-1] - time[0])
         self.score, self.shortest, self.most, index = score - score.mean(), shortest, most, np.arange(n)
         self.line, self.hinges = np.column_stack([np.ones(n), time]), np.maximum(time[:, None] - time[None], 0)
         self.index, self.apart = index, index[None] - index[:, None] >= shortest
-        w = (weights(score) if w is None else w)[:, None]
+        w = weights(score)[:, None]
         self.score, self.line, self.hinges = self.score * w[:, 0], self.line * w, self.hinges * w
         self.size = np.maximum((self.hinges ** 2).sum(0), 1e-12)
 
@@ -141,72 +212,67 @@ class Lines:
         best = float(gain.max())
         return (sorted([*bends, *new]), error - best) if best >= 0 else (list(bends), np.inf)
 
-    def settle(self, bends, error, kept=()):
-        """Move one bend at a time, except `kept`, while that improves the fit."""
+    def settle(self, bends, error):
+        """Move one bend at a time while that improves the fit."""
         while True:
             before = error
             for b in list(bends):
-                if b in bends and b not in kept:
+                if b in bends:
                     moved, new = self.add([k for k in bends if k != b], 1)
                     if new < error * (1 - 1e-9):
                         bends, error = moved, new
             if error >= before * (1 - 1e-9):
                 return bends, error
 
-    def path(self, kept=()):
-        """[(bends, squared error)] for 0, 1, 2, ... bends besides `kept`."""
-        out = [self.add(list(kept), 0)]
+    def path(self):
+        """[(bends, squared error)] for 0, 1, 2, ... bends."""
+        out = [self.add([], 0)]
         while len(out) <= self.most:
             options = [self.add(out[-1][0], 1)] + ([self.add(out[-2][0], 2)] if len(out) > 1 else [])
             best = min(options, key=lambda o: o[1])
             if not np.isfinite(best[1]):
                 break
-            out.append(self.settle(*best, kept))
+            out.append(self.settle(*best))
         return out
 
 
-def find_bends(score, evidence=EVIDENCE, shortest=SHORTEST, dips=False, time=None):
-    """Checkpoint indices of the bends, as many as the curve supports. `dips` keeps isolated outliers in the fit."""
+def find_bends(score, price=PRICE, shortest=SHORTEST, dips=False, time=None):
+    """Checkpoint indices of the bends in the split with the lowest score. `dips` keeps isolated outliers in the fit."""
     score = np.asarray(score, float)
-    if np.ptp(score) == 0:
+    if np.ptp(score) <= 1e-12:
         return []
     y = score if dips else without_dips(score)
-    scale = len(y) / inflation(y)
-    floor = 1e-12 * float(((y - y.mean()) ** 2).sum()) + 1e-300
-    cost = lambda o: scale * np.log(max(o[1], floor)) + evidence * len(o[0])
-    first = weights(y)
-    bends = within(y, first, shortest, min(Lines(y, shortest, time=time, w=first).path(), key=cost)[0], cost)
-    w, kept = trust(y, bends, first)
-    if (w == first).all():
-        return bends
-    # the steep phases stay where they are; what follows or precedes them is looked for again without their error
-    return within(y, w, shortest, min(Lines(y, shortest, time=time, w=w).path(kept), key=cost)[0], cost)
+    split = Split(y, price, shortest, time)
+    starts = [b for b, _ in Lines(y, shortest, most=8, time=time).path()]
+    if split.allowed(starts[-1]):  # and the same without the narrowest phase
+        starts += [starts[-1][:i] + starts[-1][i + 1:] for i in range(len(starts[-1]))]
+    return min((split.improve(b) for b in starts), key=split.total)
 
 
-def within(score, w, shortest, bends, cost):
-    """Drop or move bends (up to 3 checkpoints at a time) for as long as that helps a fit that would leave the observed scores."""
-    free = np.linalg.lstsq((d := fit(score, bends, w)[2]) * w[:, None], score * w, rcond=None)[0]
-    margin = .01 * np.ptp(score)
-    if free.min() >= score.min() - margin and free.max() <= score.max() + margin:
-        return bends
-    price = lambda b: cost((b, float((((score - fit(score, b, w)[1]) * w) ** 2).sum())))
-    valid = lambda b: all(q - p >= shortest for p, q in zip([0, *b], [*b, len(score) - 1]))
-    best = price(bends)
-    while True:
-        tries = [bends[:i] + bends[i + 1:] for i in range(len(bends))]
-        tries += [bends[:i] + [b + k] + bends[i + 1:] for i, b in enumerate(bends) for k in (-3, -2, -1, 1, 2, 3)]
-        now, new = min(((price(b), b) for b in tries if valid(b)), default=(np.inf, None))
-        if now >= best - 1e-9:
-            return bends
-        best, bends = now, new
+def by_number(score, most=8):
+    """[(bends, error, price)] of the best split found with 0, 1, 2, ... cuts."""
+    y = without_dips(np.asarray(score, float))
+    split = Split(y)
+    found = split.improve(min((b for b, _ in Lines(y, most=most).path()), key=split.total))
+    out = []
+    for bends, _ in Lines(y, most=most).path():
+        starts = [bends] + ([sorted((*out[-1][0], b)) for b in found if b not in out[-1][0]] if out else [])
+        if out:  # the best way to add one cut to the split before
+            more = [tuple(sorted((*out[-1][0], b))) for b in range(SHORTEST, len(y) - SHORTEST) if b not in out[-1][0]]
+            starts += [list(b) for b in sorted(filter(split.allowed, more), key=split.error)[:3]]
+        starts = [b for b in starts if split.allowed(b)] + ([found] if len(found) == len(bends) else [])
+        best = min((split.improve(b, same_number=True) for b in starts), key=split.error)
+        out.append((best, split.error(best), split.price * len(best)))
+    return out
 
 
-def refits(score, draws=40, keep=.9, **options):
-    """Bends found again on random 90% subsets of the checkpoints, as indices of the full curve; one list per draw."""
+def refits(score, draws=40, keep=.9, shortest=SHORTEST - 1, **options):
+    """Bends found again on random 90% subsets of the checkpoints, as indices of the full curve; one list per draw. Phases may be
+    one checkpoint shorter than usual, because a phase of three often loses one here and could otherwise not be found again."""
     score, rng, out = np.asarray(score, float), np.random.default_rng(0), []
     for _ in range(draws):
         kept = np.sort(rng.choice(len(score), int(keep * len(score)), replace=False))
-        out.append([int(kept[b]) for b in find_bends(score[kept], **options)])
+        out.append([int(kept[b]) for b in find_bends(score[kept], shortest=shortest, **options)])
     return out
 
 
@@ -290,23 +356,25 @@ def stretches(cuts, n):
     return list(zip([0, *(c["end"] for c in used)], [*(c["first"] for c in used), n - 1]))
 
 
-def describe(score, bends, alpha=.01, small=SMALL):  # flat stretches are called rising or falling in about 5% of simulated cases
-    """One dict per phase: first and end checkpoint, direction, fitted gain, gain per checkpoint; and the fitted curve.
-    Flat means not significant, or less than `small` of the fitted range."""
+def describe(score, bends, alpha=.01, visible=VISIBLE):  # flat stretches are called rising or falling in about 5% of simulated cases
+    """One dict per phase: first and end checkpoint, direction, fitted gain, gain per checkpoint, noise; and the fitted curve.
+    Flat means that the change is not significant (unless LARGE), below `visible` times the noise in the phase, or TINY."""
     y, n = without_dips(np.asarray(score, float)), len(score)
     bends = [int(b) for b in bends]
-    w, edges = trust(y, bends, weights(y))[0], [0, *bends, n - 1]
-    values, line, design = fit(y, bends, w)
-    noise = ((w * (y - line)) ** 2).sum() / (n - design.shape[1]) * inflation(y)
-    spread = np.linalg.inv((design * w[:, None]).T @ (design * w[:, None])) * noise
+    split, edges = Split(y), [0, *bends, n - 1]
+    values, line, noise, design = split.fit(bends)
+    left = design / np.repeat(noise, np.diff([0, *bends, n]))[:, None]
+    spread = np.linalg.inv(left.T @ left) * split.inflation
     size, long = np.ptp(line), np.diff(edges)
     slopes = np.diff(values) / long
     errors = [np.sqrt(max(spread[i, i] + spread[i + 1, i + 1] - 2 * spread[i, i + 1], 0)) / k for i, k in enumerate(long)]
     out = []
-    for a, b, slope, error in zip(edges, edges[1:], slopes, errors):
-        clear = abs(slope) > norm.ppf(1 - alpha / 2) * error and abs(slope) > 1e-12 and abs(slope * (b - a)) >= small * size
+    for a, b, slope, error, own in zip(edges, edges[1:], slopes, errors, noise):
+        clear = abs(slope) > norm.ppf(1 - alpha / 2) * error
+        change = abs(slope * (b - a))
+        clear = (clear or b - a < 5 and change >= LARGE * size) and abs(slope) > 1e-12 and change >= max(visible * own, TINY * size)
         out.append(dict(first=a, end=b, direction=("rising" if slope > 0 else "falling") if clear else "flat",
-                        gain=float(slope * (b - a)), rate=float(slope), checkpoints=b - a + (b == n - 1)))
+                        gain=float(slope * (b - a)), rate=float(slope), noise=float(own), checkpoints=b - a + (b == n - 1)))
     return out, line
 
 

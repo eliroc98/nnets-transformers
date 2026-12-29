@@ -5,7 +5,7 @@ import pandas as pd
 
 from .rule import fate, find_bends, phases, refits, stretches, support, transitions
 
-VARIANTS = {"evidence 12": dict(evidence=12), "evidence 24": dict(evidence=24), "shortest 2": dict(shortest=2),
+VARIANTS = {"price 2": dict(price=2), "price 4": dict(price=4), "shortest 2": dict(shortest=2),
             "shortest 5": dict(shortest=5), "dips kept": dict(dips=True), "time in steps": {}, "to step 100000": {}}
 
 
@@ -23,7 +23,7 @@ def one(s):
         y = score[steps <= 100000] if variant == "to step 100000" else score
         row[variant] = text(find_bends(y, time=steps if variant == "time in steps" else None, **options))
     rows = [dict(name, phase=i + 1, first_step=int(steps[q["first"]]), end_step=int(steps[q["end"]]),
-                 checkpoints=q["checkpoints"], direction=q["direction"], gain=q["gain"], rate=q["rate"],
+                 checkpoints=q["checkpoints"], direction=q["direction"], gain=q["gain"], rate=q["rate"], noise=q["noise"],
                  support_of_start=None if i == 0 else shares[i - 1]) for i, q in enumerate(p["parts"])]
     cuts = dict(name, cuts=[dict(at=b, step=int(steps[b]), **f) for b, f in zip(p["bends"], fate(p["bends"], again))], refits=again,
                 transitions=transitions(p["bends"], again), stretches=stretches(transitions(p["bends"], again), len(steps)))

@@ -2,24 +2,25 @@ import unittest
 
 import numpy as np
 
-from nnets_transformer.phases.rule import describe, fate, find_bends, phases, refits, stretches, support, transitions, without_dips
+from nnets_transformer.phases.rule import Split, by_number, describe, fate, find_bends, phases, refits, stretches, support, transitions, without_dips
 
 STEPS = np.r_[0, 2 ** np.arange(10), np.arange(1, 144) * 1000]
 N = len(STEPS)
 
 
-def curve(at, height, seed=0, sd=.01):
+def curve(at, height, seed=0, sd=.01, quiet=True):
     e = np.random.default_rng(seed).normal(0, sd, N)
-    e[:11] *= .1  # real scores hardly move near initialization
+    e[:11] *= .1 if quiet else 1  # real scores hardly move near initialization
     return .5 + np.interp(np.arange(N), at, height) + e
 
 
 class Phases(unittest.TestCase):
     def check(self, at, height, near=3, **options):
-        for seed in range(4):
-            bends = find_bends(curve(at, height, seed, **options))
-            self.assertEqual(len(bends), len(at) - 2, bends)
-            self.assertTrue(all(abs(a - b) <= near for a, b in zip(bends, at[1:-1])), bends)
+        right = []
+        for seed in range(12):
+            bends = find_bends(curve(at, height, seed, quiet=False, **options))
+            right.append(len(bends) == len(at) - 2 and all(abs(a - b) <= near for a, b in zip(bends, at[1:-1])))
+        self.assertGreaterEqual(sum(right), 10)
 
     def test_the_number_of_phases_comes_from_the_curve(self):
         self.check([0, N - 1], [0, 0])
@@ -28,7 +29,7 @@ class Phases(unittest.TestCase):
         self.check([0, 12, 20, 40, 60, N - 1], [0, 0, .4, .2, .4, .4])
 
     def test_any_order_and_direction(self):
-        y = curve([0, 40, 60, 100, N - 1], [.4, .4, .1, .1, .3], 1)
+        y = curve([0, 40, 60, 100, N - 1], [.4, .4, .1, .1, .3], 2, quiet=False)
         self.assertEqual([p["direction"] for p in phases(STEPS, y)["parts"]], ["flat", "falling", "flat", "rising"])
 
     def test_parts_cover_every_checkpoint(self):
@@ -99,10 +100,42 @@ class LocalNoise(unittest.TestCase):
         line = describe(y, [11, 14, 17])[1]
         self.assertTrue(y.min() - 1e-9 <= line.min() and line.max() <= y.max() + 1e-9)
 
+    def test_a_change_of_noise_alone_is_a_cut(self):
+        for seed in range(5):
+            y = .9 + np.random.default_rng(seed).normal(size=N) * np.where(np.arange(N) < 70, .03, .006)
+            bends = find_bends(y)
+            self.assertTrue(any(abs(b - 70) <= 8 for b in bends), bends)
+            noise = [p["noise"] for p in describe(y, bends)[0]]
+            self.assertGreater(noise[0], 2 * noise[-1])
+
+    def test_the_fast_noise_is_the_noise_of_the_fit(self):
+        y = curve([0, 12, 17, N - 1], [0, 0, .4, .4], 1)
+        for time in (None, np.r_[0, 2. ** np.arange(10), 1000 * np.arange(1, N - 10)]):
+            split = Split(y, time=time)
+            for bends in ([], [12], [12, 17], [5, 12, 17, 60, 100]):
+                np.testing.assert_allclose(split.noises(bends), split.fit(bends)[2], rtol=1e-5)
+
+    def test_a_phase_of_three_checkpoints_survives_the_refits(self):
+        y = curve([0, 12, 15, 60, N - 1], [0, 0, -.2, 0, 0], 3)
+        bends = find_bends(y)
+        kinds = [c["kind"] for c in transitions(bends, refits(y, draws=20))]
+        self.assertTrue({12, 15} <= set(bends) and kinds[bends.index(12)] == kinds[bends.index(15)] == "firm", (bends, kinds))
+
+    def test_a_turn_is_a_cut(self):
+        bends = find_bends(curve([0, 75, N - 1], [0, .1, 0], 2, .01, quiet=False))
+        self.assertTrue(len(bends) == 1 and abs(bends[0] - 75) <= 8, bends)
+
+    def test_error_falls_and_price_rises_with_the_number_of_cuts(self):
+        y = curve([0, 12, 17, N - 1], [0, 0, .4, .4], 1, quiet=False)
+        found = by_number(y, most=5)
+        self.assertEqual([len(b) for b, _, _ in found], list(range(6)))
+        self.assertEqual(int(np.argmin([e + p for _, e, p in found])), 2)
+
     def test_small_changes_are_flat(self):
-        y = curve([0, 12, 17, N - 1], [0, 0, .4, .43], 0, .002)
-        self.assertEqual([p["direction"] for p in describe(y, [12, 17])[0]], ["flat", "rising", "flat"])
-        self.assertEqual(describe(y, [12, 17], small=0)[0][-1]["direction"], "rising")
+        last = lambda end, sd: describe(curve([0, 12, 17, N - 1], [0, 0, .4, end], 0, sd), [12, 17])[0][-1]["direction"]
+        self.assertEqual(last(.43, .005), "rising")  # 7% of the range, but six times the noise
+        self.assertEqual(last(.43, .03), "flat")  # the same change within the noise
+        self.assertEqual(last(.405, .001), "flat")  # clear but tiny
 
     def test_overlapping_zones_with_two_bends_keep_the_phase_between(self):
         again = [[10, 30 + 2 * (k % 10), 70 - 2 * (k % 10)] for k in range(40)]

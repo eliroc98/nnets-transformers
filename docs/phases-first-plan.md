@@ -11,7 +11,7 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 ## Fixed choices
 - **Configuration:** `mean/noising/global-valid-position-mean-v1`, threshold 0.9, P(correct); 5 tasks and 10 Pythia sizes. The six degraded 12B checkpoints stay out.
 - **Phases use the score only,** never a graph metric; otherwise metrics would differ between phases by construction.
-- **Phases** (`src/nnets_transformer/phases/rule.py`, now version 7; see its section below). No fixed number, order, direction or names, as the user asked on 29 December 2026:
+- **Phases** (`src/nnets_transformer/phases/rule.py`, now version 8; see its section below, which replaces the details listed here). No fixed number, order, direction or names, as the user asked on 29 December 2026:
   - A phase is a stretch where the score changes at a steady rate. Connected straight lines are fitted to the whole curve, over checkpoints; a cut is a bend.
   - Any number of bends up to 12 is tried. Each must improve the fit by 15 (twice the log-likelihood ratio, reduced for similar neighbouring checkpoints).
   - Brief dips are ignored, and a phase lasts at least 3 checkpoints.
@@ -145,6 +145,34 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Are the cuts special for the graph?** Compared with the same windows moved slightly earlier and later: 0.52 for level and overlap (0.5 expected from drift). So no sign that the graph jumps at the cuts, but only 7 cuts, at steps 15,000 to 60,000, have room for this. The early ones, where most changes happen, cannot be checked. A first version with random places was dropped: it favoured early cuts.
 - **Limits:** the phase before the main rise is mostly close to initialization, so its change also contains "trained against untrained". Hub turnover before step 1,000 is not comparable with later, because checkpoints are closer together.
 
+### Rule version 8: one score for the whole split (29 December 2026)
+The user's definition: a good phase has **one steepness (with its direction) and one noise level**; add up the error over the phases and penalise the number of phases.
+
+- **Score of a split:** sum over phases of 2 × checkpoints × log(noise of the phase), reduced for similar neighbouring checkpoints, plus 3 × log(number of checkpoints), about 15, per cut (position, steepness, noise). Lines stay connected. The split with the lowest score is searched directly.
+- **Why a price is needed:** a search over 252 settings of version 7 for the lowest held-out error always chose the loosest one, with 6.0 cuts instead of 2.7 for about 6% less error.
+- **Labels:** a phase is flat if its change is not significant, below 1.5 times its own fluctuation, or below 2% of the range. This replaces the limit of 10% of the range, which called clear slow rises plateaus (noticed by the user in 6.9B).
+- **Refits** allow phases one checkpoint shorter, because a phase of three often loses one there. This keeps the flat start of 31M greater-than and changes 6 settings.
+
+| 50 settings | Version 8 | Version 7 | PELT, line and noise per phase | PELT, RBF |
+|---|---|---|---|---|
+| True cuts found, 280 simulated curves | 99.7% | 80% | 98% | 78% |
+| Simulated curves with a false cut | 2% | 5% | 4% | 57% |
+| Held-out surprise (line and noise), gaps of 3 / 12 | 1.87 / 2.53 | 1.94 / 2.57 | 1.94 / 2.83 | 1.97 / 2.83 |
+| Held-out error (line only), gaps of 3 / 12 | 1.41 / 2.14 | 1.33 / 2.12 | 1.37 / 2.36 | 1.46 / 2.39 |
+| Long phases with uneven steepness / noise (5% by chance) | 19% / 12% | 27% / 35% | 22% / 18% | 20% / 22% |
+
+- Version 8 is not better on plain held-out error: it spends cuts on changes of noise, which that error ignores. The simulated curves have straight phases, as the method assumes.
+- **Phases:** 119 firm cuts, 45 zones, 9 dropped; 214 phases, 3 to 6 per setting; 46 settings learned, as before.
+- **Robustness:** 140 of 164 cuts pass both checks: 89 of 91 firm cuts up to step 8,000, 24 of 28 later firm cuts, 27 of 45 zones. Late cuts depend on the density of checkpoints: with every other checkpoint 40% return. Margin finds 88% of all cuts, accuracy 67% (4 tasks; 31% of the later ones).
+- **Two phases of the same kind in a row** (19 cases, 14 of them plateaus) differ mostly in noise: in 13 of the 14 plateau pairs the second is steadier.
+- **Direction:** 3 of 104 long phases still contain a turn that a separate test finds, all in induction plateaus (410M, and both of 2.8B); too weak to pay for a cut.
+
+**Graph results with version 8**
+- Same size / same task / neither (Wasserstein): Start .31/.58/.61, Fast rise .59/.73/.80, Slow rise .35/.63/.65, Plateau .34/.62/.65, Fall .54/.80/.83. Adjusted same-task effect: -.016, -.044, -.016, -.034 (all p .001), -.012 (p .04). Same conclusions with plateau limits of 0 to 2 times the fluctuation, except that the task effect in falls depends on the limit.
+- From fast rise to slow rise or plateau, hub turnover (betweenness) falls in 93% to 100% of settings.
+- Main test, all phases: no metric passes the correction at 0.7, 0.8, 0.9 or 0.95; at 0.85 one does (query share of the in-strength hubs) and the whole set has p .025. After step 8,000 the whole set has p .025 at 0.9 and is not significant elsewhere. A hint at most.
+- Files: `splits/` (`evaluate.py`), `robustness/`, `step3/`; `run_all.sh` reruns everything. Version 7 results are in `rule7/`.
+
 ### Rule version 7: changes after inspecting all 50 plots (29 December 2026)
 **These numbers replace the ones above wherever they differ.** Results of version 6 are in `artifacts/phases-first-20261229/rule6/`, the inspected plots in `eyeball/`.
 
@@ -224,6 +252,7 @@ Difference to version 6: 0.020 (0.006 to 0.037); to PELT with lines: 0.022 (-0.0
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
 
 - [x] **Which phases does each score curve have?** Phases of every model, the fitted lines and the support of each cut.
+- [x] **How are the phases found, and can we trust them?** The score against the number of cuts for one setting, every check of every cut, the robustness over all settings, and the comparison with other methods (asked for by the user).
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
 - [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
@@ -243,6 +272,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 
 ## Log
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
+- **29 December 2026, rule version 8, page on the splits and full rerun.**
 - **29 December 2026, rule version 7, held-out measure, PELT comparison and full rerun:** logs `logs/phases-feasibility/20261229T152033-370ee85759/` and `logs/phases-graph/20261229T152237-726e260ee5/`.
 - **29 December 2026, Wasserstein distance on both graph pages:** log `logs/phases-graph/20261229T150233-cf14a2263b/`.
 - **29 December 2026, rule version 6 and full rerun:** logs `logs/phases-feasibility/20261229T144933-c0cab1742c/` and `logs/phases-graph/20261229T144954-a4b1f90e15/`.
