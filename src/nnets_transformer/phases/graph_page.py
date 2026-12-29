@@ -13,7 +13,7 @@ from .graph import GAPS, GROUPS, KINDS, UNCLEAR, block
 
 COLORS = dict(zip(KINDS, ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"])) | {UNCLEAR: "#6b6f7d"}
 LINES = {False: ("different task", "#257de0"), True: ("same task", "#f47230")}
-INK, SOFT, ZONE, LEFT, ROW = "#14110f", "#5c5f6b", "#d5d7de", 200, 92
+INK, SOFT, ZONE, LEFT, ROW = "#14110f", "#5c5f6b", "#d5d7de", 212, 92
 WHO = dict(betweenness="Betweenness", closeness_in="Closeness-in", closeness_out="Closeness-out", in_strength="In-strength",
            out_strength="Out-strength", pagerank="PageRank")
 PART = {"attn.k": "keys", "attn.q": "queries", "attn.v": "values", "attn.z": "head outputs", "attn.rot_k": "rotary keys",
@@ -33,7 +33,7 @@ def label(name):
         return "Share of " + PART.get(name.split("/")[1], name.split("/")[1])
     if " (" in name:
         who, how = name[:-1].split(" (")
-        return f"{WHO[who.removesuffix(' x nodes')]}{' × N' * who.endswith(' x nodes')}, {how}"
+        return f"{WHO[who.removesuffix(' / chance')]}{' / chance' * who.endswith(' / chance')}, {how}"
     return dict(node_fraction="Active share of nodes", edges_per_node="Edges per node").get(name, name)
 
 
@@ -239,7 +239,7 @@ def build(settings, folder, tasks, position, font):
         html.P("Start: the beginning, while the score has hardly changed. Fast rise: more than 3.3% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. Plateau: no clear change, meaning less than 1.5 times the fluctuation in that phase, or less than 2% of the range. A black triangle marks a brief dip just before the fast rise; it lasts one or two checkpoints, too few for a phase. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge. A solid line is a cut that passed the robustness checks, a dashed one did not pass all of them.", style=dict(color=SOFT)),
         html.P("The five tasks share one scale per metric, shown under its name; it covers the middle 96% of each phase. Every ridge has the same height. "
                "Left is low, right is high, and a filled dot marks the median. Phases with fewer than 5 checkpoints show one open circle per checkpoint and no ridge. "
-               "N is the number of possible nodes of the model; metrics are given per node or × N so that they do not follow model size by construction. Arrows on the right: how far the distribution moved from the phase before (Wasserstein distance), up or down; darker is further. 1 is one standard deviation of that metric over all settings and phases. Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
+               "/ chance: divided by the value in random graphs with the same nodes, number of edges and strengths, placed on the connections the architecture allows; 1 is what chance gives. Arrows on the right: how far the distribution moved from the phase before (Wasserstein distance), up or down; darker is further. 1 is one standard deviation of that metric over all settings and phases. Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
                style=dict(color=SOFT)), html.Div(id="g-ridges")])
     similar_layout = html.Div([
         heading("Is the same kind of phase alike across sizes and tasks?"),

@@ -187,37 +187,37 @@ Numbers before the correction for model size, see the next section. Mean Wassers
 - Hub turnover at the start is not comparable with later: those checkpoints are much closer together.
 - Code: `between.py`, `between_page.py`; checks in `step3b/`.
 
-### Metrics corrected for model size (user, 29 December 2026)
-**The graph numbers in this section replace those above and below** (previous results: `before_size_correction/` in the artifacts). Phases do not change: they use the score only.
+### Metrics compared with random graphs (user, 29 December 2026)
+**The graph numbers in this section replace all others in this file.** Phases do not change: they use the score only.
 
-- **Why not density:** possible edges grow with nodes squared, real edges about as fast as nodes, so density falls with size (IOI, step 0: 0.167 in 14M, 0.042 in 12B).
-- **Corrections** (`graph.size_free`; N = possible nodes, 7 per layer plus the embedding): active nodes / N, edges / N, and mean betweenness, mean closeness-in, mean and median closeness-out and median PageRank x N. Dropped: median closeness-in (no clean correction) and the embedding's share of every kind of hub (there is one embedding per model). 59 metrics are left: 11 topology, 6 hub turnover, 42 hub composition.
-- **Not corrected:** strength, hub turnover (small models have 2 or 3 hubs, so it is coarser there) and the other hub shares. Active share of nodes is almost constant (99% on average).
-- **Share of a metric's variation explained by size,** before and after: active nodes 100% to 20%, edges 80% to 27%, PageRank 90% to 46%, closeness-in 85% to 36%, closeness-out 82% to 49% (median 73% to 39%), betweenness 66% to 45%.
+- **What "depends on size" means:** random graphs on the real architecture with 6 to 36 layers (`size_check/null.py`). With a fixed share of possible edges, density, strength / maximum and betweenness / maximum are free of size; with fixed edges per node, edges per node and strength are. PageRank follows size in both unless multiplied by the number of nodes; closeness follows it in both. Real models resemble the second case: edges per node 3.0 (14M) and 3.6 (12B) at the start, share of possible edges 16% and 3%.
+- **Correction** (`chance.py`, `graph.size_free`): every checkpoint is compared with 10 random graphs with the same nodes, number of edges and strengths, placed on the connections the architecture allows. Betweenness (mean), closeness-in and -out (mean, median), in- and out-strength (median) and PageRank (median) are divided by the mean of the random graphs; 1 is chance. Edges: per node. Active nodes: share of the possible ones.
+- **Dropped:** mean strength (in and out are equal, and nearly the edges per node) and the embedding's share of the hubs (one per model). 58 metrics: 10 topology, 6 hub turnover, 42 hub composition.
+- **Checked:** the fast routine reproduces the exported values (largest difference 2e-7, PageRank).
 
-| Topology: distance between different tasks | Same size | Over 50x, before | Over 50x, after |
+| Distance between different tasks | Same size | Over 50x, uncorrected | Over 50x, now |
 |---|---|---|---|
-| Start | 0.17 | 1.22 | 0.40 |
-| Fast rise | 0.46 | 1.24 | 0.67 |
-| Slow rise | 0.55 | 1.64 | 1.03 |
-| Plateau | 0.53 | 1.72 | 1.24 |
-| Fall | 0.55 | 1.74 | 1.16 |
+| Topology, start | 0.15 | 1.22 | 0.91 |
+| Topology, fast rise | 0.47 | 1.24 | 0.96 |
+| Topology, slow rise | 0.40 | 1.64 | 1.36 |
+| Topology, plateau | 0.38 | 1.72 | 1.37 |
+| Topology, fall | 0.66 | 1.74 | 1.50 |
 
 | All metrics | Same size | Same task | Neither | Task, adjusted |
 |---|---|---|---|---|
-| Start | 0.33 | 0.51 | 0.54 | -0.02 (p 0.001) |
-| Fast rise | 0.63 | 0.69 | 0.78 | -0.06 (p 0.001) |
-| Slow rise | 0.39 | 0.60 | 0.62 | -0.02 (p 0.001) |
-| Plateau | 0.37 | 0.60 | 0.64 | -0.04 (p 0.001) |
-| Fall | 0.56 | 0.79 | 0.80 | -0.01 (p 0.07) |
+| Start | 0.33 | 0.57 | 0.59 | -0.01 (p 0.004) |
+| Fast rise | 0.63 | 0.73 | 0.81 | -0.04 (p 0.001) |
+| Slow rise | 0.36 | 0.61 | 0.62 | -0.01 (p 0.001) |
+| Plateau | 0.34 | 0.59 | 0.62 | -0.03 (p 0.001) |
+| Fall | 0.58 | 0.78 | 0.81 | -0.02 (p 0.03) |
 
-- **Much of the size effect on topology was the number of nodes,** nearly all of it at the start. Size still counts in every kind of phase, and grows during training.
-- **In the fast rise, sharing the task makes topology as alike as sharing the size** (0.44 and 0.46; neither 0.61).
-- **All checkpoints together:** component 1 (21%) now follows the phase (71%), not size (12%); before 32% and 58%. Size moves to component 2 (71%).
-- **All sizes together, one task** (medians): phase explains 79% of component 1 and size 12%; before 40% and 58%. **All tasks together, one size:** phase 83%, task 4%.
-- **Unchanged:** three states (extra distance: start against the rest 0.49 to 0.86, fast rise against later 0.26 to 0.36, later kinds 0.03 to 0.04); another task's phases separate the graphs equally well; one path per setting (phase explains 92% of component 1, other tasks' phases 91%); graph ahead of the score in 43 of 46 settings.
-- **Task-swap test, 59 metrics:** within one model the correction is a constant, so only the set of metrics changes. Over all phases no metric passes at 0.7, 0.8, 0.9 and 0.95; at 0.85 the queries' share of in-strength hubs still passes.
-- Mean in-strength and mean out-strength are the same number by definition, so topology counts it twice. Not changed yet.
+- **Size still matters for topology after the correction.** Larger models are further below chance: mean closeness-in / chance is 0.68 in 14M and 0.33 in 12B at the start, 0.56 and 0.28 after step 100,000. Size explains 84% of closeness-in and 90% of closeness-out (mean). Not because connections are local: they span as many layers as random ones, and random graphs with the same spans give the same trend (`size_check/span.py`). Cause not known.
+- **All graphs are far from random:** betweenness is 0.01 of chance at the start and about 0.2 later; mean closeness about half.
+- **All checkpoints together:** component 1 (20%) follows the phase (79%), hardly size (6%); component 2 (17%) follows size (86%). One task, all sizes (medians): phase 81% and size 8% of component 1. One size, all tasks: phase 88%, task 2%.
+- **One setting at a time:** component 1 holds 38%, the phase explains 93% of it and the phases of other tasks 92%. The fast rise sits at 0.65 of the way.
+- **Unchanged:** three states (extra distance: start against the rest 0.51 to 0.80, fast rise against later 0.20 to 0.30, later kinds 0.01 to 0.03); graph ahead of the score in 44 of 46 settings.
+- **Task-swap test:** no metric passes at 0.7, 0.8, 0.9 and 0.95. At 0.85 three do over all phases: closeness-out (median), out-strength (median), queries among in-strength hubs. All metrics together: p 0.017 at 0.7 and 0.85, 0.08 to 0.35 elsewhere.
+- **Tried and replaced the same day** (each saved in the artifacts): metrics per node (`per_node_metrics/`), which hid part of the size effect; share of possible edges and share of the largest node, never committed. Uncorrected results: `before_size_correction/`.
 
 ### Rule version 8: one score for the whole split (29 December 2026)
 The user's definition: a good phase has **one steepness (with its direction) and one noise level**; add up the error over the phases and penalise the number of phases.
@@ -341,13 +341,15 @@ From this worktree. `MAIN` is the main checkout, which holds the exports, result
 ```bash
 MAIN=../nnets-transformers; export PYTHONPATH=src
 $MAIN/.venv-dashboard/bin/python -m nnets_transformer.phases feasibility --exports $MAIN/exports/full --output $MAIN/artifacts/phases-first-20261229 --log-root $MAIN/logs
+$MAIN/.venv-dashboard/bin/python -m nnets_transformer.phases chance --exports $MAIN/exports/full --output $MAIN/artifacts/phases-first-20261229/graph_chance.parquet --log-root $MAIN/logs
 $MAIN/.venv-dashboard/bin/python -m nnets_transformer.phases graph --exports $MAIN/exports/full --output $MAIN/artifacts/phases-first-20261229 --log-root $MAIN/logs
 $MAIN/.venv-dashboard/bin/python -m nnets_transformer.phases serve --exports $MAIN/exports/full --log-root $MAIN/logs   # http://127.0.0.1:8060
 $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_controls tests.test_phase_graph -v
 ```
 
 ## Log
-- **29 December 2026, metrics corrected for model size and graph results rerun.** Log `logs/phases-graph/20261229T174546-5e70f80f0c/`.
+- **29 December 2026, metrics compared with random graphs, graph results rerun.** Logs `logs/phases-chance/20261229T175914-4b8fb2b93b/`, `logs/phases-chance/20261229T180110-1d360aca0f/`, `logs/phases-graph/20261229T180110-997ad88a1b/`.
+- **29 December 2026, metrics per node (replaced) and graph results rerun.** Log `logs/phases-graph/20261229T174546-5e70f80f0c/`.
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
 - **29 December 2026, step 3b, checkpoint map.** Log `logs/phases-graph/20261229T172635-b330089a36/`.
 - **29 December 2026, step 3b:** similarity within and across phases, new page. Log `logs/phases-graph/20261229T170721-e2cc5f10f8/`.

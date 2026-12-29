@@ -1,4 +1,5 @@
 """python -m nnets_transformer.phases feasibility --exports DIR --output DIR
+python -m nnets_transformer.phases chance --exports DIR --output DIR [--thresholds .9] [--draws 10]
 python -m nnets_transformer.phases graph --exports DIR --output DIR
 python -m nnets_transformer.phases serve --exports DIR [--results DIR] [--port 8060] [--no-debug]
 
@@ -10,11 +11,12 @@ import traceback
 
 from nnets_transformer.observability import Job
 
+from . import data
+
 
 def page(exports, cuts):
     """The dashboard, or a page with the error, so that a mistake in an edited file does not stop the server."""
     try:
-        from . import data
         from .app import build
         return build(data.load(exports), cuts)
     except Exception:
@@ -29,18 +31,22 @@ def page(exports, cuts):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("feasibility", "graph", "serve"):
+    for name in ("feasibility", "chance", "graph", "serve"):
         command = sub.add_parser(name)
         command.add_argument("--exports", default="exports/full")
         command.add_argument("--log-root", default="logs")
     sub.choices["feasibility"].add_argument("--output", required=True)
+    sub.choices["chance"].add_argument("--output", required=True, help="file to write; the graph command reads graph_chance.parquet")
+    sub.choices["chance"].add_argument("--thresholds", type=float, nargs="+", default=[data.THRESHOLD])
+    sub.choices["chance"].add_argument("--draws", type=int, default=10)
+    sub.choices["chance"].add_argument("--workers", type=int, default=6)
     sub.choices["graph"].add_argument("--output", required=True, help="results folder of the feasibility command")
     sub.choices["serve"].add_argument("--port", type=int, default=8060)
     sub.choices["serve"].add_argument("--debug", action=argparse.BooleanOptionalAction, default=True,
                                       help="reload on code changes and show errors in the page")
     sub.choices["serve"].add_argument("--results", help="output folder of the feasibility command")
     args = parser.parse_args(argv)
-    with Job(f"phases-{args.command}", root=args.log_root, artifact_root=getattr(args, "output", None)) as job:
+    with Job(f"phases-{args.command}", root=args.log_root, artifact_root=Path(args.output).parent if args.command == "chance" else getattr(args, "output", None)) as job:
         if args.command == "serve":
             job.stage("serve")
             results = args.results or Path(args.exports).parents[1] / "artifacts/phases-first-20261229"
@@ -48,10 +54,15 @@ def main(argv=None):
             files = [str(f) for f in Path(__file__).parent.glob("*.py")]
             page(args.exports, cuts).run(host="127.0.0.1", port=args.port, debug=args.debug, extra_files=files if args.debug else None)
             return
-        from . import data
         job.stage("load")
         settings = data.load(args.exports)
         job.stage(args.command)
+        if args.command == "chance":
+            from .chance import results
+            rows = results(args.exports, settings, args.thresholds, args.draws, args.workers)
+            rows.to_parquet(args.output, index=False)
+            print(f"{len(rows)} rows written to {args.output}")
+            return
         if args.command == "graph":
             from .graph import results
             rows = results(settings, Path(args.exports).parents[1] / "artifacts", args.output)

@@ -3,9 +3,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import networkx as nx
 import numpy as np
 import pandas as pd
 
+from nnets_transformer.analysis.graphs import centralities
+from nnets_transformer.phases.chance import METRICS, allowed, measure
 from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
 from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, size_free, spread, wasserstein
@@ -13,12 +16,26 @@ from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, comp
 
 class Graph(unittest.TestCase):
     def test_size_free(self):
-        raw = lambda n: pd.DataFrame({"active_nodes": [n / 2], "num_edges": [3. * n], "in_strength (mean)": [2.], **{c: [5 / n] for c in (
-            "betweenness (mean)", "closeness_in (mean)", "closeness_out (mean)", "closeness_out (median)", "pagerank (median)")}})
-        small, large = size_free(raw(43), 43), size_free(raw(253), 253)
-        np.testing.assert_allclose(small, large)
-        self.assertEqual(small.iloc[0][["node_fraction", "edges_per_node", "pagerank x nodes (median)"]].tolist(), [.5, 3, 5])
-        self.assertEqual([graph_page.label(c) for c in small][:4:3], ["Active share of nodes", "Betweenness × N, mean"])
+        raw = pd.DataFrame({"active_nodes": [20, 40], "num_edges": [80, 120], "pagerank (median)": [.1, .2]})
+        out = size_free(raw, 40, pd.DataFrame({"pagerank (median)": [.2, 0.]}))
+        self.assertEqual(out.to_numpy().tolist(), [[.5, 2, .5], [1, 3, 0]])
+        self.assertEqual([graph_page.label(c) for c in out], ["Active share of nodes", "Edges per node", "PageRank / chance, median"])
+
+    def test_measure_agrees_with_networkx(self):
+        names = ["hook_embed"] + [f"blocks.{layer}.{site}" for layer in range(3) for site in (
+            "attn.hook_q", "attn.hook_k", "attn.hook_v", "attn.hook_rot_q", "attn.hook_rot_k", "attn.hook_z", "mlp.hook_post")]
+        try:
+            nodes, a, b = allowed(names)
+        except ValueError as error:
+            self.fail(str(error))
+        rng = np.random.default_rng(0)
+        at = rng.choice(len(a), 50, replace=False)
+        w, graph = rng.gamma(2, .2, 50), nx.DiGraph()
+        graph.add_nodes_from(nodes)
+        graph.add_edges_from((nodes[i], nodes[j], dict(weight=v, distance=1 / (v + 1e-8))) for i, j, v in zip(a[at], b[at], w))
+        real = {k: np.array([v[n] for n in nodes]) for k, v in centralities(graph).items()}
+        expected = [getattr(np, m[:-1].split(" (")[1])(real[m.split(" (")[0]]) for m in METRICS]
+        np.testing.assert_allclose(measure(a[at], b[at], w, len(nodes)), expected, rtol=1e-3)
 
     def test_overlap(self):
         a = np.arange(5.)[:, None]
