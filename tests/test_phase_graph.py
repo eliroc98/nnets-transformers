@@ -241,6 +241,22 @@ class Graph(unittest.TestCase):
         self.assertEqual(sorted((s.x0, s.x1) for s in shapes), [(0, 10000), (10000, 10000), (10000, 15000), (15000, 15000), (15000, 29000)])
 
 
+    def test_graph_ahead_of_score(self):
+        from nnets_transformer.phases.lead import halfway, halves, moved, progress
+        steps, t = np.arange(60) * 100, np.arange(60)
+        early, late = np.clip((t - 10) / 10, 0, 1), np.clip((t - 25) / 10, 0, 1)
+        series = pd.DataFrame(dict(task="a", model="m", step=steps, score=late, x=early * 3, y=-early, flat=1.))
+        table = progress(series)
+        np.testing.assert_allclose(table.graph, early, atol=1e-9)
+        np.testing.assert_allclose(table.way, late, atol=1e-9)
+        phases = pd.DataFrame(dict(task="a", model="m", phase=[1, 2], kind=["Start", "Fast rise"], first=[0, 25]))
+        r = halves(table, phases).iloc[0]
+        self.assertEqual((r.graph, r.score, r.rise), (1500, 3000, 2500))
+        self.assertAlmostEqual(r.graph_at_rise, 1)
+        self.assertTrue(np.isnan(moved(np.ones(60))).all())
+        self.assertTrue(np.isnan(halfway(np.zeros(60), steps)))
+        self.assertTrue(halves(table, phases[phases.kind == "Start"]).empty)
+
     def test_network_menu_selects_the_folder(self):
         from nnets_transformer.phases.networks import Chosen, available
         with tempfile.TemporaryDirectory() as folder:

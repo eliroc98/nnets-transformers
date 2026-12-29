@@ -388,6 +388,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 - **29 December 2026, Wasserstein distance on both graph pages:** log `logs/phases-graph/20261229T150233-cf14a2263b/`.
 - **29 December 2026, rule version 6 and full rerun:** logs `logs/phases-feasibility/20261229T144933-c0cab1742c/` and `logs/phases-graph/20261229T144954-a4b1f90e15/`.
 - **29 December 2026, all 127 cuts on the graph pages:** log in `logs/phases-graph/`, last run of the day.
+- **29 December 2026, graph before score:** section 5 of the page "Similarity between phases" (`lead.py`): way from start to end of graph and score, and the step at which each is halfway. The graph is halfway first in 33 to 40 of 46 settings (4 to 12 ties), but within a model the order of the tasks does not carry over (rank correlation -.15 to .12): general early training, not task-specific. Numbers: `configurations/lead.txt`.
 - **29 December 2026, four network configurations:** graph results for zero .85 (main), global mean .85, position mean .95, resampled donor .95, with a menu on the graph tabs. Earlier graph findings above are for global mean .9; which of them hold everywhere is in [paper-plan.md](paper-plan.md).
 - **29 December 2026, phases matched by what the score does:** log `logs/phases-graph/20261229T143509-55a29c7d7e/`.
 - **29 December 2026, ridge and similarity pages:** log `logs/phases-graph/20261229T142834-b610c71bbb/`.

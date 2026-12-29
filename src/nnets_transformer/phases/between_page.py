@@ -14,6 +14,7 @@ from .between import TRANSITION, principal
 from .changes import FORM, named
 from .graph import GROUPS, KINDS, block
 from .graph_page import label
+from .lead import KEYS, curves, dots, halves, progress
 
 INK, SOFT, GREY = "#14110f", "#5c5f6b", "#c3c6d0"
 MARKED = [0, 512, 1000, 3000, 10000, 143000]  # steps named on the average path
@@ -319,7 +320,12 @@ def build(folder, tasks, colors, font, models=()):
                 html.Div(id="b-common"),
                 soft("Orange and ↑: up; blue and ↓: down; darker means a larger share of the cases, and a pale cell with two numbers means that settings disagree. The number under each step is how often it could be tested here: a level needs 3 checkpoints in both phases, fluctuation 5 and drift 8, so the short fast rises often drop out of the last two. "
                      f"Common: at least {COMMON:.0%} of the cases of one usual step, and at least 2 cases if there are several settings. Hover to see which tasks and sizes show the change. "
-                     "A clear change is large and passes a test corrected for the number of questions asked in its setting; long phases make changes easier to detect, so compare counts within a column rather than across columns. One or two cases can be chance. The counts do not show that the score's phases cause the change: the graph also drifts throughout training.")]
+                     "A clear change is large and passes a test corrected for the number of questions asked in its setting; long phases make changes easier to detect, so compare counts within a column rather than across columns. One or two cases can be chance. The counts do not show that the score's phases cause the change: the graph also drifts throughout training."),
+                h2("5. Does the graph change before the score?"),
+                html.P("Both are placed on their own way from start (0%, average of steps 0 to 8) to end (100%, average of the last 20 checkpoints). Left: the way over training. Right: the step at which each is halfway, one dot per setting with a fast rise."),
+                html.Div(id="b-lead"),
+                soft("The graph's way is measured along the straight line between its start and its end, with every metric counted equally. Several settings: the lines are medians and the bands hold the middle half of the settings. Right: settings outside the selection are pale, larger symbols are larger models, and dots below the diagonal have the graph first (dots are moved slightly so that they do not hide each other; hover for the exact steps). "
+                     "The fast rise begins where the score starts to move, so a score near 0% there is expected; what matters is how far the graph already is. An earlier change does not show that the graph causes the score to rise: it can be general early training, which all tasks of a model share.")]
 
     @lru_cache(4)
     def read(changed):
@@ -362,6 +368,23 @@ def build(folder, tasks, colors, font, models=()):
             return [html.P(html.B(title(over, model, task))), "No common change here." if left else "No phases here are long enough to test this."]
         return [html.P([html.B(title(over, model, task) + ". "), f"{left} metrics without a common change are not listed." if left else "All metrics are listed."]), chart(figure)]
 
+    @lru_cache(4)
+    def way(changed):
+        phases = pd.read_parquet(folder / "graph_phases.parquet", columns=[*KEYS, "phase", "first", "first_step", "end_step", "kind"]).drop_duplicates([*KEYS, "phase"])
+        table = progress(pd.read_parquet(folder / "graph_series.parquet"))
+        return table, phases, halves(table, phases)
+
+    def which_first(over, model, task):
+        table, phases, half = way(stamp(folder / "graph_series.parquet"))
+        pick = lambda d: d[((d.model == model) | (over in ("sizes", "both"))) & ((d.task == task) | (over in ("tasks", "both")))]
+        shown, ahead = pick(table), pick(half).dropna(subset=["graph", "score"])
+        first, many = int((ahead.graph < ahead.score).sum()), len(ahead) > 1
+        say = "No fast rise here, so this setting has no dot." if ahead.empty else (
+            f"{'In ' + str(first) + ' of ' + str(len(ahead)) + ' settings with a fast rise the graph is halfway before the score. ' if many else ''}"
+            f"Halfway: graph at step {ahead.graph.median():,.0f}, score at step {ahead.score.median():,.0f}. When the fast rise begins, the graph has gone {ahead.graph_at_rise.median():.0%} of its way, the score {ahead.score_at_rise.median():.0%}{' (medians)' if many else ''}.")
+        return [html.P([html.B(title(over, model, task) + ". "), say]),
+                html.Div([html.Div(chart(curves(shown, pick(phases), colors, font)), style=dict(flex="3 1 520px", minWidth=0)), html.Div(chart(dots(half, pick(half), tasks, models, font)), style=dict(flex="2 1 380px", minWidth=0))], style=dict(display="flex", gap=20, flexWrap="wrap"))]
+
     def pairs(over, model, task):
         table, random = chosen(over, model, task)
         how = dict(none="The phases of this one setting are compared with each other. The outlined diagonal compares the first and the second half of the same phase; it is empty below 4 checkpoints.",
@@ -393,6 +416,7 @@ def build(folder, tasks, colors, font, models=()):
         app.callback(Output("b-grid", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(pairs)
         app.callback(Output("b-drivers", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"), Input("b-show", "value"))(by_metric)
         app.callback(Output("b-common", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"), Input("b-form", "value"), Input("b-rows", "value"))(at_each_step)
+        app.callback(Output("b-lead", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(which_first)
         fixed.callback(Output("b-model-box", "style"), Output("b-task-box", "style"), Input("b-over", "value"))(menus)
 
     layout = html.Div([html.H1("How similar are graphs within a phase, and across phases?", style=dict(fontSize=32, margin="20px 0 8px")), html.Div(id="b-content")])
