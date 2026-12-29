@@ -20,6 +20,12 @@ ALIKE = [[0, "#fdf8f4"], [.25, "#f6cdb8"], [.5, "#e07a5f"], [.75, "#a8262b"], [1
 GREY, INK = "#8d8a84", "#14110f"
 TOGETHER = {"none": "No aggregation: one size, one task", "sizes": "All sizes together, one task", "tasks": "All tasks together, one size",
             "both": "All sizes and tasks together"}
+MEANING = [("Out-strength", "Speaker", "Changing it changes other components strongly in total."),
+           ("Out-closeness", "Spreader", "A change in it reaches much of the network through few, strong steps."),
+           ("Betweenness", "Relay", "Many of the strongest routes between other components pass through it."),
+           ("In-strength", "Listener", "It responds strongly in total when other components change."),
+           ("In-closeness", "Collector", "Changes anywhere in much of the network reach it through few, strong steps."),
+           ("PageRank", "Sink", "Influence accumulates in it, in particular from components that are themselves strongly influenced.")]
 FILES = ("hub_overlap.npz", "hub_between.parquet", "hub_final.parquet")
 
 
@@ -132,6 +138,11 @@ def build(folder, tasks, colors, position, font, models=()):
         html.H1("Do the same components stay hubs?", style=dict(fontSize=32, margin="20px 0 8px")),
         html.P("Hubs are the most central components of a checkpoint, down to the elbow of the ranking. Sending hubs change many others when we intervene on them, "
                "receiving hubs respond to many interventions, and hubs in between lie on many shortest paths.", style=grey),
+        html.Details([html.Summary("What does a hub of each centrality do?", style=dict(cursor="pointer", fontWeight=600)),
+                      html.Table([html.Tr([html.Td(html.B(a)), html.Td(b), html.Td(c)], style=dict(borderBottom="1px solid #eceef3")) for a, b, c in MEANING],
+                                 style=dict(borderSpacing="14px 4px", margin="8px 0")),
+                      html.P("Strong edges count as short, so a short path is a chain of strong influences. These are positions in the network of influences: they do not show "
+                             "which information a component carries, or that a task needs it.", style=grey)], style=dict(margin="0 0 16px")),
         html.Div([html.B("Aggregation"), dcc.RadioItems([dict(label=v, value=k) for k, v in TOGETHER.items()], "none", id="h-over", inline=True,
                                                         labelStyle=dict(marginRight=22), inputStyle=dict(marginRight=6), persistence=True)]),
         html.Div([html.Label(["Model size", dcc.Dropdown(models, "pythia-1b" if "pythia-1b" in models else next(iter(models), None), id="h-model", clearable=False, style=dict(width=180))], id="h-model-box"),
