@@ -18,6 +18,7 @@ INK, SOFT, GREY = "#14110f", "#5c5f6b", "#c3c6d0"
 MARKED = [0, 512, 1000, 3000, 10000, 143000]  # steps named on the average path
 SCALE = [[0, "#f6f7fa"], [.3, "#fbdccf"], [.65, "#ee8a66"], [1, "#c92a0c"]]  # red: alike
 APART = [[0, "#f6f7fa"], [.3, "#d8d0f0"], [.65, "#8f78cf"], [1, "#3f2391"]]  # purple: different
+USUAL = 10  # times that one kind directly follows another to be a usual step; the counts fall from 14 to 7
 SHOW = dict(apart="The 15 that separate the phases most", alike="The 15 that stay most alike", moving="The 15 that stay most alike without being flat", all="All metrics")
 TOGETHER = dict(none="No aggregation: one size, one task", sizes="All sizes together, one task", tasks="All tasks together, one size", both="All sizes and tasks together")
 MISSING = "No results yet. Run the graph command first."
@@ -129,46 +130,58 @@ def flat(values):
     return pd.Series({c: v.round(9).value_counts(normalize=True).iloc[0] for c, v in values.items()})
 
 
-def drivers(table, random, show, font, constant):
-    """One row per metric: its similarity within each kind of phase, and its difference between every two kinds. Both use the unit of
-    all metrics together, so that the average of a column over all metrics is the number in the grids. `constant` comes from `flat`."""
-    d = table[~table.group.isin(GROUPS)]
-    both = [(a, b) for a, b in combinations(KINDS, 2) if d[(d.a == a) & (d.b == b)].extra.notna().any()]
-    cells = {k: d.set_index(["group", "a", "b"])[k].unstack(["a", "b"]) for k in ("distance", "extra", "low", "high", "swapped", "shift")}
+def progression(phases):
+    """(how often one kind of phase directly follows another, every pair of kinds in its usual direction with the most frequent first)."""
+    d = phases.drop_duplicates(["task", "model", "phase"]).sort_values("phase")
+    follows = d.assign(then=d.groupby(["task", "model"]).kind.shift(-1)).dropna(subset="then").groupby(["kind", "then"]).size().to_dict()
+    pairs = [(a, b) if follows.get((a, b), 0) >= follows.get((b, a), 0) else (b, a) for a, b in combinations(KINDS, 2)]
+    return follows, sorted(pairs, key=lambda v: -follows.get(v, 0))
+
+
+def drivers(table, random, show, font, constant, steps):
+    """One row per metric: its difference inside each kind of phase, and between two kinds, the usual steps of training first. All use
+    the unit of all metrics together, so that the average of a column over all metrics is the number in the grids (inside a kind: 1 minus
+    the similarity). `constant` comes from `flat` and `steps` from `progression`."""
+    d, (follows, pairs) = table[~table.group.isin(GROUPS)], steps
+    both = [(a, b) for a, b in pairs if d[(d.a == a) & (d.b == b)].extra.notna().any()]
     if not both:
         return None
-    within = 1 - cells["distance"][[(k, k) for k in KINDS if cells["distance"][k, k].notna().any()]] / random
-    between, low, high, swapped = (cells[k][both] / random for k in ("extra", "low", "high", "swapped"))
-    order = (between.mean(axis=1) if show not in ("alike", "moving") else (1 - cells["distance"][both] / random).mean(axis=1)).sort_values(ascending=False).index
+    cells = {k: d.set_index(["group", "a", "b"])[k].unstack(["a", "b"]) for k in ("distance", "extra", "low", "high", "swapped", "shift")}
+    same = [(k, k) for k in KINDS if cells["distance"][k, k].notna().any()]
+    order = (cells["extra"][both].mean(axis=1) if show not in ("alike", "moving") else -cells["distance"][both].mean(axis=1)).sort_values(ascending=False).index
     order = order[constant[order] <= .5] if show == "moving" else order
     order = order if show == "all" else order[:15]
-    figure = make_subplots(1, 2, horizontal_spacing=.015, shared_yaxes=True, column_widths=[within.shape[1], len(both) * 1.15],
-                           column_titles=["<b>Similarity within a kind of phase</b>", "<b>Difference between two kinds of phase</b>"])
+    usual = [v for v in both if follows.get(v, 0) >= USUAL]
+    panels = [v for v in (("Inside one kind of phase", same), ("Between phases: usual steps", usual), ("Rare steps and jumps", [v for v in both if v not in usual])) if v[1]]
+    figure = make_subplots(1, len(panels), horizontal_spacing=.018, shared_yaxes=True, column_widths=[len(v) for _, v in panels], column_titles=[f"<b>{v}</b>" for v, _ in panels])
     rows, say = [wording(n) for n in order], lambda v: "–" if np.isnan(v) else f"{v:.2f}".replace("-0.00", "0.00")
-    for col, z, scale, top, names in ((1, within, SCALE, 1, [a for a, _ in within]), (2, between, APART, 2, [f"{a}<br>{b}" for a, b in both])):
-        z = z.loc[order]
-        words = [[f"<b>{row}</b><br>same value in {constant[n]:.0%} of the checkpoints<br>{names[j].replace('<br>', ' and ')}: {say(z.iloc[i, j])}" + ("" if col == 1 else (
-            "" if np.isnan(low.loc[n].iloc[j]) else f"<br>95% interval {say(low.loc[n].iloc[j])} to {say(high.loc[n].iloc[j])}")
-            + f"<br>with another task's phases {say(swapped.loc[n].iloc[j])}<br>{'higher' if cells['shift'].loc[n, both[j]] > 0 else 'lower'} in {both[j][1].lower()} than in {both[j][0].lower()}")
-            for j in range(z.shape[1])] for i, (n, row) in enumerate(zip(order, rows))]
-        shown = [["" if np.isnan(v) else say(v) + ("" if col == 1 or v < .1 else " ↑" if cells["shift"].loc[n, both[j]] > 0 else " ↓") for j, v in enumerate(z.loc[n])] for n in order]
-        figure.add_heatmap(z=z, x=names, y=rows, zmin=0, zmax=top, colorscale=scale, showscale=False, xgap=2, ygap=2, text=shown, texttemplate="%{text}", textfont_size=12,
+    for col, (_, chosen) in enumerate(panels, 1):
+        inside = chosen is same
+        value = {k: (cells[k].loc[order, chosen] / (1 if k == "shift" else random)).to_numpy(float) for k in cells}
+        z, up = value["distance" if inside else "extra"], np.where(value["shift"] > 0, "↑", "↓")
+        names = [a if inside else f"{a} →<br>{b}<br>{follows.get((a, b), 0) or 'never'}{'×' if (a, b) in follows else ''}" for a, b in chosen]
+        words = [[f"<b>{row}</b><br>same value in {constant[n]:.0%} of the checkpoints<br>" + (f"{a}, difference inside this kind {say(z[i, j])}" if inside else
+                  f"{a} → {b.lower()}: difference {say(z[i, j])}" + ("" if np.isnan(value["low"][i, j]) else f"<br>95% interval {say(value['low'][i, j])} to {say(value['high'][i, j])}")
+                  + f"<br>with another task's phases {say(value['swapped'][i, j])}<br>{'higher' if up[i, j] == '↑' else 'lower'} in {b.lower()} than in {a.lower()}")
+                  for j, (a, b) in enumerate(chosen)] for i, (n, row) in enumerate(zip(order, rows))]
+        shown = [["" if np.isnan(v) else say(v) + ("" if inside or v < .1 else f" {up[i, j]}") for j, v in enumerate(line)] for i, line in enumerate(z)]
+        figure.add_heatmap(z=z, x=names, y=rows, zmin=0, zmax=2, colorscale=APART, showscale=False, xgap=2, ygap=2, text=shown, texttemplate="%{text}", textfont_size=12,
                            customdata=words, hoverongaps=False, hovertemplate="%{customdata}<extra></extra>", row=1, col=col)
     figure.update_yaxes(autorange="reversed", showgrid=False, zeroline=False)
     figure.update_xaxes(showgrid=False, zeroline=False, tickangle=0, tickfont_size=11, side="top")
-    figure.for_each_annotation(lambda v: v.update(yshift=36), selector=dict(yref="paper"))
-    figure.update_layout(height=110 + 28 * len(rows), font=font, plot_bgcolor="white", margin=dict(l=300, r=10, t=80, b=10))
+    figure.for_each_annotation(lambda v: v.update(yshift=50), selector=dict(yref="paper"))
+    figure.update_layout(height=125 + 28 * len(rows), font=font, plot_bgcolor="white", margin=dict(l=300, r=10, t=95, b=10))
     return figure
 
 
-def shares(table):
+def shares(table, pairs):
     """For every two kinds, how much of the difference comes from each category."""
     d = table[~table.group.isin(GROUPS) & (table.a != table.b)].assign(part=lambda v: v.group.map(block))
     total = d.groupby(["a", "b", "part"]).extra.sum(min_count=1).unstack()
     cell = lambda tag, v: tag(v, style=dict(textAlign="left", padding="4px 24px 4px 0"))
     count = d.groupby("part").group.nunique()
-    rows = [[f"{a} and {b.lower()}", *(f"{total.loc[(a, b), g] / total.loc[(a, b)].sum():.0%}" for g in GROUPS[1:])]
-            for a, b in combinations(KINDS, 2) if total.loc[(a, b)].notna().any() and total.loc[(a, b)].min() >= 0 and total.loc[(a, b)].sum() > .05 * count.sum()]
+    rows = [[f"{a} → {b.lower()}", *(f"{total.loc[(a, b), g] / total.loc[(a, b)].sum():.0%}" for g in GROUPS[1:])]
+            for a, b in pairs if total.loc[(a, b)].notna().any() and total.loc[(a, b)].min() >= 0 and total.loc[(a, b)].sum() > .05 * count.sum()]
     return html.Table([html.Tr([cell(html.Th, h) for h in ("Share of the difference from", *(f"{g} ({count[g]} metrics, {count[g] / count.sum():.0%})" for g in GROUPS[1:]))]),
                        *(html.Tr([cell(html.Td, v) for v in row]) for row in rows)], style=dict(margin="6px 0")) if rows else None
 
@@ -223,8 +236,10 @@ def build(folder, tasks, colors, font, models=()):
                 h2("3. Which metrics make phases alike or different?"),
                 dcc.RadioItems([dict(label=v, value=k) for k, v in SHOW.items()], "apart", id="b-show", inline=True, labelStyle=dict(marginRight=22), inputStyle=dict(marginRight=6)),
                 html.Div(id="b-drivers"),
-                soft("The numbers in the grids above are plain averages over the metrics, so each metric can be read on its own: the average of a column over all metrics is the number for all metrics in section 2. "
-                     "↑ means higher in the second phase of the pair, ↓ lower. Some metrics look alike everywhere only because they are flat, such as the share of a component type that is almost never a hub. The third choice leaves out those with one single value in more than half of the checkpoints shown.")]
+                soft("Darker always means more different. Left: how much a metric differs inside one kind of phase, between the settings compared (or between the two halves of a phase in a single setting); 0 is identical, 1 is as different as two phases picked at random. "
+                     "Middle and right: how much more it differs between two kinds of phase; 0 means they cannot be told apart. The steps are ordered by how often one phase directly follows the other in the 50 settings (45× means 45 times); the last ones are rare, or never happen directly. "
+                     "Averaged over all metrics, a column gives the number for all metrics in section 2 (left: 1 minus the similarity). "
+                     "↑ means higher after the step, ↓ lower. Some metrics look alike everywhere only because they are flat, such as the share of a component type that is almost never a hub. The third choice leaves out those with one single value in more than half of the checkpoints shown.")]
 
     @lru_cache(1)
     def read(changed):
@@ -248,8 +263,9 @@ def build(folder, tasks, colors, font, models=()):
         table, random = chosen(over, model, task)
         points, values = read((folder / "graph_checkpoints.parquet").stat().st_mtime)
         at = ((points.model == model) | (over in ("sizes", "both"))) & ((points.task == task) | (over in ("tasks", "both")))
-        figure = drivers(table, random[GROUPS[0]], show, font, flat(values[at]))
-        return [html.P(html.B(title(over, model, task))), chart(figure) if figure else "Every phase but one is too short to compare within itself.", shares(table)]
+        steps = progression(pd.read_parquet(folder / "graph_phases.parquet", columns=["task", "model", "phase", "kind"]))
+        figure = drivers(table, random[GROUPS[0]], show, font, flat(values[at]), steps)
+        return [html.P(html.B(title(over, model, task))), chart(figure) if figure else "Every phase but one is too short to compare within itself.", shares(table, steps[1])]
 
     def pairs(over, model, task):
         table, random = chosen(over, model, task)

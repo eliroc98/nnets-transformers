@@ -12,7 +12,7 @@ from nnets_transformer.phases.chance import METRICS, allowed, measure
 from nnets_transformer.phases.graph import KINDS
 from nnets_transformer.phases.changes import changes
 from nnets_transformer.phases.graph_page import summary
-from nnets_transformer.phases.between_page import drivers, flat, majority
+from nnets_transformer.phases.between_page import drivers, flat, majority, progression
 from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
 from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, size_free, spread, wasserstein
@@ -143,7 +143,11 @@ class Graph(unittest.TestCase):
         values = pd.DataFrame(dict(num_edges=np.arange(10.), active_nodes=[0.] * 6 + [1, 2, 3, 4]))
         self.assertEqual(flat(values).round(1).to_dict(), dict(num_edges=.1, active_nodes=.6))
         rows = [dict(group=g, a=a, b=b, distance=.1, extra=.1, low=.0, high=.2, swapped=.1, shift=1.) for g in values for a in KINDS for b in KINDS]
-        shown = {s: len(drivers(pd.DataFrame(rows), 1, s, {}, flat(values)).data[0].y) for s in ("alike", "moving")}
+        phases = pd.DataFrame(dict(task="t", model=[f"m{i // 3}" for i in range(33)], phase=[1, 2, 3] * 11, kind=["Start", "Fall", "Plateau"] * 11))
+        steps = progression(phases)
+        self.assertEqual((steps[0], steps[1][:2]), ({("Start", "Fall"): 11, ("Fall", "Plateau"): 11}, [("Start", "Fall"), ("Fall", "Plateau")]))  # in the direction it happens
+        self.assertEqual([len(v.x) for v in drivers(pd.DataFrame(rows), 1, "all", {}, flat(values), steps).data], [5, 2, 8])
+        shown = {s: len(drivers(pd.DataFrame(rows), 1, s, {}, flat(values), steps).data[0].y) for s in ("alike", "moving")}
         self.assertEqual(shown, dict(alike=2, moving=1))
 
     def test_clear_changes(self):
