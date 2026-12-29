@@ -9,10 +9,10 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from .graph import GROUPS, KINDS, UNCLEAR, block
+from .graph import GAPS, GROUPS, KINDS, UNCLEAR, block
 
 COLORS = dict(zip(KINDS, ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"])) | {UNCLEAR: "#6b6f7d"}
-SCALE = [[0, "#c4161c"], [.5, "#f3f3f3"], [1, "#2370cd"]]  # small distances are red
+LINES = {False: ("different task", "#257de0"), True: ("same task", "#f47230")}
 INK, SOFT, ZONE, LEFT, ROW = "#14110f", "#5c5f6b", "#d5d7de", 200, 92
 WHO = dict(betweenness="Betweenness", closeness_in="Closeness-in", closeness_out="Closeness-out", in_strength="In-strength",
            out_strength="Out-strength", pagerank="PageRank")
@@ -58,7 +58,7 @@ def build(settings, folder, tasks, position, font):
     @lru_cache(2)
     def read(changed):
         series = {k: d.reset_index(drop=True) for k, d in pd.read_parquet(folder / "graph_series.parquet").groupby(["task", "model"])}
-        return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_distances.parquet"), json.loads((folder / "graph_similarity.json").read_text())
+        return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_gaps.parquet"), json.loads((folder / "graph_similarity.json").read_text())
 
     def saved():
         last = folder / "graph_similarity.json"  # written last
@@ -178,44 +178,47 @@ def build(settings, folder, tasks, position, font):
         return [html.Div(chart(scores(model)), style=dict(position="sticky", top=0, zIndex=5, background="white", borderBottom="1px solid #dfe1e8")),
                 *(html.Section([html.H2(name, style=dict(fontSize=20, margin="26px 0 4px")), chart(ridges(model, names))]) for name, names in groups.items())]
 
-    def similarity(group, order):
+    def gaps():
+        _, _, table, summary = saved()
+        kinds = [k for k in KINDS if k in summary[GROUPS[0]]]
+        figure = make_subplots(len(GROUPS), len(kinds), shared_xaxes=True, shared_yaxes=True, horizontal_spacing=.015, vertical_spacing=.03)
+        for row, group in enumerate(GROUPS, 1):
+            for c, kind in enumerate(kinds, 1):
+                for same, (name, tone) in LINES.items():
+                    d = table[(table.group == group) & (table.kind == kind) & (table.same_task == same)]
+                    x, band = [GAPS.index(g) for g in d.gap], f"rgba({int(tone[1:3], 16)},{int(tone[3:5], 16)},{int(tone[5:], 16)},.16)"
+                    figure.add_scatter(x=x + x[::-1], y=[*d.high, *d.low[::-1]], fill="toself", fillcolor=band, line=dict(width=0), mode="lines",
+                                       hoverinfo="skip", showlegend=False, row=row, col=c)
+                    figure.add_scatter(x=x, y=d.distance, name=name, legendgroup=name, showlegend=row == c == 1, mode="lines+markers",
+                                       line=dict(color=tone, width=2), marker=dict(size=7, line=dict(color="white", width=1)),
+                                       customdata=d[["gap", "low", "high", "pairs"]], row=row, col=c,
+                                       hovertemplate=f"{kind}, {name}<br>size gap: %{{customdata[0]}}<br>distance %{{y:.2f}} (%{{customdata[1]:.2f}} to "
+                                                     "%{customdata[2]:.2f})<br>%{customdata[3]} pairs<extra></extra>")
+                figure.add_hline(y=summary[group]["any two"], line=dict(color="#9a9daa", width=1, dash="dot"), row=row, col=c)
+                if row == 1:
+                    figure.add_annotation(x=2, y=1, yref="y domain", yanchor="bottom", yshift=6, showarrow=False, row=row, col=c,
+                                          text=f"<b>{kind}</b> ({summary[group][kind]['settings']} settings)")
+            figure.update_yaxes(title=f"<b>{group}</b><br>distance", row=row, col=1)
+        figure.update_xaxes(range=[-.3, len(GAPS) - .7], tickvals=list(range(len(GAPS))), ticktext=["same", "<3×", "3–10×", "10–50×", ">50×"],
+                            showgrid=False, zeroline=False)
+        figure.update_xaxes(title="size gap", row=len(GROUPS))
+        figure.update_yaxes(range=[0, 1.08 * table.high.max()], gridcolor="#eceef3", zeroline=False)
+        figure.update_layout(height=860, font=font, plot_bgcolor="white", margin=dict(l=80, r=10, t=70, b=50),
+                             legend=dict(orientation="h", x=0, y=1.05, yanchor="bottom"))
+        return figure
+
+    def similarity(tab):
+        if tab != "similarity":
+            return None
         if not saved():
             return MISSING
-        _, _, table, summary = saved()
-        rows, usual = {k: v for k, v in summary[group].items() if k in KINDS}, summary[group]["any two"]
+        rows = {k: v for k, v in saved()[3][GROUPS[0]].items() if k in KINDS}
         cells = lambda tag, items: html.Tr([tag(v, style=dict(textAlign="left", padding="4px 22px 4px 0")) for v in items])
         chance = lambda p: "p < 0.001" if p < .001 else f"p = {p:.3f}"
-        found = html.Table([cells(html.Th, ["Mean distance", "Settings", "Same size", "Same task", "Neither"]), *(
+        means = html.Table([cells(html.Th, ["Mean distance, all metrics", "Settings", "Same size", "Same task", "Neither"]), *(
             cells(html.Td, [k, v["settings"], f"{v['same_size']:.2f} ({chance(v['p_size'])})", f"{v['same_task']:.2f} ({chance(v['p_task'])})",
                             f"{v['neither']:.2f}"]) for k, v in rows.items())], style=dict(margin="10px 0"))
-        outer, inner = ("model", "task") if order == "model" else ("task", "model")
-        rank = dict(model=order_size.index, task=order_task.index)
-        name = dict(model=lambda v: v[7:], task=title)
-        maps = []
-        for k in rows:
-            d = table[(table.kind == k) & (table.group == group)]
-            info = d.drop_duplicates("a").set_index("a")
-            at = sorted(info.index, key=lambda i: tuple(rank[w](info[f"{w}_a"][i]) for w in (outer, inner)))
-            who = [dict(task=info.task_a[i], model=info.model_a[i]) for i in at]
-            text = [f"{title(info.task_a[i])}, {info.model_a[i][7:]}: steps {info.steps_a[i]}, {info.checkpoints_a[i]} checkpoints" for i in at]
-            z, n = d.pivot(index="a", columns="b", values="distance").loc[at, at].to_numpy(copy=True), len(at)
-            np.fill_diagonal(z, np.nan)
-            figure = go.Figure(go.Heatmap(z=z, x=list(range(n)), y=list(range(n)), zmin=0, zmax=2 * usual, colorscale=SCALE, hoverongaps=False,
-                                          customdata=[[f"{a}<br>{b}" for b in text] for a in text], showscale=False,
-                                          hovertemplate="%{customdata}<br><b>distance %{z:.2f}</b><extra></extra>"))
-            starts = [i for i in range(n) if not i or who[i][outer] != who[i - 1][outer]]
-            for i in starts[1:]:
-                figure.add_vline(x=i - .5, line=dict(color=INK, width=1)); figure.add_hline(y=i - .5, line=dict(color=INK, width=1))
-            middle = [(a + b - 1) / 2 for a, b in zip(starts, [*starts[1:], n])]
-            names = [name[outer](who[i][outer]) for i in starts]
-            figure.update_xaxes(tickvals=middle, ticktext=names, tickangle=-45, showgrid=False, zeroline=False)
-            figure.update_yaxes(tickvals=middle, ticktext=names, autorange="reversed", showgrid=False, zeroline=False)
-            figure.update_layout(height=620, font=font, plot_bgcolor="white", margin=dict(l=125, r=10, t=44, b=100),
-                                 title=dict(text=f"<b>{k}</b>, {n} settings", x=0, xref="paper", font=dict(size=16)))
-            maps.append(chart(figure))
-        bar = html.Div(["0, identical", html.I(style=dict(background="linear-gradient(90deg, " + ", ".join(c for _, c in SCALE) + ")", display="inline-block",
-                                                       width=220, height=12, margin="0 10px")), f"{2 * usual:.1f} or more; white is {usual:.2f}, any two phases"], style=dict(margin="14px 0"))
-        return [found, bar, html.Div(maps, style=dict(display="grid", gridTemplateColumns="repeat(auto-fit, minmax(560px, 1fr))", gap=16))]
+        return [chart(gaps()), means]
 
     heading = lambda text: html.H1(text, style=dict(fontSize=32, margin="20px 0 8px"))
     line = dict(display="flex", gap=24, flexWrap="wrap", alignItems="center", margin="12px 0")
@@ -232,17 +235,14 @@ def build(settings, folder, tasks, position, font):
                style=dict(color=SOFT)), html.Div(id="g-ridges")])
     similar_layout = html.Div([
         heading("Is the same kind of phase alike across sizes and tasks?"),
-        html.P("Each cell compares two settings in the same kind of phase, by how far apart the distributions of their metrics are. Red: close. "
-               "White: as far apart as any two phases picked at random. Blue: further."),
-        html.Div([dcc.RadioItems({g: " " + g for g in GROUPS}, GROUPS[0], id="g-group", inline=True, labelStyle=dict(marginRight=16)),
-                  dcc.RadioItems({"model": " order by size", "task": " order by task"}, "model", id="g-order", inline=True,
-                                 labelStyle=dict(marginRight=16))], style=line),
+        html.P("Each point is the mean distance between two settings in the same kind of phase; lower is more alike. A rising line means that sizes "
+               "differ. A gap between the two lines means that the task matters."),
         html.Div(id="g-similarity"),
         html.P("Distance is the Wasserstein distance: how far the values of one distribution must move to turn it into the other. Each metric is divided by "
-               "its standard deviation over all settings and kinds of phase, then averaged. Short phases look further apart, because few checkpoints describe a distribution poorly. If a "
-               "setting has two phases of one kind, their checkpoints are put together. Hover a cell to see the steps.", style=dict(color=SOFT))])
+               "its standard deviation over all settings and kinds of phase, then averaged. The dotted line is the distance between any two phases. Shaded: 95% interval, from resampling settings. The same task and the same size is the setting itself, so that point does not exist. Short phases look further apart, because few checkpoints describe a distribution poorly. If a "
+               "setting has two phases of one kind, their checkpoints are put together.", style=dict(color=SOFT))])
 
     def register(app):
         app.callback(Output("g-ridges", "children"), Input("g-model", "value"))(ridge_page)
-        app.callback(Output("g-similarity", "children"), Input("g-group", "value"), Input("g-order", "value"))(similarity)
+        app.callback(Output("g-similarity", "children"), Input("tab", "value"))(similarity)
     return ridge_layout, similar_layout, register

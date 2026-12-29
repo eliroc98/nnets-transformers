@@ -188,6 +188,7 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Size** still counts most, in every kind of phase (p < 0.001).
 - **Task** counts in the fast rise and in the plateau, not only while the task is learned. This softens the earlier claim. The plateau has only 19 settings.
 - **From one phase to the next**, distributions move most into the fast rise (0.84 on average) and about 0.7 after it. Into the fast rise, hub composition moves most: rotary keys and queries and values lose share, MLPs gain. After it, turnover of hubs falls in almost every setting and mean strength rises in all.
+- **Distance against size gap** (`graph_gaps.parquet`; 95% intervals from resampling settings): topology depends on size by far the most (start: 0.13 at the same size, 1.21 when one model is over 50 times larger). Hub turnover hardly depends on size. The task effect is largest between similar sizes (under 3 times: 0.55 against 0.67 in the fast rise, 0.31 against 0.52 in the plateau, the latter from 4 same-task pairs) and is gone or nearly so over 50 times.
 - **Not yet compared with drift:** consecutive phases of any slowly changing metric differ, and most cuts are too early to test this.
 
 ## New dashboard
@@ -196,7 +197,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **Which phases does each score curve have?** Phases of every model, the fitted lines and the support of each cut.
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
-- [x] **Is the same phase alike across sizes and tasks?** One heatmap of Wasserstein distances per kind of phase, settings against settings.
+- [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
 
@@ -212,6 +213,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
 - **29 December 2026, Wasserstein distance on both graph pages:** log `logs/phases-graph/20261229T150233-cf14a2263b/`.
 - **29 December 2026, rule version 6 and full rerun:** logs `logs/phases-feasibility/20261229T144933-c0cab1742c/` and `logs/phases-graph/20261229T144954-a4b1f90e15/`.
 - **29 December 2026, all 127 cuts on the graph pages:** log in `logs/phases-graph/`, last run of the day.

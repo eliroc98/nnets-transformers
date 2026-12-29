@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from nnets_transformer.phases import graph_page
-from nnets_transformer.phases.graph import against_nearby, aligned, compare, distributions, groups, kinds, overlap, shape, spread, wasserstein
+from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, distributions, groups, kinds, overlap, shape, spread, wasserstein
 
 
 class Graph(unittest.TestCase):
@@ -59,6 +59,16 @@ class Graph(unittest.TestCase):
         self.assertLess(out["p_size"], .02)
         self.assertGreater(out["p_task"], .02)
 
+    def test_by_gap(self):
+        millions, tasks = np.repeat([14, 70, 1000, 12000], 5), np.tile(list("abcde"), 4)
+        size = np.log(millions)
+        apart = np.abs(size[:, None] - size[None]) + .5 * (tasks[:, None] != tasks[None])
+        out = {(v["same_task"], v["gap"]): v for v in by_gap(apart, tasks, millions, draws=50)}
+        self.assertNotIn((True, "same"), out)
+        self.assertAlmostEqual(out[False, "same"]["distance"], .5)
+        self.assertAlmostEqual(out[False, "over 50x"]["distance"] - out[True, "over 50x"]["distance"], .5)
+        self.assertEqual(sum(v["pairs"] for v in out.values()), 190)
+
     def test_wasserstein(self):
         from scipy.stats import wasserstein_distance
         rng = np.random.default_rng(3)
@@ -74,7 +84,7 @@ class Graph(unittest.TestCase):
             pd.DataFrame(dict(num_edges=np.arange(30.), step=steps, score=.5, task="ioi", model="m")).to_parquet(Path(folder) / "graph_series.parquet")
             rows = pd.DataFrame(dict(metric="num_edges", task="ioi", model="m", phase=[1, 2], kind=["Start", "Slow rise"], first=[0, 15],
                                      end=[10, 29], weak=[False, True], moved=[np.nan, 1.], median=[5., 20.], first_step=[0, 15000], end_step=[10000, 29000]))
-            for name in ("phases", "distances"):
+            for name in ("phases", "gaps"):
                 rows.to_parquet(Path(folder) / f"graph_{name}.parquet")
             (Path(folder) / "graph_similarity.json").write_text(json.dumps({}))
             calls = {}

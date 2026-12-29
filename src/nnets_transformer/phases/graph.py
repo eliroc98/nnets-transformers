@@ -214,8 +214,33 @@ def wasserstein(one, other):
     return np.abs(one - other).mean(0)
 
 
+GAPS = ["same", "under 3x", "3 to 10x", "10 to 50x", "over 50x"]
+
+
+def by_gap(distance, tasks, millions, draws=500, seed=0):
+    """Mean distance between two settings by how many times larger one model is, for the same task and for different tasks, with
+    95% intervals from resampling whole settings (every setting is in many pairs). Fewer than 3 pairs are left out."""
+    i, j = np.triu_indices(len(distance), 1)
+    size, tasks, value = np.log(np.asarray(millions, float)), np.asarray(tasks), distance[i, j]
+    ratio = np.exp(np.abs(size[i] - size[j]))
+    step = np.where(ratio < 1.01, 0, 1 + np.digitize(ratio, [3, 10, 50]))
+    rng, n, out = np.random.default_rng(seed), len(distance), []
+    times = np.array([np.bincount(rng.integers(n, size=n), minlength=n) for _ in range(draws)])
+    weight = times[:, i] * times[:, j]
+    for same in (True, False):
+        for g, name in enumerate(GAPS):
+            at = np.flatnonzero((step == g) & ((tasks[i] == tasks[j]) == same))
+            if len(at) < 3:
+                continue
+            total = weight[:, at].sum(1)
+            means = (weight[:, at] @ value[at])[total > 0] / total[total > 0]
+            low, high = np.quantile(means, [.025, .975])
+            out.append(dict(same_task=same, gap=name, distance=value[at].mean(), low=low, high=high, pairs=len(at)))
+    return out
+
+
 def results(settings, artifacts, folder):
-    """Write graph_series, graph_phases and graph_distances (parquet) and graph_similarity.json, which the dashboard pages read."""
+    """Write graph_series, graph_phases, graph_distances and graph_gaps (parquet) and graph_similarity.json, which the dashboard pages read."""
     metrics, names = load(artifacts, settings)
     found, series, rows, kept, folder = all_phases(folder), [], [], [], Path(folder)
     for s in settings:
@@ -241,7 +266,8 @@ def results(settings, artifacts, folder):
                 task=key[0], model=key[1], phase=r["phase"], first=r["first"], end=r["end"], first_step=int(steps[r["first"]]),
                 end_step=int(steps[r["end"]]), checkpoints=r["checkpoints"], kind=labels[r["phase"] - 1], weak=weak[r["phase"] - 1]))
     inside = {g: np.array([(g == GROUPS[0] or block(n) == g) and np.isfinite(u) for n, u in zip(names, unit)]) for g in GROUPS}
-    pairs, similar = [], {g: {} for g in GROUPS}
+    pairs, gaps, similar = [], [], {g: {} for g in GROUPS}
+    millions = lambda m: float(m[7:-1]) * (1000 if m[-1] == "b" else 1)
     for kind in KINDS:
         k = [v for v in kept if v["kind"] == kind]
         apart = np.array([[wasserstein(a["shape"], b["shape"]) / unit for b in k] for a in k])
@@ -250,6 +276,7 @@ def results(settings, artifacts, folder):
             pairs += [dict(kind=kind, group=g, a=i, b=j, task_a=u["task"], model_a=u["model"], task_b=v["task"], model_b=v["model"],
                            steps_a=u["steps"], checkpoints_a=u["checkpoints"], distance=d[i, j]) for i, u in enumerate(k) for j, v in enumerate(k)]
             if len(k) > 5:
+                gaps += [dict(kind=kind, group=g, **v) for v in by_gap(d, [v["task"] for v in k], [millions(v["model"]) for v in k])]
                 similar[g][kind] = dict(settings=len(k), **{n: float(v if n.startswith("p_") else -v) for n, v in groups(
                     -d, [v["task"] for v in k], [v["model"] for v in k]).items()})
     for g in GROUPS:  # any two rows, of any kind: what "far apart" means
@@ -258,6 +285,7 @@ def results(settings, artifacts, folder):
     rows = pd.concat(rows, ignore_index=True)
     pd.concat(series).to_parquet(folder / "graph_series.parquet", index=False)
     rows.to_parquet(folder / "graph_phases.parquet", index=False)
+    pd.DataFrame(gaps).to_parquet(folder / "graph_gaps.parquet", index=False)
     pd.DataFrame(pairs).to_parquet(folder / "graph_distances.parquet", index=False)
     (folder / "graph_similarity.json").write_text(json.dumps(similar, indent=1))
     return rows
