@@ -9,10 +9,10 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from .graph import GROUPS, KINDS, UNCLEAR, block, correlation, profiles
+from .graph import GROUPS, KINDS, UNCLEAR, block
 
 COLORS = dict(zip(KINDS, ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"])) | {UNCLEAR: "#6b6f7d"}
-SCALE = [[0, "#2370cd"], [.5, "#f3f3f3"], [1, "#c4161c"]]
+SCALE = [[0, "#c4161c"], [.5, "#f3f3f3"], [1, "#2370cd"]]  # small distances are red
 INK, SOFT, ZONE, LEFT, ROW = "#14110f", "#5c5f6b", "#d5d7de", 200, 92
 WHO = dict(betweenness="Betweenness", closeness_in="Closeness-in", closeness_out="Closeness-out", in_strength="In-strength",
            out_strength="Out-strength", pagerank="PageRank")
@@ -58,7 +58,7 @@ def build(settings, folder, tasks, position, font):
     @lru_cache(2)
     def read(changed):
         series = {k: d.reset_index(drop=True) for k, d in pd.read_parquet(folder / "graph_series.parquet").groupby(["task", "model"])}
-        return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_kinds.parquet"), json.loads((folder / "graph_similarity.json").read_text())
+        return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_distances.parquet"), json.loads((folder / "graph_similarity.json").read_text())
 
     def saved():
         last = folder / "graph_similarity.json"  # written last
@@ -112,7 +112,7 @@ def build(settings, folder, tasks, position, font):
             x = [np.quantile(values(series[t, model][n], r), [.02, .98]) for t in order_task for r in cell[t]]
             low, high = min(v[0] for v in x), max(v[1] for v in x)
             scale[n] = (low, high if high > low else low + 1)
-        figure, dots = columns(ROW * len(names) + 36, 8), []
+        figure, dots, arrows = columns(ROW * len(names) + 36, 8), [], []
         for c, task in enumerate(order_task, 1):
             d = series[task, model]
             for r in cell[task]:
@@ -139,6 +139,20 @@ def build(settings, folder, tasks, position, font):
                                    hoverinfo="skip", row=1, col=c)
                 dots.append((c, go.Scatter(x=mx, y=my, mode="markers", text=text, hovertemplate="%{text}<extra></extra>", marker=dict(
                     color=tone, size=7, symbol=open_, line=dict(color=[tone if v == "circle-open" else "white" for v in open_], width=[2 if v == "circle-open" else 1 for v in open_])))))
+        for c, task in enumerate(order_task, 1):  # how far each distribution is from that of the phase before
+            d = table[(table.task == task) & (table.model == model) & table.metric.isin(names)].sort_values("phase")
+            for n, q in d.groupby("metric"):
+                q, row = list(q.itertuples()), names.index(n)
+                for before, now in zip(q, q[1:]):
+                    way = np.sign(now.median - before.median) if now.moved >= .005 else 0
+                    arrows.append((c, now.moved, -(row + .2 + step * (now.phase - .5) - step * .15), {1: "triangle-up", -1: "triangle-down"}.get(way, "circle"),
+                                   f"{label(n)}, phase {before.phase} to {now.phase} ({before.kind.lower()} to {now.kind.lower()})<br>distance {now.moved:.2f}"
+                                   f"<br>median {before.median:.4g} to {now.median:.4g}"))
+        for c in range(1, len(order_task) + 1):
+            _, far, y, symbol, text = zip(*(a for a in arrows if a[0] == c)) if any(a[0] == c for a in arrows) else [()] * 5
+            figure.add_scatter(x=[1.1] * len(far), y=y, mode="markers+text", text=[f"{v:.1f}" for v in far], textposition="middle right",
+                               textfont=dict(size=10, color=SOFT), hovertext=text, hovertemplate="%{hovertext}<extra></extra>",
+                               marker=dict(symbol=symbol, size=9, color=far, cmin=0, cmax=3, colorscale=[[0, "#dfe1e8"], [1, INK]]), row=1, col=c)
         for c, trace in dots:  # above every ridge
             figure.add_trace(trace, row=1, col=c)
         for row, n in enumerate(names):
@@ -147,7 +161,7 @@ def build(settings, folder, tasks, position, font):
                                   text=f"{label(n)}<br><span style='font-size:11px;color:{SOFT}'>{number(low)} to {number(high)}</span>")
             if row:
                 figure.add_hline(y=-row - .02, line=dict(color="#dfe1e8", width=1))
-        figure.update_xaxes(range=[-.03, 1.03], showticklabels=False, showgrid=False, zeroline=False, showline=False)
+        figure.update_xaxes(range=[-.03, 1.3], showticklabels=False, showgrid=False, zeroline=False, showline=False)
         figure.update_yaxes(range=[-len(names), 0], showticklabels=False, showgrid=False, zeroline=False)
         return figure
 
@@ -168,31 +182,27 @@ def build(settings, folder, tasks, position, font):
         if not saved():
             return MISSING
         _, _, table, summary = saved()
-        rows = summary[group]
+        rows, usual = {k: v for k, v in summary[group].items() if k in KINDS}, summary[group]["any two"]
         cells = lambda tag, items: html.Tr([tag(v, style=dict(textAlign="left", padding="4px 22px 4px 0")) for v in items])
         chance = lambda p: "p < 0.001" if p < .001 else f"p = {p:.3f}"
-        found = html.Table([cells(html.Th, ["Mean similarity", "Settings", "Same size", "Same task", "Neither"]), *(
+        found = html.Table([cells(html.Th, ["Mean distance", "Settings", "Same size", "Same task", "Neither"]), *(
             cells(html.Td, [k, v["settings"], f"{v['same_size']:.2f} ({chance(v['p_size'])})", f"{v['same_task']:.2f} ({chance(v['p_task'])})",
                             f"{v['neither']:.2f}"]) for k, v in rows.items())], style=dict(margin="10px 0"))
         outer, inner = ("model", "task") if order == "model" else ("task", "model")
         rank = dict(model=order_size.index, task=order_task.index)
         name = dict(model=lambda v: v[7:], task=title)
-        info = table.drop_duplicates(["task", "model", "kind"]).set_index(["kind", "task", "model"])
         maps = []
-        for k, v in profiles(table, group).items():
-            if k not in rows:
-                continue
-            v = v.iloc[sorted(range(len(v)), key=lambda i: tuple(rank[w](v.index[i][v.index.names.index(w)]) for w in (outer, inner)))]
-            who = [dict(zip(v.index.names, i)) for i in v.index]
-            text = []
-            for w in who:
-                r = info.loc[(k, w["task"], w["model"])]
-                text.append(f"{title(w['task'])}, {w['model'][7:]}: steps {r.steps}, {r.checkpoints} checkpoints")
-            z, n = correlation(v), len(v)
+        for k in rows:
+            d = table[(table.kind == k) & (table.group == group)]
+            info = d.drop_duplicates("a").set_index("a")
+            at = sorted(info.index, key=lambda i: tuple(rank[w](info[f"{w}_a"][i]) for w in (outer, inner)))
+            who = [dict(task=info.task_a[i], model=info.model_a[i]) for i in at]
+            text = [f"{title(info.task_a[i])}, {info.model_a[i][7:]}: steps {info.steps_a[i]}, {info.checkpoints_a[i]} checkpoints" for i in at]
+            z, n = d.pivot(index="a", columns="b", values="distance").loc[at, at].to_numpy(copy=True), len(at)
             np.fill_diagonal(z, np.nan)
-            figure = go.Figure(go.Heatmap(z=z, x=list(range(n)), y=list(range(n)), zmin=-1, zmax=1, colorscale=SCALE, hoverongaps=False,
+            figure = go.Figure(go.Heatmap(z=z, x=list(range(n)), y=list(range(n)), zmin=0, zmax=2 * usual, colorscale=SCALE, hoverongaps=False,
                                           customdata=[[f"{a}<br>{b}" for b in text] for a in text], showscale=False,
-                                          hovertemplate="%{customdata}<br><b>%{z:.2f}</b><extra></extra>"))
+                                          hovertemplate="%{customdata}<br><b>distance %{z:.2f}</b><extra></extra>"))
             starts = [i for i in range(n) if not i or who[i][outer] != who[i - 1][outer]]
             for i in starts[1:]:
                 figure.add_vline(x=i - .5, line=dict(color=INK, width=1)); figure.add_hline(y=i - .5, line=dict(color=INK, width=1))
@@ -203,8 +213,8 @@ def build(settings, folder, tasks, position, font):
             figure.update_layout(height=620, font=font, plot_bgcolor="white", margin=dict(l=125, r=10, t=44, b=100),
                                  title=dict(text=f"<b>{k}</b>, {n} settings", x=0, xref="paper", font=dict(size=16)))
             maps.append(chart(figure))
-        bar = html.Div(["-1, opposite", html.I(style=dict(background="linear-gradient(90deg, " + ", ".join(c for _, c in SCALE) + ")", display="inline-block",
-                                                       width=220, height=12, margin="0 10px")), "1, identical"], style=dict(margin="14px 0"))
+        bar = html.Div(["0, identical", html.I(style=dict(background="linear-gradient(90deg, " + ", ".join(c for _, c in SCALE) + ")", display="inline-block",
+                                                       width=220, height=12, margin="0 10px")), f"{2 * usual:.1f} or more; white is {usual:.2f}, any two phases"], style=dict(margin="14px 0"))
         return [found, bar, html.Div(maps, style=dict(display="grid", gridTemplateColumns="repeat(auto-fit, minmax(560px, 1fr))", gap=16))]
 
     heading = lambda text: html.H1(text, style=dict(fontSize=32, margin="20px 0 8px"))
@@ -218,17 +228,18 @@ def build(settings, folder, tasks, position, font):
         html.P("Start: the beginning, while the score has hardly changed. Fast rise: more than 3.3% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge. A solid line is a cut that passed the robustness checks, a dashed one did not pass all of them.", style=dict(color=SOFT)),
         html.P("The five tasks share one scale per metric, shown under its name; it covers the middle 96% of each phase. Every ridge has the same height. "
                "Left is low, right is high, and a filled dot marks the median. Phases with fewer than 5 checkpoints show one open circle per checkpoint and no ridge. "
-               "Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
+               "Arrows on the right: how far the distribution moved from the phase before (Wasserstein distance), up or down; darker is further. 1 is one standard deviation of that metric over all settings and phases. Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
                style=dict(color=SOFT)), html.Div(id="g-ridges")])
     similar_layout = html.Div([
         heading("Is the same kind of phase alike across sizes and tasks?"),
-        html.P("Each cell compares two settings in the same kind of phase, using the distributions of all metrics. Red: the metrics are high and low in "
-               "the same places. White: unrelated. Blue: opposite."),
+        html.P("Each cell compares two settings in the same kind of phase, by how far apart the distributions of their metrics are. Red: close. "
+               "White: as far apart as any two phases picked at random. Blue: further."),
         html.Div([dcc.RadioItems({g: " " + g for g in GROUPS}, GROUPS[0], id="g-group", inline=True, labelStyle=dict(marginRight=16)),
                   dcc.RadioItems({"model": " order by size", "task": " order by task"}, "model", id="g-order", inline=True,
                                  labelStyle=dict(marginRight=16))], style=line),
         html.Div(id="g-similarity"),
-        html.P("Similarity is the rank correlation of five quantiles of each metric, each measured against its average over all phases and settings. If a "
+        html.P("Distance is the Wasserstein distance: how far the values of one distribution must move to turn it into the other. Each metric is divided by "
+               "its standard deviation over all settings and kinds of phase, then averaged. Short phases look further apart, because few checkpoints describe a distribution poorly. If a "
                "setting has two phases of one kind, their checkpoints are put together. Hover a cell to see the steps.", style=dict(color=SOFT))])
 
     def register(app):

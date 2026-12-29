@@ -172,13 +172,31 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 
 **Task-swap test, 64 metrics, all cuts** (`step3/all_cuts_late.txt`): over all phases no metric passes at any threshold (whole set p 0.18 to 0.68). After step 8,000 only 25 phases are left and the hint is weaker: whole set p 0.03 at 0.9, 0.06 at 0.85, 0.18 to 0.69 elsewhere; number of edges no longer passes the correction. One metric (median closeness-in) passes, at threshold 0.7 only.
 
+### Wasserstein distance instead of correlated quantiles (user, 29 December 2026)
+**This replaces the similarity table above.** A correlation of quantiles only says whether the same metrics are high and low; a distance says how far apart the distributions are. Unit: one standard deviation of the metric over all settings and kinds of phase, averaged over the 64 metrics. Lower is more alike; two phases picked at random are 0.89 apart. KS was not used: with 3 checkpoints each, two samples of the same distribution already score 0.58.
+
+| Kind | Settings | Same size | Same task | Neither | Task, adjusted |
+|---|---|---|---|---|---|
+| Start | 50 | 0.29 | 0.56 | 0.59 | -0.01 (p 0.004) |
+| Fast rise | 46 | 0.57 | 0.70 | 0.78 | -0.04 (p 0.001) |
+| Slow rise | 31 | 0.33 | 0.62 | 0.64 | -0.01 (p 0.16) |
+| Plateau | 19 | 0.33 | 0.60 | 0.70 | -0.10 (p 0.003) |
+| Fall | 18 | 0.50 | 0.72 | 0.79 | -0.02 (p 0.11) |
+
+"Adjusted" is the same-task effect after accounting for size, for when the phases start and end, and for how many checkpoints they have (`step3/wasserstein.py`).
+
+- **Size** still counts most, in every kind of phase (p < 0.001).
+- **Task** counts in the fast rise and in the plateau, not only while the task is learned. This softens the earlier claim. The plateau has only 19 settings.
+- **From one phase to the next**, distributions move most into the fast rise (0.84 on average) and about 0.7 after it. Into the fast rise, hub composition moves most: rotary keys and queries and values lose share, MLPs gain. After it, turnover of hubs falls in almost every setting and mean strength rises in all.
+- **Not yet compared with drift:** consecutive phases of any slowly changing metric differ, and most cuts are too early to test this.
+
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
 
 - [x] **Which phases does each score curve have?** Phases of every model, the fitted lines and the support of each cut.
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
-- [x] **Is the same phase alike across sizes and tasks?** One heatmap per kind of phase, settings against settings.
+- [x] **Is the same phase alike across sizes and tasks?** One heatmap of Wasserstein distances per kind of phase, settings against settings.
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
 
@@ -194,6 +212,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, Wasserstein distance on both graph pages:** log `logs/phases-graph/20261229T150233-cf14a2263b/`.
 - **29 December 2026, rule version 6 and full rerun:** logs `logs/phases-feasibility/20261229T144933-c0cab1742c/` and `logs/phases-graph/20261229T144954-a4b1f90e15/`.
 - **29 December 2026, all 127 cuts on the graph pages:** log in `logs/phases-graph/`, last run of the day.
 - **29 December 2026, phases matched by what the score does:** log `logs/phases-graph/20261229T143509-55a29c7d7e/`.

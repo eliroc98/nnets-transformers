@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from nnets_transformer.phases import graph_page
-from nnets_transformer.phases.graph import QUANTILES, against_nearby, aligned, alike, compare, correlation, distributions, kinds, overlap, profiles, spread
+from nnets_transformer.phases.graph import against_nearby, aligned, compare, distributions, groups, kinds, overlap, shape, spread, wasserstein
 
 
 class Graph(unittest.TestCase):
@@ -52,37 +52,29 @@ class Graph(unittest.TestCase):
         self.assertLess(abs(run(drift) - .5), .1)
         self.assertGreater(run(drift + 20 * (t >= 60)[:, None]), .9)
 
-    def test_alike(self):
+    def test_groups(self):
         rng, tasks, sizes = np.random.default_rng(1), np.repeat(list("abcde"), 6), np.tile(range(6), 5)
-        by_size = rng.normal(size=(6, 40))[sizes] + rng.normal(size=(30, 40)) * .5
-        out = alike(by_size, tasks, sizes, draws=200)
+        out = groups(np.corrcoef(rng.normal(size=(6, 40))[sizes] + rng.normal(size=(30, 40)) * .5), tasks, sizes, draws=200)
         self.assertGreater(out["same_size"], out["same_task"] + .3)
         self.assertLess(out["p_size"], .02)
         self.assertGreater(out["p_task"], .02)
 
-    def test_similarity_is_not_automatic(self):
-        rng = np.random.default_rng(2)
-
-        def mean(shared):
-            rows = []
-            for phase in ("Start", "Plateau"):
-                for model in range(12):
-                    level = rng.normal(size=40) + shared * (3 if phase == "Start" else -3)
-                    for m in range(40):
-                        q = np.quantile(level[m] + rng.normal(size=60), [.05, .25, .5, .75, .95])
-                        rows.append(dict(metric=f"m{m}", task="a", model=model, kind=phase, **dict(zip(QUANTILES, q))))
-            return correlation(profiles(pd.DataFrame(rows))["Start"])[np.triu_indices(12, 1)].mean()
-
-        self.assertLess(abs(mean(np.zeros(40))), .15)  # unrelated settings
-        self.assertGreater(mean(np.where(np.arange(40) % 2, 1, -1)), .6)  # metrics move alike
+    def test_wasserstein(self):
+        from scipy.stats import wasserstein_distance
+        rng = np.random.default_rng(3)
+        for n, m in ((3, 130), (20, 4), (50, 50)):
+            a, b = rng.normal(size=(n, 2)), rng.normal(1, 3, size=(m, 2))
+            ours = wasserstein(shape(a), shape(b))
+            for k in range(2):
+                self.assertAlmostEqual(ours[k], wasserstein_distance(a[:, k], b[:, k]), delta=.05)
 
     def test_every_phase_and_transition_is_shaded(self):
         steps = np.arange(30) * 1000
         with tempfile.TemporaryDirectory() as folder:
             pd.DataFrame(dict(num_edges=np.arange(30.), step=steps, score=.5, task="ioi", model="m")).to_parquet(Path(folder) / "graph_series.parquet")
             rows = pd.DataFrame(dict(metric="num_edges", task="ioi", model="m", phase=[1, 2], kind=["Start", "Slow rise"], first=[0, 15],
-                                     end=[10, 29], weak=[False, True], first_step=[0, 15000], end_step=[10000, 29000]))
-            for name in ("phases", "kinds"):
+                                     end=[10, 29], weak=[False, True], moved=[np.nan, 1.], median=[5., 20.], first_step=[0, 15000], end_step=[10000, 29000]))
+            for name in ("phases", "distances"):
                 rows.to_parquet(Path(folder) / f"graph_{name}.parquet")
             (Path(folder) / "graph_similarity.json").write_text(json.dumps({}))
             calls = {}

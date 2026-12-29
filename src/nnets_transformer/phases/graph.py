@@ -10,7 +10,6 @@ import pickle
 
 import numpy as np
 import pandas as pd
-from scipy.stats import rankdata
 
 from . import data
 from .rule import describe, stretches
@@ -146,11 +145,10 @@ def aligned(score, phases):
     return out
 
 
-def alike(profiles, tasks, sizes, draws=2000, seed=0):
-    """Mean rank correlation between the metric profiles (settings x metrics) of two settings: same task, same size,
-    neither; and permutation p-values that sharing the task, or the size, makes profiles more alike."""
-    ranks = np.apply_along_axis(rankdata, 1, profiles)
-    corr, (i, j) = np.corrcoef(ranks), np.triu_indices(len(ranks), 1)
+def groups(similarity, tasks, sizes, draws=2000, seed=0):
+    """Mean of a settings x settings similarity over pairs with the same task, the same size, and neither; and permutation
+    p-values that sharing the task, or the size, makes settings more alike."""
+    corr, (i, j) = similarity, np.triu_indices(len(similarity), 1)
     task, size = np.unique(tasks, return_inverse=True)[1], np.unique(sizes, return_inverse=True)[1]
     value, rng = corr[i, j], np.random.default_rng(seed)
     same_task, same_size = task[i] == task[j], size[i] == size[j]
@@ -194,54 +192,72 @@ def kinds(score, phases, fast=FAST):
 
 
 def pooled(values, phases, labels):
-    """One row per kind (not for unclear starts): quantiles over all checkpoints of the phases of that kind."""
+    """(kind, its checkpoints' values, its phases), once per kind (not for unclear starts)."""
     for kind in KINDS:
         at = [p for p, k in zip(phases, labels) if k == kind]
         if at:
-            x = np.concatenate([values[own(a, b, len(values) - 1)] for a, b in at])
-            yield kind, len(x), np.quantile(x, [.05, .25, .5, .75, .95], axis=0)
+            yield kind, np.concatenate([values[own(a, b, len(values) - 1)] for a, b in at]), at
 
 
-def profiles(table, group="All metrics"):
-    """{kind of phase: settings x (metric, quantile)}. Every column is centred and scaled over all rows, so 0 is an average phase and two distributions do not look alike merely because low quantiles are below high ones."""
-    d = table if group == "All metrics" else table[table.metric.map(block) == group]
-    wide = d.pivot(index=["kind", "task", "model"], columns="metric", values=QUANTILES)
-    sd = wide.std(ddof=0)
-    wide = ((wide - wide.mean()) / sd).loc[:, sd > 1e-12]
-    return {k: wide.xs(k, level="kind") for k in KINDS if k in wide.index.get_level_values("kind")}
+LEVELS = (np.arange(200) + .5) / 200
+GROUPS = ["All metrics", "Topology", "Hub turnover", "Hub composition"]
+QUANTILES = ["q05", "q25", "median", "q75", "q95"]
 
 
-def correlation(profile):
-    """Rank correlation between the settings (rows) of one phase."""
-    return np.corrcoef(np.apply_along_axis(rankdata, 1, np.asarray(profile)))
+def shape(values):
+    """Inverse distribution function of every metric at 200 even levels."""
+    return np.quantile(values, LEVELS, axis=0, method="inverted_cdf")
+
+
+def wasserstein(one, other):
+    """Distance per metric between two distributions given by `shape`: how far values must move to turn one into the other."""
+    return np.abs(one - other).mean(0)
 
 
 def results(settings, artifacts, folder):
-    """Write graph_series, graph_phases and graph_kinds (parquet) and graph_similarity.json, which the dashboard pages read."""
+    """Write graph_series, graph_phases and graph_distances (parquet) and graph_similarity.json, which the dashboard pages read."""
     metrics, names = load(artifacts, settings)
-    found, series, rows, kinded, folder = all_phases(folder), [], [], [], Path(folder)
+    found, series, rows, kept, folder = all_phases(folder), [], [], [], Path(folder)
     for s in settings:
         key = s["task"], s["model"]
-        x, steps = metrics[key].to_numpy(float), s["frame"].step.to_numpy()
+        x, steps, (phases, weak) = metrics[key].to_numpy(float), s["frame"].step.to_numpy(), found[key]
         series.append(metrics[key].assign(step=steps, score=s["frame"].score.to_numpy(), task=key[0], model=key[1]).reset_index(drop=True))
-        phases, weak = found[key]
+        labels = kinds(s["frame"].score.to_numpy(), phases)
+        for kind, v, at in pooled(x, phases, labels):
+            kept.append(dict(kind=kind, task=key[0], model=key[1], checkpoints=len(v), shape=shape(v),
+                             steps=", ".join(f"{steps[a]:,} to {steps[b]:,}" for a, b in at)))
+    # one unit per metric: its standard deviation over all settings and kinds of phase, each counted equally
+    unit = np.std([k["shape"] for k in kept], axis=(0, 1))
+    unit = np.where(unit > 1e-12, unit, np.inf)
+    for s in settings:
+        key = s["task"], s["model"]
+        x, steps, (phases, weak), before = metrics[key].to_numpy(float), s["frame"].step.to_numpy(), found[key], None
         labels = kinds(s["frame"].score.to_numpy(), phases)
         for r in distributions(x, phases):
-            rows.append(pd.DataFrame(dict(metric=names, **{k: r[k] for k in (*QUANTILES, "spread")})).assign(
+            now = shape(x[own(r["first"], r["end"], len(x) - 1)])
+            moved = np.full(len(names), np.nan) if before is None else wasserstein(before, now) / unit
+            before = now
+            rows.append(pd.DataFrame(dict(metric=names, moved=moved, **{k: r[k] for k in (*QUANTILES, "spread")})).assign(
                 task=key[0], model=key[1], phase=r["phase"], first=r["first"], end=r["end"], first_step=int(steps[r["first"]]),
                 end_step=int(steps[r["end"]]), checkpoints=r["checkpoints"], kind=labels[r["phase"] - 1], weak=weak[r["phase"] - 1]))
-        for kind, n, q in pooled(x, phases, labels):
-            when = ", ".join(f"{steps[a]:,} to {steps[b]:,}" for (a, b), k in zip(phases, labels) if k == kind)
-            kinded.append(pd.DataFrame(dict(metric=names, **dict(zip(QUANTILES, q)))).assign(task=key[0], model=key[1], kind=kind, checkpoints=n, steps=when))
-    kinded = pd.concat(kinded, ignore_index=True)
-    rows, similar = pd.concat(rows, ignore_index=True), {}
-    for group in GROUPS:
-        for kind, v in profiles(kinded, group).items():
-            if len(v) > 5:
-                similar.setdefault(group, {})[kind] = dict(settings=len(v), **{k: float(x) for k, x in alike(
-                    v.to_numpy(), v.index.get_level_values("task"), v.index.get_level_values("model")).items()})
+    inside = {g: np.array([(g == GROUPS[0] or block(n) == g) and np.isfinite(u) for n, u in zip(names, unit)]) for g in GROUPS}
+    pairs, similar = [], {g: {} for g in GROUPS}
+    for kind in KINDS:
+        k = [v for v in kept if v["kind"] == kind]
+        apart = np.array([[wasserstein(a["shape"], b["shape"]) / unit for b in k] for a in k])
+        for g in GROUPS:
+            d = apart[:, :, inside[g]].mean(2)
+            pairs += [dict(kind=kind, group=g, a=i, b=j, task_a=u["task"], model_a=u["model"], task_b=v["task"], model_b=v["model"],
+                           steps_a=u["steps"], checkpoints_a=u["checkpoints"], distance=d[i, j]) for i, u in enumerate(k) for j, v in enumerate(k)]
+            if len(k) > 5:
+                similar[g][kind] = dict(settings=len(k), **{n: float(v if n.startswith("p_") else -v) for n, v in groups(
+                    -d, [v["task"] for v in k], [v["model"] for v in k]).items()})
+    for g in GROUPS:  # any two rows, of any kind: what "far apart" means
+        some = np.random.default_rng(0).integers(len(kept), size=(4000, 2))
+        similar[g]["any two"] = float(np.mean([(wasserstein(kept[a]["shape"], kept[b]["shape"]) / unit)[inside[g]].mean() for a, b in some if a != b]))
+    rows = pd.concat(rows, ignore_index=True)
     pd.concat(series).to_parquet(folder / "graph_series.parquet", index=False)
     rows.to_parquet(folder / "graph_phases.parquet", index=False)
-    kinded.to_parquet(folder / "graph_kinds.parquet", index=False)
+    pd.DataFrame(pairs).to_parquet(folder / "graph_distances.parquet", index=False)
     (folder / "graph_similarity.json").write_text(json.dumps(similar, indent=1))
     return rows
