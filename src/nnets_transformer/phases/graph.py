@@ -15,7 +15,9 @@ from . import data
 from .rule import VISIBLE, describe, stretches
 
 CENTRALITIES = ["betweenness", "closeness_in", "closeness_out", "in_strength", "out_strength", "pagerank"]
-LEFT_OUT = {"density", "admissible_density", "betweenness (median)", "pagerank (mean)"}  # duplicates; never vary
+LEFT_OUT = {"density", "admissible_density", "betweenness (median)", "pagerank (mean)",  # duplicates; never vary
+            "closeness_in (median)", *(f"hub comp: {c}/hook_embed" for c in CENTRALITIES)}  # follow the number of nodes, no clean correction
+TIMES_NODES = ["betweenness (mean)", "closeness_in (mean)", "closeness_out (mean)", "closeness_out (median)", "pagerank (median)"]
 SHORT_LEVEL, SHORT_SPREAD, SIDE, EVEN = 5, 10, 20, 1000
 
 
@@ -23,8 +25,15 @@ def block(name):
     return "Hub turnover" if "churn" in name else "Hub composition" if "comp" in name else "Topology"
 
 
+def size_free(x, nodes):
+    """Metrics that do not grow or shrink merely because a model has more nodes. `nodes`: all possible ones. Density is no
+    solution: edges grow about as fast as nodes, so it falls with size. The centralities below shrink with the number of nodes."""
+    x = x.assign(active_nodes=x["active_nodes"] / nodes, num_edges=x["num_edges"] / nodes, **{c: x[c] * nodes for c in TIMES_NODES})
+    return x.rename(columns={"active_nodes": "node_fraction", "num_edges": "edges_per_node", **{c: c.replace(" (", " x nodes (") for c in TIMES_NODES}})
+
+
 def load(artifacts, settings):
-    """({(task, model): metrics by checkpoint}, metric names). A component type that is never a hub counts as 0."""
+    """({(task, model): metrics by checkpoint}, metric names), corrected by `size_free`. A component type that is never a hub counts as 0."""
     raw = {}
     for folder, clean in (("phases-20261228", False), ("pythia-12b-clean-20261229", True)):
         for f in glob.glob(f"{artifacts}/{folder}/inputs/*.pkl"):
@@ -32,14 +41,15 @@ def load(artifacts, settings):
                 d = pickle.load(open(f, "rb"))
                 if d["rep"] == data.REPLACEMENT:
                     raw[d["task"], d["model"].split("/")[-1]] = d["D"][data.THRESHOLD]["X"]
-    names = [n for n in dict.fromkeys(c for x in raw.values() for c in x) if n not in LEFT_OUT]
+    wanted = [n for n in dict.fromkeys(c for x in raw.values() for c in x) if n not in LEFT_OUT]
     out = {}
     for s in settings:
         x = raw[s["task"], s["model"]].loc[s["frame"].step]
         if not np.allclose(x["num_edges"], s["frame"].num_edges):
             raise ValueError(f"Graph metrics and scores do not match: {s['task']}, {s['model']}")
-        out[s["task"], s["model"]] = pd.DataFrame({n: x[n].bfill().ffill().fillna(0.) if n in x else 0. for n in names}, index=x.index)
-    return out, names
+        x = pd.DataFrame({n: x[n].bfill().ffill().fillna(0.) if n in x else 0. for n in wanted}, index=x.index)
+        out[s["task"], s["model"]] = x = size_free(x, s["frame"].num_nodes.iloc[0])
+    return out, list(x)
 
 
 def all_phases(results):

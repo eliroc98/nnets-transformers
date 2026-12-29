@@ -147,7 +147,7 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Limits:** the phase before the main rise is mostly close to initialization, so its change also contains "trained against untrained". Hub turnover before step 1,000 is not comparable with later, because checkpoints are closer together.
 
 ### Step 3b result: how similar are graphs within a phase, and across phases? (29 December 2026)
-Mean Wasserstein distance over all 64 metrics between different tasks of the same size (size changes the graph most). Diagonal: same kind of phase.
+Numbers before the correction for model size, see the next section. Mean Wasserstein distance over all 64 metrics between different tasks of the same size (size changes the graph most). Diagonal: same kind of phase.
 
 | | Start | Fast rise | Slow rise | Plateau | Fall |
 |---|---|---|---|---|---|
@@ -186,6 +186,38 @@ Mean Wasserstein distance over all 64 metrics between different tasks of the sam
 - **The graph moves before the score** (exploratory): on the line from the first 5 to the last 20 checkpoints, the median setting has covered 40% at step 512 and 62% at step 1,000, when the score has covered 0% and 8%. At the first fast-rise checkpoint: graph 50% (47% without hub turnover), score 1%; the graph is ahead in 43 of 46 settings. To be checked: other scores (margin), thresholds, and whether this is specific to a task (the tasks of a model share it).
 - Hub turnover at the start is not comparable with later: those checkpoints are much closer together.
 - Code: `between.py`, `between_page.py`; checks in `step3b/`.
+
+### Metrics corrected for model size (user, 29 December 2026)
+**The graph numbers in this section replace those above and below** (previous results: `before_size_correction/` in the artifacts). Phases do not change: they use the score only.
+
+- **Why not density:** possible edges grow with nodes squared, real edges about as fast as nodes, so density falls with size (IOI, step 0: 0.167 in 14M, 0.042 in 12B).
+- **Corrections** (`graph.size_free`; N = possible nodes, 7 per layer plus the embedding): active nodes / N, edges / N, and mean betweenness, mean closeness-in, mean and median closeness-out and median PageRank x N. Dropped: median closeness-in (no clean correction) and the embedding's share of every kind of hub (there is one embedding per model). 59 metrics are left: 11 topology, 6 hub turnover, 42 hub composition.
+- **Not corrected:** strength, hub turnover (small models have 2 or 3 hubs, so it is coarser there) and the other hub shares. Active share of nodes is almost constant (99% on average).
+- **Share of a metric's variation explained by size,** before and after: active nodes 100% to 20%, edges 80% to 27%, PageRank 90% to 46%, closeness-in 85% to 36%, closeness-out 82% to 49% (median 73% to 39%), betweenness 66% to 45%.
+
+| Topology: distance between different tasks | Same size | Over 50x, before | Over 50x, after |
+|---|---|---|---|
+| Start | 0.17 | 1.22 | 0.40 |
+| Fast rise | 0.46 | 1.24 | 0.67 |
+| Slow rise | 0.55 | 1.64 | 1.03 |
+| Plateau | 0.53 | 1.72 | 1.24 |
+| Fall | 0.55 | 1.74 | 1.16 |
+
+| All metrics | Same size | Same task | Neither | Task, adjusted |
+|---|---|---|---|---|
+| Start | 0.33 | 0.51 | 0.54 | -0.02 (p 0.001) |
+| Fast rise | 0.63 | 0.69 | 0.78 | -0.06 (p 0.001) |
+| Slow rise | 0.39 | 0.60 | 0.62 | -0.02 (p 0.001) |
+| Plateau | 0.37 | 0.60 | 0.64 | -0.04 (p 0.001) |
+| Fall | 0.56 | 0.79 | 0.80 | -0.01 (p 0.07) |
+
+- **Much of the size effect on topology was the number of nodes,** nearly all of it at the start. Size still counts in every kind of phase, and grows during training.
+- **In the fast rise, sharing the task makes topology as alike as sharing the size** (0.44 and 0.46; neither 0.61).
+- **All checkpoints together:** component 1 (21%) now follows the phase (71%), not size (12%); before 32% and 58%. Size moves to component 2 (71%).
+- **All sizes together, one task** (medians): phase explains 79% of component 1 and size 12%; before 40% and 58%. **All tasks together, one size:** phase 83%, task 4%.
+- **Unchanged:** three states (extra distance: start against the rest 0.49 to 0.86, fast rise against later 0.26 to 0.36, later kinds 0.03 to 0.04); another task's phases separate the graphs equally well; one path per setting (phase explains 92% of component 1, other tasks' phases 91%); graph ahead of the score in 43 of 46 settings.
+- **Task-swap test, 59 metrics:** within one model the correction is a constant, so only the set of metrics changes. Over all phases no metric passes at 0.7, 0.8, 0.9 and 0.95; at 0.85 the queries' share of in-strength hubs still passes.
+- Mean in-strength and mean out-strength are the same number by definition, so topology counts it twice. Not changed yet.
 
 ### Rule version 8: one score for the whole split (29 December 2026)
 The user's definition: a good phase has **one steepness (with its direction) and one noise level**; add up the error over the phases and penalise the number of phases.
@@ -315,6 +347,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, metrics corrected for model size and graph results rerun.** Log `logs/phases-graph/20261229T174546-5e70f80f0c/`.
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
 - **29 December 2026, step 3b, checkpoint map.** Log `logs/phases-graph/20261229T172635-b330089a36/`.
 - **29 December 2026, step 3b:** similarity within and across phases, new page. Log `logs/phases-graph/20261229T170721-e2cc5f10f8/`.

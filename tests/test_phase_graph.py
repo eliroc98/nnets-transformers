@@ -8,10 +8,18 @@ import pandas as pd
 
 from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
-from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, spread, wasserstein
+from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, size_free, spread, wasserstein
 
 
 class Graph(unittest.TestCase):
+    def test_size_free(self):
+        raw = lambda n: pd.DataFrame({"active_nodes": [n / 2], "num_edges": [3. * n], "in_strength (mean)": [2.], **{c: [5 / n] for c in (
+            "betweenness (mean)", "closeness_in (mean)", "closeness_out (mean)", "closeness_out (median)", "pagerank (median)")}})
+        small, large = size_free(raw(43), 43), size_free(raw(253), 253)
+        np.testing.assert_allclose(small, large)
+        self.assertEqual(small.iloc[0][["node_fraction", "edges_per_node", "pagerank x nodes (median)"]].tolist(), [.5, 3, 5])
+        self.assertEqual([graph_page.label(c) for c in small][:4:3], ["Active share of nodes", "Betweenness × N, mean"])
+
     def test_overlap(self):
         a = np.arange(5.)[:, None]
         self.assertEqual([overlap(a, a + 10)[0], overlap(a, a - 10)[0], overlap(a, a)[0]], [1, -1, 0])
@@ -116,8 +124,8 @@ class Graph(unittest.TestCase):
     def test_every_phase_and_transition_is_shaded(self):
         steps = np.arange(30) * 1000
         with tempfile.TemporaryDirectory() as folder:
-            pd.DataFrame(dict(num_edges=np.arange(30.), step=steps, score=.5, task="ioi", model="m")).to_parquet(Path(folder) / "graph_series.parquet")
-            rows = pd.DataFrame(dict(metric="num_edges", task="ioi", model="m", phase=[1, 2], kind=["Start", "Slow rise"], first=[0, 15],
+            pd.DataFrame(dict(edges_per_node=np.arange(30.), step=steps, score=.5, task="ioi", model="m")).to_parquet(Path(folder) / "graph_series.parquet")
+            rows = pd.DataFrame(dict(metric="edges_per_node", task="ioi", model="m", phase=[1, 2], kind=["Start", "Slow rise"], first=[0, 15],
                                      end=[10, 29], weak=[False, True], moved=[np.nan, 1.], median=[5., 20.], first_step=[0, 15000], end_step=[10000, 29000]))
             for name in ("phases", "gaps"):
                 rows.to_parquet(Path(folder) / f"graph_{name}.parquet")

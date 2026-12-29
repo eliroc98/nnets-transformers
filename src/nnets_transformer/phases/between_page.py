@@ -126,7 +126,7 @@ def build(folder, tasks, colors, font, models=()):
                 html.Div(id="b-single"),
                 soft("A principal component analysis; its components change with the selection. Any gradual drift draws an arch on components 1 and 2, so a bend alone does not mean a turning point. Checkpoints before step 1,000 are much closer together in training, which lowers hub turnover there."),
                 h2("2. The numbers: within and across phases"),
-                html.P("Different tasks of the same model size are compared, because size changes the graph most. Redder is more alike."),
+                html.P("Different tasks of the same model size are compared, because size still changes the graph most, even with metrics corrected for the number of nodes. Redder is more alike."),
                 chart(grids(pd.read_parquet(files[0]), font)),
                 soft("Top: mean Wasserstein distance. The outlined diagonal is the same kind of phase in different tasks. 1 is one standard deviation of a metric over all settings and phases. "
                      "Bottom: how much further apart two kinds are than graphs of the same kind; 0 means they cannot be told apart. "
