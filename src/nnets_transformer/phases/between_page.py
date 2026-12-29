@@ -18,6 +18,7 @@ INK, SOFT, GREY = "#14110f", "#5c5f6b", "#c3c6d0"
 MARKED = [0, 512, 1000, 3000, 10000, 143000]  # steps named on the average path
 SYMBOLS = dict(zip(KINDS, ["circle", "diamond", "triangle-up", "square", "x"]))
 SCALE = [[0, "#c92a0c"], [.35, "#ee8a66"], [.7, "#fbdccf"], [1, "#f6f7fa"]]  # red: alike
+TOGETHER = dict(none="No aggregation: one size, one task", sizes="All sizes together, one task", tasks="All tasks together, one size", both="All sizes and tasks together")
 MISSING = "No results yet. Run the graph command first."
 
 
@@ -125,8 +126,8 @@ def strongest(weights, share, names):
 
 
 def build(folder, tasks, colors, font, models=()):
-    folder, everything = Path(folder), "all"
-    default_model = "pythia-1b" if "pythia-1b" in models else everything
+    folder = Path(folder)
+    default_model = "pythia-1b" if "pythia-1b" in models else next(iter(models), None)
     chart = lambda f: dcc.Graph(figure=f, config=dict(displayModeBar=False))
     h2 = lambda text: html.H2(text, style=dict(fontSize=22, marginTop=30))
     soft = lambda text: html.P(text, style=dict(color=SOFT))
@@ -146,9 +147,10 @@ def build(folder, tasks, colors, font, models=()):
                 soft(f"The four components show {sum(share):.0%} of the variation together. Use the grids below for exact comparisons."),
                 h2("2. Every checkpoint on its own: groups, or a path?"),
                 html.P("Each dot is one checkpoint of one setting. The components come from the graph metrics alone, with every checkpoint counted equally; the phase only sets the colour. "
-                       "Fix the model size, the task or both: the components are computed again from that selection only. The black line is the path through training, with a few steps marked."),
-                html.Div([html.Label(["Model size", dcc.Dropdown([dict(label="all sizes", value=everything), *(dict(label=m, value=m) for m in models)], default_model, id="b-model", clearable=False, style=dict(width=180))]),
-                          html.Label(["Task", dcc.Dropdown([dict(label="all tasks", value=everything), *(dict(label=v, value=k) for k, v in tasks.items())], "ioi", id="b-task", clearable=False, style=dict(width=220))])],
+                       "Choose whether to aggregate over sizes or tasks: the components are computed again from the settings shown. The black line is the path through training, averaged over those settings, with a few steps marked."),
+                html.Div([html.B("Aggregation"), dcc.RadioItems([dict(label=v, value=k) for k, v in TOGETHER.items()], "none", id="b-over", inline=True, labelStyle=dict(marginRight=22), inputStyle=dict(marginRight=6))], style=dict(margin="12px 0")),
+                html.Div([html.Label(["Model size", dcc.Dropdown([dict(label=m, value=m) for m in models], default_model, id="b-model", clearable=False, style=dict(width=180))], id="b-model-box"),
+                          html.Label(["Task", dcc.Dropdown([dict(label=v, value=k) for k, v in tasks.items()], "ioi", id="b-task", clearable=False, style=dict(width=220))], id="b-task-box")],
                          style=dict(display="flex", gap=16, flexWrap="wrap", margin="12px 0")),
                 html.Div(id="b-single"),
                 soft("A principal component analysis; its components change with the selection and differ from those in the map above. Any gradual drift draws an arch on components 1 and 2, so a bend alone does not mean a turning point. Checkpoints before step 1,000 are much closer together in training, which lowers hub turnover there."),
@@ -166,19 +168,26 @@ def build(folder, tasks, colors, font, models=()):
             raise ValueError("graph_checkpoints and graph_series do not match")
         return points, series.drop(columns=["task", "model", "step", "score"])
 
-    def one(model, task):
+    def one(over, model, task):
+        sizes, every_task = over in ("sizes", "both"), over in ("tasks", "both")
         points, values = read((folder / "graph_checkpoints.parquet").stat().st_mtime)
-        at = ((points.model == model) | (model == everything)) & ((points.task == task) | (task == everything))
+        at = ((points.model == model) | sizes) & ((points.task == task) | every_task)
         place, share, weights = principal(values[at].to_numpy(float))
         shown = points[at].assign(**{f"c{i + 1}": v for i, v in enumerate(place.T)})
         for i in range(4):  # training runs from left to right and upwards
             if shown[f"c{i + 1}"][shown.step <= 512].mean() > 0:
                 shown[f"c{i + 1}"], weights[i] = -shown[f"c{i + 1}"], -weights[i]
-        return [chart(single_maps(shown, share, colors, tasks, font)), means(shown, share), strongest(weights, share, list(values))]
+        count = len(shown[["task", "model"]].drop_duplicates())
+        title = f"{'All tasks' if every_task else tasks.get(task, task)}, {'all sizes' if sizes else model}: {count} setting{'s' * (count > 1)}, {len(shown):,} checkpoints"
+        return [html.B(title), chart(single_maps(shown, share, colors, tasks, font)), means(shown, share), strongest(weights, share, list(values))]
+
+    def menus(over):  # a menu that the aggregation makes irrelevant is hidden
+        return [dict(display="none") if over in (which, "both") else {} for which in ("sizes", "tasks")]
 
     def register(app):
         app.callback(Output("b-content", "children"), Input("tab", "value"))(content)
-        app.callback(Output("b-single", "children"), Input("b-model", "value"), Input("b-task", "value"))(one)
+        app.callback(Output("b-single", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(one)
+        app.callback(Output("b-model-box", "style"), Output("b-task-box", "style"), Input("b-over", "value"))(menus)
 
     layout = html.Div([html.H1("How similar are graphs within a phase, and across phases?", style=dict(fontSize=32, margin="20px 0 8px")), html.Div(id="b-content")])
     return layout, register
