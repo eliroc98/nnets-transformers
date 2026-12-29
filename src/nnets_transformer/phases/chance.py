@@ -78,12 +78,12 @@ def setting(job, exports, thresholds, draws, every=1):
     return pd.DataFrame(rows)
 
 
-def results(exports, settings, thresholds=THRESHOLDS, draws=10, workers=6, every=1):
+def results(exports, settings, thresholds=THRESHOLDS, draws=10, workers=6, every=1, replacement=data.REPLACEMENT):
     repository = Repository([str(exports)])
     steps = {(s["task"], s["model"]): s["frame"].step.tolist() for s in settings}
     read = lambda export, trajectory: sorted(repository.select(export, "components", trajectory, threshold=.9, metric="pagerank", step=0).component.unique())
     jobs = [(row.export_id, trajectory, row.task, row.model.split("/")[-1], steps[row.task, row.model.split("/")[-1]], names)
-            for row, trajectory, names in rq._each_setting(repository, data.REPLACEMENT, read) if (row.task, row.model.split("/")[-1]) in steps]
+            for row, trajectory, names in rq._each_setting(repository, replacement, read) if (row.task, row.model.split("/")[-1]) in steps]
     jobs.sort(key=lambda j: -len(j[-1]))  # the largest models first
     with ProcessPoolExecutor(workers) as pool:
         return pd.concat(pool.map(partial(setting, exports=str(exports), thresholds=thresholds, draws=draws, every=every), jobs), ignore_index=True)

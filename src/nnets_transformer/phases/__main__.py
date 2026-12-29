@@ -40,6 +40,7 @@ def main(argv=None):
     sub.choices["chance"].add_argument("--thresholds", type=float, nargs="+", default=[data.THRESHOLD])
     sub.choices["chance"].add_argument("--draws", type=int, default=10)
     sub.choices["chance"].add_argument("--workers", type=int, default=6)
+    sub.choices["chance"].add_argument("--replacement", default=data.REPLACEMENT)
     sub.choices["graph"].add_argument("--output", required=True, help="results folder of the feasibility command")
     sub.choices["serve"].add_argument("--port", type=int, default=8060)
     sub.choices["serve"].add_argument("--debug", action=argparse.BooleanOptionalAction, default=True,
@@ -59,7 +60,7 @@ def main(argv=None):
         job.stage(args.command)
         if args.command == "chance":
             from .chance import results
-            rows = results(args.exports, settings, args.thresholds, args.draws, args.workers)
+            rows = results(args.exports, settings, args.thresholds, args.draws, args.workers, replacement=args.replacement)
             rows.to_parquet(args.output, index=False)
             print(f"{len(rows)} rows written to {args.output}")
             return
