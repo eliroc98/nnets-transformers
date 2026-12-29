@@ -9,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from .changes import FORM, named
 from .graph import GAPS, GROUPS, KINDS, UNCLEAR, block
 
 COLORS = dict(zip(KINDS, ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"])) | {UNCLEAR: "#6b6f7d"}
@@ -41,6 +42,42 @@ def number(v):
     return f"{v:,.0f}" if abs(v) >= 100 else f"{v:.3g}"
 
 
+def clear(changes, metric):
+    """[(what, sign)] of the clear changes in one row of the table of changes."""
+    return [(k, int(changes.at[metric, k])) for k in ("level", "spread", "drift") if changes.at[metric, k]]
+
+
+def summary(changes):
+    """[(what happens, to which metrics, what it means)]: all clear changes of one transition, alike ones put together."""
+    order, groups = dict(zip(GROUPS[1:], range(3))), {}
+    for metric in sorted(changes.index, key=lambda n: order[block(n)]):
+        kind, text = block(metric), label(metric)
+        if kind == "Hub composition":
+            part, where = text.removeprefix("Share of ").replace("MLP", "MLPs"), hubs(metric[10:].split("/")[0])
+        elif kind == "Hub turnover":
+            part, where = "hub turnover", hubs(metric[11:])
+        else:
+            part, _, where = text.replace(" / chance", "").partition(", ")
+            part = part if part == "PageRank" else part[0].lower() + part[1:]
+        for what, sign in clear(changes, metric):
+            if what != "level":
+                key = 3 + (what == "drift"), FORM[what, sign][0], FORM[what, sign][2]
+            elif kind == "Hub composition":
+                key = 2, part[0].upper() + part[1:] + (" take over" if sign > 0 else " step back"), named(metric, sign)[1]
+            elif kind == "Hub turnover":
+                key = 1, "Hubs " + ("reshuffle" if sign > 0 else "settle"), named(metric, sign)[1]
+            else:
+                key = 0, *named(metric, sign)
+            alone = what == "level" and kind != "Topology"  # the component is already in the name
+            groups.setdefault(key, {}).setdefault("" if alone else part, []).append(where)
+    say = lambda part, where: f"{part} ({', '.join(where)})" if any(where) else part
+    return [(verb, items[""] if "" in items else [say(*v) for v in items.items()], means) for (_, verb, means), items in sorted(groups.items(), key=lambda v: v[0][0])]
+
+
+def hubs(name):
+    return name.replace("_", "-").replace("pagerank", "PageRank")
+
+
 def density(x, grid):
     """Gaussian density with its highest point at 1; the bandwidth has a floor so that a constant metric is a thin spike."""
     iqr = np.subtract(*np.quantile(x, [.75, .25])) / 1.34
@@ -58,7 +95,7 @@ def build(settings, folder, tasks, position, font):
     @lru_cache(2)
     def read(changed):
         series = {k: d.reset_index(drop=True) for k, d in pd.read_parquet(folder / "graph_series.parquet").groupby(["task", "model"])}
-        return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_gaps.parquet"), json.loads((folder / "graph_similarity.json").read_text())
+        return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_gaps.parquet"), json.loads((folder / "graph_similarity.json").read_text()), pd.read_parquet(folder / "graph_changes.parquet")
 
     def dips():
         path = folder / "dips.csv"
@@ -81,7 +118,7 @@ def build(settings, folder, tasks, position, font):
         return figure
 
     def scores(model):
-        series, table, _, _ = saved()
+        series, table, *_ = saved()
         figure, low = columns(200, 28), dips()
         for c, task in enumerate(order_task, 1):
             d = series[task, model]
@@ -111,8 +148,24 @@ def build(settings, folder, tasks, position, font):
         figure.update_yaxes(title="P(correct)", col=1)
         return figure
 
+    def happens(model):
+        """What clearly changes at every transition, one column per task."""
+        table, changed, boxes = saved()[1], saved()[4], []
+        for task in order_task:
+            found, lines = parts(table, task, model), []
+            for p, q in zip(found, found[1:]):
+                d = changed[(changed.task == task) & (changed.model == model) & (changed.phase == q.phase)].set_index("metric")
+                dot = lambda r: html.Span(str(r.phase), style=dict(background=COLORS[r.kind], color="white", borderRadius=9, padding="0 6px", fontWeight=700))
+                short = min(p.checkpoints, q.checkpoints)
+                lines += [html.Div([dot(p), " → ", dot(q), html.B(f" {p.kind} → {q.kind.lower()}")], style=dict(margin="12px 0 3px")),
+                          *(html.Div([html.B(verb), ": " + ", ".join(items)], title=means, style=dict(margin="2px 0", paddingLeft=10, textIndent=-10)) for verb, items, means in summary(d)),
+                          *([] if summary(d) else [html.Div("No clear change", style=dict(color=SOFT))]),
+                          *([html.Div(f"Only {short} checkpoints in one phase: fluctuation not judged", style=dict(color=SOFT, fontSize=11))] if short < 5 else [])]
+            boxes.append(html.Div([html.B(title(task)), *lines]))
+        return html.Div(boxes, style=dict(display="grid", gridTemplateColumns=f"repeat({len(order_task)}, 1fr)", gap=18, marginLeft=LEFT - 10, fontSize=12.5, lineHeight=1.35))
+
     def ridges(model, names):
-        series, table, _, _ = saved()
+        series, table, *_, changed = saved()
         cell = {t: parts(table, t, model) for t in order_task}
         most, grid = max(len(v) for v in cell.values()), np.linspace(0, 1, 90)
         step, scale = .8 / most, {}
@@ -147,20 +200,22 @@ def build(settings, folder, tasks, position, font):
                                    hoverinfo="skip", row=1, col=c)
                 dots.append((c, go.Scatter(x=mx, y=my, mode="markers", text=text, hovertemplate="%{text}<extra></extra>", marker=dict(
                     color=tone, size=7, symbol=open_, line=dict(color=[tone if v == "circle-open" else "white" for v in open_], width=[2 if v == "circle-open" else 1 for v in open_])))))
-        for c, task in enumerate(order_task, 1):  # how far each distribution is from that of the phase before
+        changed = changed[(changed.model == model) & changed.metric.isin(names)].set_index(["task", "phase", "metric"]).sort_index()
+        for c, task in enumerate(order_task, 1):  # what clearly changed from the phase before
             d = table[(table.task == task) & (table.model == model) & table.metric.isin(names)].sort_values("phase")
             for n, q in d.groupby("metric"):
                 q, row = list(q.itertuples()), names.index(n)
                 for before, now in zip(q, q[1:]):
-                    way = np.sign(now.median - before.median) if now.moved >= .005 else 0
-                    arrows.append((c, now.moved, -(row + .2 + step * (now.phase - .5) - step * .15), {1: "triangle-up", -1: "triangle-down"}.get(way, "circle"),
-                                   f"{label(n)}, phase {before.phase} to {now.phase} ({before.kind.lower()} to {now.kind.lower()})<br>distance {now.moved:.2f}"
+                    what = clear(changed.loc[(task, now.phase)], n)
+                    words = [named(n, s) if k == "level" else (FORM[k, s][0], "the metric " + FORM[k, s][2]) for k, s in what]
+                    short = " ".join(named(n, s)[0] if k == "level" else FORM[k, s][1] for k, s in what)
+                    arrows.append((c, short, -(row + .2 + step * (now.phase - .5) - step * .15), COLORS[now.kind] if what else "#c3c6d0",
+                                   "".join(f"<b>{a}</b>: {b}<br>" for a, b in words) + ("" if what else "No clear change<br>") + f"{label(n)}, phase {before.phase} to {now.phase} ({before.kind.lower()} to {now.kind.lower()})<br>distance {now.moved:.2f}"
                                    f"<br>median {before.median:.4g} to {now.median:.4g}"))
         for c in range(1, len(order_task) + 1):
-            _, far, y, symbol, text = zip(*(a for a in arrows if a[0] == c)) if any(a[0] == c for a in arrows) else [()] * 5
-            figure.add_scatter(x=[1.1] * len(far), y=y, mode="markers+text", text=[f"{v:.1f}" for v in far], textposition="middle right",
-                               textfont=dict(size=10, color=SOFT), hovertext=text, hovertemplate="%{hovertext}<extra></extra>",
-                               marker=dict(symbol=symbol, size=9, color=far, cmin=0, cmax=3, colorscale=[[0, "#dfe1e8"], [1, INK]]), row=1, col=c)
+            _, says, y, tone, text = zip(*(a for a in arrows if a[0] == c)) if any(a[0] == c for a in arrows) else [()] * 5
+            figure.add_scatter(x=[1.07] * len(says), y=y, mode="markers+text", text=says, textposition="middle right", textfont=dict(size=11, color=INK),
+                               hovertext=text, hovertemplate="%{hovertext}<extra></extra>", marker=dict(size=6, color=tone), row=1, col=c)
         for c, trace in dots:  # above every ridge
             figure.add_trace(trace, row=1, col=c)
         for row, n in enumerate(names):
@@ -169,7 +224,7 @@ def build(settings, folder, tasks, position, font):
                                   text=f"{label(n)}<br><span style='font-size:11px;color:{SOFT}'>{number(low)} to {number(high)}</span>")
             if row:
                 figure.add_hline(y=-row - .02, line=dict(color="#dfe1e8", width=1))
-        figure.update_xaxes(range=[-.03, 1.3], showticklabels=False, showgrid=False, zeroline=False, showline=False)
+        figure.update_xaxes(range=[-.03, 2.05], showticklabels=False, showgrid=False, zeroline=False, showline=False)
         figure.update_yaxes(range=[-len(names), 0], showticklabels=False, showgrid=False, zeroline=False)
         return figure
 
@@ -184,10 +239,11 @@ def build(settings, folder, tasks, position, font):
         for n in sorted(metrics, key=lambda n: GROUPS.index(block(n))):
             groups.setdefault(section(n), []).append(n)
         return [html.Div(chart(scores(model)), style=dict(position="sticky", top=0, zIndex=5, background="white", borderBottom="1px solid #dfe1e8")),
+                html.H2("What clearly changes from one phase to the next", style=dict(fontSize=20, margin="26px 0 4px")), html.P("Every clear change, for each task. In brackets: the kind of hub, or whether it is the mean or the median over nodes. Hover for the meaning.", style=dict(color=SOFT, margin="0 0 10px")), happens(model),
                 *(html.Section([html.H2(name, style=dict(fontSize=20, margin="26px 0 4px")), chart(ridges(model, names))]) for name, names in groups.items())]
 
     def gaps():
-        _, _, table, summary = saved()
+        _, _, table, summary, _ = saved()
         kinds = [k for k in KINDS if k in summary[GROUPS[0]]]
         figure = make_subplots(len(GROUPS), len(kinds), shared_xaxes=True, shared_yaxes=True, horizontal_spacing=.015, vertical_spacing=.03)
         for row, group in enumerate(GROUPS, 1):
@@ -239,7 +295,7 @@ def build(settings, folder, tasks, position, font):
         html.P("Start: the beginning, while the score has hardly changed. Fast rise: more than 3.3% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. Plateau: no clear change, meaning less than 1.5 times the fluctuation in that phase, or less than 2% of the range. A black triangle marks a brief dip just before the fast rise; it lasts one or two checkpoints, too few for a phase. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge. A solid line is a cut that passed the robustness checks, a dashed one did not pass all of them.", style=dict(color=SOFT)),
         html.P("The five tasks share one scale per metric, shown under its name; it covers the middle 96% of each phase. Every ridge has the same height. "
                "Left is low, right is high, and a filled dot marks the median. Phases with fewer than 5 checkpoints show one open circle per checkpoint and no ridge. "
-               "/ chance: divided by the value in random graphs with the same nodes, number of edges and strengths, placed on the connections the architecture allows; 1 is what chance gives. Arrows on the right: how far the distribution moved from the phase before (Wasserstein distance), up or down; darker is further. 1 is one standard deviation of that metric over all settings and phases. Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
+               "/ chance: divided by the value in random graphs with the same nodes, number of edges and strengths, placed on the connections the architecture allows; 1 is what chance gives. The words on the right name what clearly changed from the phase before; a grey dot means no clear change. ↔ more unstable, ›‹ steadier, ↗ ↘ starts drifting up or down. Hover for the meaning and the distance. A clear change is one that survives a test that treats neighbouring checkpoints as related, with a false discovery rate of 5% per setting, and is large: the values of the two phases overlap little, or the fluctuation differs by at least 1.5 times. Fluctuation needs 5 checkpoints in both phases and drift 8. These names describe training in general: another task's phases often give the same ones. Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
                style=dict(color=SOFT)), html.Div(id="g-ridges")])
     similar_layout = html.Div([
         heading("Is the same kind of phase alike across sizes and tasks?"),

@@ -10,6 +10,8 @@ import pandas as pd
 from nnets_transformer.analysis.graphs import centralities
 from nnets_transformer.phases.chance import METRICS, allowed, measure
 from nnets_transformer.phases.graph import KINDS
+from nnets_transformer.phases.changes import changes
+from nnets_transformer.phases.graph_page import summary
 from nnets_transformer.phases.between_page import drivers, flat, majority
 from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
@@ -144,6 +146,36 @@ class Graph(unittest.TestCase):
         shown = {s: len(drivers(pd.DataFrame(rows), 1, s, {}, flat(values)).data[0].y) for s in ("alike", "moving")}
         self.assertEqual(shown, dict(alike=2, moving=1))
 
+    def test_clear_changes(self):
+        rng = np.random.default_rng(0)
+        x = rng.normal(size=(120, 5))
+        x[60:, 1] += 4
+        x[60:, 2] *= 5
+        x[60:, 3] += np.linspace(-6, 6, 60)
+        x[:, 4] = 0
+        x[57:60, 1] += 8
+        first = changes(x, [(0, 60), (60, 119)])[0]
+        self.assertEqual([first[k].astype(int).tolist() for k in ("level", "spread", "drift")], [[0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0]])
+        short = changes(x, [(0, 57), (57, 60), (60, 119)])
+        self.assertEqual((short[0]["level"][1], short[0]["spread"][2], short[0]["drift"][3]), (1, 0, 0))  # 3 checkpoints: only the level
+
+    def test_related_checkpoints_are_not_clear_changes(self):
+        rng, x = np.random.default_rng(1), np.zeros((150, 400))
+        for i in range(1, 150):
+            x[i] = .8 * x[i - 1] + rng.normal(size=400)
+        self.assertLess(np.mean([(c[k] != 0).mean() for c in changes(x, [(0, 11), (11, 15), (15, 60), (60, 149)]) for k in ("level", "spread", "drift")]), .01)
+
+    def test_every_change_has_a_name(self):
+        names = ["node_fraction", "edges_per_node", "hub churn: in_strength", "hub comp: pagerank/mlp.post", "hub comp: betweenness/mlp.post",
+                 *(f"{c} / chance (median)" for c in ("betweenness", "closeness_in", "closeness_out", "in_strength", "out_strength", "pagerank"))]
+        d = pd.DataFrame(dict(level=1., spread=-1., drift=0.), index=names)
+        says = {}
+        for verb, items, _ in summary(d):
+            says.setdefault(verb, []).extend(items)
+        self.assertEqual((says["Densifies"], says["Hubs reshuffle"], says["MLPs take over"]), (["edges per node"], ["in-strength"], ["PageRank", "betweenness"]))
+        self.assertIn("MLPs (PageRank, betweenness)", says["Steadier"])
+        self.assertEqual(says["Evens out"], ["in-strength (median)", "out-strength (median)", "PageRank (median)"])
+
     def test_path_takes_the_colour_of_the_majority(self):
         kinds = pd.DataFrame(dict(step=[0, 0, 0, 1, 1, 1, 2, 2, 2], kind=["Start"] * 5 + ["Fast rise"] + ["Fast rise", "Fast rise", "Start"]))
         self.assertEqual(majority(kinds, [0, 1, 2], False), [("Start", 1), ("Start", 2 / 3), ("Fast rise", 2 / 3)])
@@ -174,9 +206,10 @@ class Graph(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             pd.DataFrame(dict(edges_per_node=np.arange(30.), step=steps, score=.5, task="ioi", model="m")).to_parquet(Path(folder) / "graph_series.parquet")
             rows = pd.DataFrame(dict(metric="edges_per_node", task="ioi", model="m", phase=[1, 2], kind=["Start", "Slow rise"], first=[0, 15],
-                                     end=[10, 29], weak=[False, True], moved=[np.nan, 1.], median=[5., 20.], first_step=[0, 15000], end_step=[10000, 29000]))
+                                     end=[10, 29], weak=[False, True], moved=[np.nan, 1.], median=[5., 20.], checkpoints=[10, 15], first_step=[0, 15000], end_step=[10000, 29000]))
             for name in ("phases", "gaps"):
                 rows.to_parquet(Path(folder) / f"graph_{name}.parquet")
+            pd.DataFrame(dict(metric=["edges_per_node"], task="ioi", model="m", phase=2, level=1., spread=0., drift=0.)).to_parquet(Path(folder) / "graph_changes.parquet")
             (Path(folder) / "graph_similarity.json").write_text(json.dumps({}))
             calls = {}
 
@@ -184,7 +217,9 @@ class Graph(unittest.TestCase):
                 def callback(self, output, *_):
                     return lambda f: calls.setdefault(output.component_id, f)
             graph_page.build([dict(task="ioi", model="m")], folder, {}, float, {})[2](App())
-            shapes = calls["g-ridges"]("m")[0].children.figure.layout.shapes
+            page = calls["g-ridges"]("m")
+            shapes = page[0].children.figure.layout.shapes
+        self.assertIn("Densifies", str(page))
         self.assertEqual(sorted((s.x0, s.x1) for s in shapes), [(0, 10000), (10000, 10000), (10000, 15000), (15000, 15000), (15000, 29000)])
 
 

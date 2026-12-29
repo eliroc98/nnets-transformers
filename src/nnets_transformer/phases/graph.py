@@ -267,7 +267,7 @@ def by_gap(distance, tasks, millions, draws=500, seed=0):
 
 
 def results(settings, artifacts, folder):
-    """Write graph_series, graph_phases, graph_distances, graph_gaps, graph_between, graph_map and graph_checkpoints (parquet) and graph_similarity.json, which the dashboard pages read."""
+    """Write graph_series, graph_phases, graph_changes, graph_distances, graph_gaps, graph_between, graph_map and graph_checkpoints (parquet) and graph_similarity.json, which the dashboard pages read."""
     metrics, names = load(artifacts, settings)
     found, series, rows, kept, folder = all_phases(folder), [], [], [], Path(folder)
     for s in settings:
@@ -310,6 +310,13 @@ def results(settings, artifacts, folder):
         some = np.random.default_rng(0).integers(len(kept), size=(4000, 2))
         similar[g]["any two"] = float(np.mean([(wasserstein(kept[a]["shape"], kept[b]["shape"]) / unit)[inside[g]].mean() for a, b in some if a != b]))
     from .between import checkpoints, tables
+    from .changes import changes
+    named = []
+    for s in settings:
+        key = s["task"], s["model"]
+        for i, c in enumerate(changes(metrics[key].to_numpy(float), found[key][0])):
+            named.append(pd.DataFrame(dict(metric=names, **c)).assign(task=key[0], model=key[1], phase=i + 2))  # phase: the later one
+    pd.concat(named, ignore_index=True).to_parquet(folder / "graph_changes.parquet", index=False)
     keys = {(s["task"], s["model"]): s["frame"] for s in settings}
     between, places, similar["map"] = tables(*(every := ({k: metrics[k].to_numpy(float) for k in keys}, names, {k: found[k][0] for k in keys}, {
         k: kinds(f.score.to_numpy(), found[k][0]) for k, f in keys.items()}, {k: f.step.to_numpy() for k, f in keys.items()})), unit)
