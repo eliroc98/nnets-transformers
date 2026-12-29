@@ -361,6 +361,8 @@ First research question: do temporal structure and component-role turnover survi
 
 **Session handoff notes**
 
+- 28 December 2026, next analysis step: regressions within training phases, not started. See [the handoff](handoff-within-phase-regressions.md).
+
 - T12c, 18 December: the 10:36 login2ng attempt ended abruptly. Account OOM kills rose from 41 to 43 across checks. Per-process peak and victim are unverified. Next check belongs in an isolated allocation. No real tables or live server were used for this fix.
 
 - 18 December 2026, T12b: menu fix is in the not-working working tree. The user’s running process still uses the earlier code. Verified on a temporary fixture with the Dash test client. Next live check is after a user-initiated dashboard restart.
