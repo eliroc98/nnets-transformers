@@ -2,7 +2,8 @@
 
 Pairs of phases are compared within one selection of settings: one setting, all sizes of a task, all tasks of a size, or all. Pairs
 always come from different settings, except in a single setting. The extra distance between two kinds is their distance minus the
-average distance inside each: 0 means that they cannot be told apart."""
+average distance inside each: 0 means that they cannot be told apart. Both are also given for every single metric; the average over
+the metrics is the number for all metrics together."""
 import numpy as np
 import pandas as pd
 
@@ -75,12 +76,13 @@ def selections(keys):
 
 
 def tables(metrics, names, found, labels, steps, unit, draws=300, seed=0):
-    """(distances and extra distances per selection, metric group and pair of kinds; components of all phases; share of variation in each).
+    """(distances and extra distances per selection, metric group or single metric, and pair of kinds; components of all phases; share of variation in each).
     In a single setting a kind is compared with itself by its first and second half (nan below 4 checkpoints). `swapped`: the extra
     distance when every task is given the phases of another task of the same model, averaged over the other tasks.
-    `low`, `high`: 95% interval from drawing whole sizes again, or tasks if there is one size."""
+    `shift`: how much higher a single metric is in kind b than in kind a. `low`, `high`: 95% interval from drawing whole sizes again, or tasks if there is one size."""
     rng, use = np.random.default_rng(seed), np.isfinite(unit)
-    inside = {g: np.array([g == GROUPS[0] or block(n) == g for n, u in zip(names, use) if u]) for g in GROUPS}
+    varying = [n for n, u in zip(names, use) if u]
+    inside = {g: np.array([g == GROUPS[0] or block(n) == g for n in varying]) for g in GROUPS} | {n: np.array(varying) == n for n in varying}
     keys = list(metrics)
     tasks = {m: [t for t, k in keys if k == m] for m in dict.fromkeys(m for _, m in keys)}
 
@@ -103,13 +105,18 @@ def tables(metrics, names, found, labels, steps, unit, draws=300, seed=0):
             pairs = (owner[:, None] != owner[None]).astype(float)
             return grid(d, kinds, pairs) if weights is None else [grid(d, kinds, pairs, w[owner])[0] for w in weights]
         d[:, np.arange(len(at)), np.arange(len(at))] = np.array([items[i][3] for i in at]).T
-        return grid(d, kinds, np.ones((len(at), len(at))))
+        known = np.isfinite(d[0])  # a phase too short to halve only leaves its own cell empty
+        return grid(np.where(known, d, 0), kinds, known.astype(float))
 
     real = phases(0)
     others = [phases(k) for k in range(1, max(map(len, tasks.values())))]
     rows = []
     for how, model, task, chosen in selections(keys):
         mean, count = compare(*real, chosen)
+        level = np.full((len(inside), len(KINDS)), np.nan)  # average value of each metric in each kind, in its unit
+        for k in range(len(KINDS)):
+            if (v := [i[2].mean(0) for i in real[0] if i[0] in chosen and i[1] == k]):
+                level[len(GROUPS):, k] = np.mean(v, 0)
         more = extra(mean)
         swapped = np.array([extra(compare(*o, chosen)[0]) for o in others])
         have = np.isfinite(swapped).sum(0)
@@ -123,8 +130,8 @@ def tables(metrics, names, found, labels, steps, unit, draws=300, seed=0):
             low, high = (np.where(np.isfinite(again).mean(0) > .5, np.nanquantile(np.where(np.isfinite(again).any(0), again, 0), q, axis=0), np.nan) for q in (.025, .975))
         half = 1 + (np.eye(len(KINDS)) if len(chosen) > 1 else 0)  # pairs of one kind are counted twice
         rows += [dict(over=how, model=model, task=task, group=g, a=KINDS[a], b=KINDS[b], distance=mean[i, a, b], extra=more[i, a, b], low=low[i, a, b],
-                      high=high[i, a, b], swapped=swapped[i, a, b], pairs=int(count[a, b] / half[a, b] if len(chosen) > 1 else count[a, b]))
-                 for i, g in enumerate(GROUPS) for a in range(len(KINDS)) for b in range(len(KINDS))]
+                      high=high[i, a, b], swapped=swapped[i, a, b], shift=level[i, b] - level[i, a], pairs=int(count[a, b] / half[a, b] if len(chosen) > 1 else count[a, b]))
+                 for i, g in enumerate(inside) for a in range(len(KINDS)) for b in range(len(KINDS))]
     items = real[0]
     place, share = components(np.array([v[2] for v in items]))
     where = [", ".join(f"{steps[k][a]:,} to {steps[k][b]:,}" for a, b in at) for k, _, _, _, at in items]

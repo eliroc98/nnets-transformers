@@ -35,7 +35,7 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 **A metric describes training** if its change is consistent across settings and beats both the null and the controls.
 
 ## Step 3b addition: similarity for every aggregation
-- **Similarity** = 1 − Wasserstein distance / mean distance between two phases picked at random from all settings. 1 is identical, 0 no more alike than two random phases, below 0 less alike. "Similarity lost" is the extra distance between two kinds compared with graphs of the same kind, on the same scale; 0 means they cannot be told apart.
+- **Similarity** = 1 − Wasserstein distance / mean distance between two phases picked at random from all settings. 1 is identical, 0 no more alike than two random phases, below 0 less alike. "Difference between phases" (first called "similarity lost") is the extra distance between two kinds compared with graphs of the same kind, on the same scale; 0 means they cannot be told apart.
 - **What is compared:** no aggregation, the phases of one setting (diagonal: first against second half of the phase, empty below 4 checkpoints); all sizes, pairs of sizes with the same task; all tasks, pairs of tasks with the same size; both, any two settings. The control gives each task the phases of another task of the same model.
 - **Medians over the selections, all metrics:**
 
@@ -45,6 +45,12 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 | All sizes, one task | .38 | .17 | .39 | .34 | .17 | .34 | −.37 to −.20 |
 | Both | .37 | .13 | .34 | .34 | .12 | .33 | −.34 to −.17 |
 
+- **Fixed:** in a single setting, one phase under 4 checkpoints used to empty the whole grid (27 of 50 settings). Now only its own cell, and the differences that need it, stay empty. Aggregated numbers were not affected.
+- **Which metrics drive it** (`step3b/drivers.txt`; all sizes and tasks). The difference is an average over the 58 metrics, so it splits exactly by metric:
+  - *Start to fast rise* (.42): 79% from hub composition. Rotary keys and queries leave the PageRank and in-strength hubs, values leave the betweenness hubs, MLPs enter the in-strength hubs; same direction in all 10 sizes.
+  - *Fast rise to slow rise* (.16) *or plateau* (.20): about a third from hub turnover (6 of 58 metrics), which falls, and more edges per node.
+  - *Slow rise to plateau* (.01): no metric above .06.
+  - The control with another task's phases gives nearly the same values, so these changes follow training in general.
 - **Odd checkpoint:** 1B at step 116,000 has fewer edges per node than its neighbours in four of five tasks (for example 9.2 to 7.3 in greater-than), which makes the average path jump there. Kept in; cause not checked. 12B at 58,000 is the largest shared jump of all (`step3b/odd_checkpoints.txt`).
 
 ## Step 1 result
@@ -343,7 +349,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **How are the phases found, and can we trust them?** The score against the number of cuts for one setting, every check of every cut, the robustness over all settings, and the comparison with other methods (asked for by the user).
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
-- [x] **How similar are graphs within a phase, and across phases?** Every single checkpoint on every pair of the first four components, with the path through training (the user chooses: no aggregation, all sizes together, all tasks together, or both; the path has the colour of the phase most checkpoints behind each point are in), and kind × kind grids of similarity per metric category for the same choice.
+- [x] **How similar are graphs within a phase, and across phases?** Every single checkpoint on every pair of the first four components, with the path through training (the user chooses: no aggregation, all sizes together, all tasks together, or both; the path has the colour of the phase most checkpoints behind each point are in), and kind × kind grids of similarity per metric category for the same choice, and the metrics that make phases alike or different.
 - [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
@@ -365,6 +371,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 - **29 December 2026, metrics per node (replaced) and graph results rerun.** Log `logs/phases-graph/20261229T174546-5e70f80f0c/`.
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
 - **29 December 2026, step 3b, checkpoint map.** Log `logs/phases-graph/20261229T172635-b330089a36/`.
+- **29 December 2026, step 3b, metrics:** similarity and difference per metric. Log `logs/phases-graph/20261229T183158-ae6f1f31de/`.
 - **29 December 2026, step 3b, aggregation:** similarity instead of distance, for the same selections as the checkpoint map; path coloured by the majority phase. Log `logs/phases-graph/20261229T181443-4115c153eb/`.
 - **29 December 2026, step 3b:** similarity within and across phases, new page. Log `logs/phases-graph/20261229T170721-e2cc5f10f8/`.
 - **29 December 2026, rule version 8, page on the splits and full rerun.**

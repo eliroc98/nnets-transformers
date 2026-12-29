@@ -113,8 +113,12 @@ class Graph(unittest.TestCase):
                 metrics[t, m] = rng.normal(size=(120, 2)) + 5 * size + np.r_[np.zeros(40), np.full(80, 3)][:, None]
         every = lambda v: {k: v for k in metrics}
         table, places, _ = tables(metrics, names, every(phases), every(labels), every(np.arange(120)), np.ones(2), draws=20)
+        single = table[table.group.isin(names)].groupby(["over", "model", "task", "a", "b"])[["distance", "extra", "shift"]].mean()
         table = table[table.group == "All metrics"].set_index(["over", "model", "task", "a", "b"]).sort_index()
         self.assertEqual((len(places), len(table)), (27, (9 + 3 + 3 + 1) * 25))
+        for c in ("distance", "extra"):  # single metrics average to the number for all
+            np.testing.assert_allclose(single[c], table[c].reindex(single.index), atol=1e-9)
+        self.assertAlmostEqual(single["shift"]["tasks", "m1", "", "Start", "Plateau"], 3, delta=.3)
         for where, near in ((("tasks", "m1", ""), .25), (("none", "m2", "b"), .4)):  # halves of a phase are noisier
             d = table.loc[where]
             self.assertAlmostEqual(d.extra["Start", "Plateau"], 3 - d.distance["Start", "Start"], delta=.5)
@@ -124,6 +128,13 @@ class Graph(unittest.TestCase):
         self.assertAlmostEqual(table.distance["sizes", "", "a", "Start", "Start"], 20 / 3, delta=.4)  # sizes are 5, 5 and 10 apart
         self.assertAlmostEqual(table.distance["both", "", "", "Start", "Start"], (27 * 20 / 3 + 9 * .25) / 36, delta=.4)
         self.assertEqual([table.pairs[w] for w in (("tasks", "m1", "", "Start", "Start"), ("tasks", "m1", "", "Start", "Plateau"), ("both", "", "", "Start", "Start"))], [3, 6, 36])
+
+    def test_a_short_phase_only_empties_its_own_cell(self):
+        x = {("a", "m"): np.random.default_rng(0).normal(size=(60, 1))}
+        table = tables(x, ["num_edges"], {("a", "m"): [(0, 30), (30, 32), (32, 59)]}, {("a", "m"): ["Start", "Fast rise", "Plateau"]}, {("a", "m"): np.arange(60)}, np.ones(1), draws=2)[0]
+        d = table[(table.over == "none") & (table.group == "All metrics")].set_index(["a", "b"])
+        self.assertTrue(np.isnan(d.distance["Fast rise", "Fast rise"]) and np.isnan(d.extra["Start", "Fast rise"]))
+        self.assertTrue(np.isfinite(d.distance["Start", "Fast rise"]) and np.isfinite(d.extra["Start", "Plateau"]))
 
     def test_path_takes_the_colour_of_the_majority(self):
         kinds = pd.DataFrame(dict(step=[0, 0, 0, 1, 1, 1, 2, 2, 2], kind=["Start"] * 5 + ["Fast rise"] + ["Fast rise", "Fast rise", "Start"]))

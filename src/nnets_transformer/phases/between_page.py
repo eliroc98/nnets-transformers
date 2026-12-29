@@ -17,6 +17,8 @@ from .graph_page import label
 INK, SOFT, GREY = "#14110f", "#5c5f6b", "#c3c6d0"
 MARKED = [0, 512, 1000, 3000, 10000, 143000]  # steps named on the average path
 SCALE = [[0, "#f6f7fa"], [.3, "#fbdccf"], [.65, "#ee8a66"], [1, "#c92a0c"]]  # red: alike
+APART = [[0, "#f6f7fa"], [.3, "#d8d0f0"], [.65, "#8f78cf"], [1, "#3f2391"]]  # purple: different
+SHOW = dict(apart="The 15 that separate the phases most", alike="The 15 that stay most alike", all="All metrics")
 TOGETHER = dict(none="No aggregation: one size, one task", sizes="All sizes together, one task", tasks="All tasks together, one size", both="All sizes and tasks together")
 MISSING = "No results yet. Run the graph command first."
 
@@ -96,21 +98,73 @@ def grids(table, random, font):
         alike, same = 1 - part["distance"] / random[g], np.eye(len(KINDS), dtype=bool)
         say = lambda v: "–" if np.isnan(v) else f"{v:.2f}".replace("-0.00", "0.00")
         words = [[f"{y} and {x}<br>similarity {say(alike[i, j])}<br>Wasserstein distance {say(part['distance'][i, j])}<br>{part['pairs'][i, j]:.0f} pairs"
-                  + ("" if i == j else f"<br>similarity lost {say(lost['extra'][i, j])}" + ("" if np.isnan(lost["low"][i, j]) else f" ({say(lost['low'][i, j])} to {say(lost['high'][i, j])})")
-                     + f"<br>lost with another task's phases {say(lost['swapped'][i, j])}") for j, x in enumerate(KINDS)] for i, y in enumerate(KINDS)]
-        for row, z, red in ((1, alike, alike), (2, np.where(same, np.nan, lost["extra"]), 1 - np.where(same, np.nan, lost["extra"]))):
-            figure.add_heatmap(z=red, x=KINDS, y=KINDS, zmin=0, zmax=1, colorscale=SCALE, showscale=False, xgap=2, ygap=2, text=words, hoverongaps=False,
+                  + ("" if i == j else f"<br>difference between phases {say(lost['extra'][i, j])}" + ("" if np.isnan(lost["low"][i, j]) else f" ({say(lost['low'][i, j])} to {say(lost['high'][i, j])})")
+                     + f"<br>difference with another task's phases {say(lost['swapped'][i, j])}") for j, x in enumerate(KINDS)] for i, y in enumerate(KINDS)]
+        for row, z, scale in ((1, alike, SCALE), (2, np.where(same, np.nan, lost["extra"]), APART)):
+            figure.add_heatmap(z=z, x=KINDS, y=KINDS, zmin=0, zmax=1, colorscale=scale, showscale=False, xgap=2, ygap=2, text=words, hoverongaps=False,
                                hovertemplate="%{text}<extra></extra>", row=row, col=c)
             for i, j in zip(*np.nonzero(np.isfinite(z))):
-                figure.add_annotation(x=KINDS[j], y=KINDS[i], text=say(z[i, j]), showarrow=False, row=row, col=c, font=dict(size=13, color="white" if red[i, j] > .78 else INK))
+                figure.add_annotation(x=KINDS[j], y=KINDS[i], text=say(z[i, j]), showarrow=False, row=row, col=c, font=dict(size=13, color="white" if z[i, j] > (.78 if row == 1 else .6) else INK))
         for i in range(len(KINDS)):
-            figure.add_shape(type="rect", x0=i - .48, x1=i + .48, y0=i - .48, y1=i + .48, line=dict(color=INK, width=2), row=1, col=c)
+            if np.isfinite(alike[i, i]):
+                figure.add_shape(type="rect", x0=i - .48, x1=i + .48, y0=i - .48, y1=i + .48, line=dict(color=INK, width=2), row=1, col=c)
     figure.update_yaxes(autorange="reversed", showgrid=False, zeroline=False)
     figure.update_xaxes(showgrid=False, zeroline=False, showticklabels=True, tickangle=0, tickfont_size=11)
-    for row, name in ((1, "Similarity"), (2, "Similarity lost")):
+    for row, name in ((1, "Similarity"), (2, "Difference between phases")):
         figure.update_yaxes(title=f"<b>{name}</b>", row=row, col=1)
     figure.update_layout(height=680, font=font, plot_bgcolor="white", margin=dict(l=90, r=10, t=40, b=40))
     return figure
+
+
+def wording(name):
+    """A metric's name that is clear without its heading."""
+    text = label(name)
+    if block(name) == "Hub turnover":
+        return "Turnover of " + text[0].lower() + text[1:]
+    return f"{text} in {name[10:].split('/')[0].replace('_', '-')} hubs" if block(name) == "Hub composition" else text
+
+
+def drivers(table, random, show, font):
+    """One row per metric: its similarity within each kind of phase, and its difference between every two kinds. Both use the unit of
+    all metrics together, so that the average of a column over all metrics is the number in the grids."""
+    d = table[~table.group.isin(GROUPS)]
+    both = [(a, b) for a, b in combinations(KINDS, 2) if d[(d.a == a) & (d.b == b)].extra.notna().any()]
+    cells = {k: d.set_index(["group", "a", "b"])[k].unstack(["a", "b"]) for k in ("distance", "extra", "low", "high", "swapped", "shift")}
+    if not both:
+        return None
+    within = 1 - cells["distance"][[(k, k) for k in KINDS if cells["distance"][k, k].notna().any()]] / random
+    between, low, high, swapped = (cells[k][both] / random for k in ("extra", "low", "high", "swapped"))
+    order = (between.mean(axis=1) if show != "alike" else -(1 - cells["distance"][both] / random).mean(axis=1)).sort_values(ascending=show == "alike").index
+    order = order if show == "all" else order[:15]
+    figure = make_subplots(1, 2, horizontal_spacing=.015, shared_yaxes=True, column_widths=[within.shape[1], len(both) * 1.15],
+                           column_titles=["<b>Similarity within a kind of phase</b>", "<b>Difference between two kinds of phase</b>"])
+    rows, say = [wording(n) for n in order], lambda v: "–" if np.isnan(v) else f"{v:.2f}".replace("-0.00", "0.00")
+    for col, z, scale, top, names in ((1, within, SCALE, 1, [a for a, _ in within]), (2, between, APART, 2, [f"{a}<br>{b}" for a, b in both])):
+        z = z.loc[order]
+        words = [[f"<b>{row}</b><br>{names[j].replace('<br>', ' and ')}: {say(z.iloc[i, j])}" + ("" if col == 1 else (
+            "" if np.isnan(low.loc[n].iloc[j]) else f"<br>95% interval {say(low.loc[n].iloc[j])} to {say(high.loc[n].iloc[j])}")
+            + f"<br>with another task's phases {say(swapped.loc[n].iloc[j])}<br>{'higher' if cells['shift'].loc[n, both[j]] > 0 else 'lower'} in {both[j][1].lower()} than in {both[j][0].lower()}")
+            for j in range(z.shape[1])] for i, (n, row) in enumerate(zip(order, rows))]
+        shown = [["" if np.isnan(v) else say(v) + ("" if col == 1 or v < .1 else " ↑" if cells["shift"].loc[n, both[j]] > 0 else " ↓") for j, v in enumerate(z.loc[n])] for n in order]
+        figure.add_heatmap(z=z, x=names, y=rows, zmin=0, zmax=top, colorscale=scale, showscale=False, xgap=2, ygap=2, text=shown, texttemplate="%{text}", textfont_size=12,
+                           customdata=words, hoverongaps=False, hovertemplate="%{customdata}<extra></extra>", row=1, col=col)
+    figure.update_yaxes(autorange="reversed", showgrid=False, zeroline=False)
+    figure.update_xaxes(showgrid=False, zeroline=False, tickangle=0, tickfont_size=11, side="top")
+    figure.for_each_annotation(lambda v: v.update(yshift=36), selector=dict(yref="paper"))
+    figure.update_layout(height=110 + 28 * len(rows), font=font, plot_bgcolor="white", margin=dict(l=300, r=10, t=80, b=10))
+    return figure
+
+
+def shares(table):
+    """For every two kinds, how much of the difference comes from each category."""
+    d = table[~table.group.isin(GROUPS) & (table.a != table.b)].assign(part=lambda v: v.group.map(block))
+    total = d.groupby(["a", "b", "part"]).extra.sum(min_count=1).unstack()
+    cell = lambda tag, v: tag(v, style=dict(textAlign="left", padding="4px 24px 4px 0"))
+    count = d.groupby("part").group.nunique()
+    rows = [[f"{a} and {b.lower()}", *(f"{total.loc[(a, b), g] / total.loc[(a, b)].sum():.0%}" for g in GROUPS[1:])]
+            for a, b in combinations(KINDS, 2) if total.loc[(a, b)].notna().any() and total.loc[(a, b)].min() >= 0 and total.loc[(a, b)].sum() > .05 * count.sum()]
+    return html.Table([html.Tr([cell(html.Th, h) for h in ("Share of the difference from", *(f"{g} ({count[g]} metrics, {count[g] / count.sum():.0%})" for g in GROUPS[1:]))]),
+                       *(html.Tr([cell(html.Td, v) for v in row]) for row in rows)], style=dict(margin="6px 0")) if rows else None
 
 
 def means(points, share):
@@ -127,8 +181,7 @@ def strongest(weights, share, names):
     lines = []
     for i in range(2):
         top = np.argsort(-np.abs(weights[i]))[:6]
-        words = [f"{'turnover of ' if block(names[k]) == 'Hub turnover' else ''}{label(names[k]).lower()}{' in ' + names[k][10:].split('/')[0].replace('_', '-') + ' hubs' if block(names[k]) == 'Hub composition' else ''} "
-                 f"{'↑' if weights[i][k] > 0 else '↓'}" for k in top]
+        words = [f"{wording(names[k])[0].lower()}{wording(names[k])[1:]} {'↑' if weights[i][k] > 0 else '↓'}" for k in top]
         lines.append(html.Li([html.B(f"Component {i + 1}: "), "; ".join(words)]))
     return html.Div(["Metrics that weigh most (↑ grows and ↓ shrinks along the component):", html.Ul(lines, style=dict(margin="4px 0"))], style=dict(margin="10px 0"))
 
@@ -159,8 +212,13 @@ def build(folder, tasks, colors, font, models=()):
                 h2("2. The numbers: within and across phases"),
                 html.Div(id="b-grid"),
                 soft("Top: similarity of the metrics' distributions, from the Wasserstein distance. 1 is identical; 0 is no more alike than two phases picked at random from all settings, and below 0 is less alike than that. "
-                     "Bottom: how much similarity is lost between two kinds of phase, compared with graphs of the same kind; 0 means they cannot be told apart. Redder is more similar in both. "
-                     "Hover for the number of pairs, the 95% interval (whole sizes drawn again, or tasks if there is one size) and the control: the similarity lost when each task is given the phases of another task of the same model.")]
+                     "Bottom: how much less alike graphs from two kinds of phase are than graphs of the same kind; 0 means that the two kinds cannot be told apart, and darker purple is more different. "
+                     "Hover for the number of pairs, the 95% interval (whole sizes drawn again, or tasks if there is one size) and the control: the difference when each task is given the phases of another task of the same model."),
+                h2("3. Which metrics make phases alike or different?"),
+                dcc.RadioItems([dict(label=v, value=k) for k, v in SHOW.items()], "apart", id="b-show", inline=True, labelStyle=dict(marginRight=22), inputStyle=dict(marginRight=6)),
+                html.Div(id="b-drivers"),
+                soft("The numbers in the grids above are plain averages over the metrics, so each metric can be read on its own: the average of a column over all metrics is the number for all metrics in section 2. "
+                     "↑ means higher in the second phase of the pair, ↓ lower. A metric that rarely varies, such as the share of a component type that is almost never a hub, looks alike everywhere without saying much.")]
 
     @lru_cache(1)
     def read(changed):
@@ -172,10 +230,21 @@ def build(folder, tasks, colors, font, models=()):
     def title(over, model, task):
         return f"{'All tasks' if over in ('tasks', 'both') else tasks.get(task, task)}, {'all sizes' if over in ('sizes', 'both') else model}"
 
+    @lru_cache(1)
+    def stored(changed):
+        return pd.read_parquet(folder / "graph_between.parquet"), {g: v["any two"] for g, v in json.loads((folder / "graph_similarity.json").read_text()).items() if g in GROUPS}
+
+    def chosen(over, model, task):
+        table, random = stored((folder / "graph_between.parquet").stat().st_mtime)
+        return table[(table.over == over) & (table.model == ("" if over in ("sizes", "both") else model)) & (table.task == ("" if over in ("tasks", "both") else task))], random
+
+    def by_metric(over, model, task, show):
+        table, random = chosen(over, model, task)
+        figure = drivers(table, random[GROUPS[0]], show, font)
+        return [html.P(html.B(title(over, model, task))), chart(figure) if figure else "Every phase but one is too short to compare within itself.", shares(table)]
+
     def pairs(over, model, task):
-        table = pd.read_parquet(folder / "graph_between.parquet")
-        table = table[(table.over == over) & (table.model == ("" if over in ("sizes", "both") else model)) & (table.task == ("" if over in ("tasks", "both") else task))]
-        random = {g: v["any two"] for g, v in json.loads((folder / "graph_similarity.json").read_text()).items() if g in GROUPS}
+        table, random = chosen(over, model, task)
         how = dict(none="The phases of this one setting are compared with each other. The outlined diagonal compares the first and the second half of the same phase; it is empty below 4 checkpoints.",
                    sizes="Every pair of different sizes of this task is compared. The outlined diagonal is the same kind of phase in two sizes.",
                    tasks="Every pair of different tasks of this size is compared. The outlined diagonal is the same kind of phase in two tasks.",
@@ -202,6 +271,7 @@ def build(folder, tasks, colors, font, models=()):
         app.callback(Output("b-content", "children"), Input("tab", "value"))(content)
         app.callback(Output("b-single", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(one)
         app.callback(Output("b-grid", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(pairs)
+        app.callback(Output("b-drivers", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"), Input("b-show", "value"))(by_metric)
         app.callback(Output("b-model-box", "style"), Output("b-task-box", "style"), Input("b-over", "value"))(menus)
 
     layout = html.Div([html.H1("How similar are graphs within a phase, and across phases?", style=dict(fontSize=32, margin="20px 0 8px")), html.Div(id="b-content")])
