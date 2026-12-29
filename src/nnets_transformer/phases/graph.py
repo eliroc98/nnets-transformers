@@ -255,7 +255,7 @@ def by_gap(distance, tasks, millions, draws=500, seed=0):
 
 
 def results(settings, artifacts, folder):
-    """Write graph_series, graph_phases, graph_distances and graph_gaps (parquet) and graph_similarity.json, which the dashboard pages read."""
+    """Write graph_series, graph_phases, graph_distances, graph_gaps, graph_between and graph_map (parquet) and graph_similarity.json, which the dashboard pages read."""
     metrics, names = load(artifacts, settings)
     found, series, rows, kept, folder = all_phases(folder), [], [], [], Path(folder)
     for s in settings:
@@ -297,6 +297,12 @@ def results(settings, artifacts, folder):
     for g in GROUPS:  # any two rows, of any kind: what "far apart" means
         some = np.random.default_rng(0).integers(len(kept), size=(4000, 2))
         similar[g]["any two"] = float(np.mean([(wasserstein(kept[a]["shape"], kept[b]["shape"]) / unit)[inside[g]].mean() for a, b in some if a != b]))
+    from .between import tables
+    keys = {(s["task"], s["model"]): s["frame"] for s in settings}
+    between, places, similar["map"] = tables({k: metrics[k].to_numpy(float) for k in keys}, names, {k: found[k][0] for k in keys}, {
+        k: kinds(f.score.to_numpy(), found[k][0]) for k, f in keys.items()}, {k: f.step.to_numpy() for k, f in keys.items()}, unit)
+    between.to_parquet(folder / "graph_between.parquet", index=False)
+    places.to_parquet(folder / "graph_map.parquet", index=False)
     rows = pd.concat(rows, ignore_index=True)
     dips = []
     for s in settings:

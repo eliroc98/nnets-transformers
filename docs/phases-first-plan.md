@@ -27,6 +27,7 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 - [x] **1b. Robustness of the phases,** before any graph metric is used. Asked for by the user on 29 December 2026; moved forward from step 5.
 - [x] **2. Fix the test in advance:** seven metrics, task-swap null and controls. Agreed on 29 December 2026.
 - [x] **3. Describe the phases:** distribution of all 64 metrics in every phase, compared between phases, sizes and tasks; plus the test of task-specific links.
+- [x] **3b. Similarity of graphs within and across phases.** Asked for by the user on 29 December 2026, before the hub analysis.
 - [ ] **4. Hubs:** turnover, composition by component type, and which components stay hubs.
 - [ ] **5. Robustness of the graph results:** very short phases, then other thresholds, replacements and scores.
 - [ ] **6. Paper:** rewrite the research questions and report held-out R² beside adjusted R². `paper/main.tex` also still describes the old RBF penalty and log offset.
@@ -145,6 +146,25 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Are the cuts special for the graph?** Compared with the same windows moved slightly earlier and later: 0.52 for level and overlap (0.5 expected from drift). So no sign that the graph jumps at the cuts, but only 7 cuts, at steps 15,000 to 60,000, have room for this. The early ones, where most changes happen, cannot be checked. A first version with random places was dropped: it favoured early cuts.
 - **Limits:** the phase before the main rise is mostly close to initialization, so its change also contains "trained against untrained". Hub turnover before step 1,000 is not comparable with later, because checkpoints are closer together.
 
+### Step 3b result: how similar are graphs within a phase, and across phases? (29 December 2026)
+Mean Wasserstein distance over all 64 metrics between different tasks of the same size (size changes the graph most). Diagonal: same kind of phase.
+
+| | Start | Fast rise | Slow rise | Plateau | Fall |
+|---|---|---|---|---|---|
+| Start | **0.30** | 0.89 | 1.06 | 1.09 | 1.11 |
+| Fast rise | | **0.58** | 0.70 | 0.79 | 0.78 |
+| Slow rise | | | **0.35** | 0.38 | 0.47 |
+| Plateau | | | | **0.33** | 0.47 |
+| Fall | | | | | **0.53** |
+
+- **Extra distance** = distance between two kinds minus the mean of their diagonals; 0 means they cannot be told apart. Start against the rest: 0.45 to 0.77. Fast rise against later kinds: 0.22 to 0.33. Among slow rise, plateau and fall: 0.03 to 0.04 (only slow rise against plateau has an interval above 0: 0.01 to 0.06).
+- **So the graph has three states: start, fast rise, afterwards.** After the fast rise it hardly depends on what the score does.
+- **Fast rise graphs are the least alike** (0.58), mostly in hub turnover (0.89).
+- **Not an effect of short phases:** 4 late checkpoints in a row are only 0.04 from whole late phases; the fast rise is 0.33 from them.
+- **Control:** giving each task the phases of another task of the same model separates the graphs equally well (for example 0.34 instead of 0.33 for fast rise against plateau). The states follow the training of the model, not the learning of the particular task. The control is weak early on, because tasks of a model rise at nearly the same steps.
+- Hub turnover at the start is not comparable with later: those checkpoints are much closer together.
+- Code: `between.py`, `between_page.py`; checks in `step3b/`.
+
 ### Rule version 8: one score for the whole split (29 December 2026)
 The user's definition: a good phase has **one steepness (with its direction) and one noise level**; add up the error over the phases and penalise the number of phases.
 
@@ -164,6 +184,7 @@ The user's definition: a good phase has **one steepness (with its direction) and
 - Version 8 is not better on plain held-out error: it spends cuts on changes of noise, which that error ignores. The simulated curves have straight phases, as the method assumes.
 - **Phases:** 119 firm cuts, 45 zones, 9 dropped; 214 phases, 3 to 6 per setting; 46 settings learned, as before.
 - **Robustness:** 140 of 164 cuts pass both checks: 89 of 91 firm cuts up to step 8,000, 24 of 28 later firm cuts, 27 of 45 zones. Late cuts depend on the density of checkpoints: with every other checkpoint 40% return. Margin finds 88% of all cuts, accuracy 67% (4 tasks; 31% of the later ones).
+- **Decided by the user:** phases that differ only in noise stay separate.
 - **Two phases of the same kind in a row** (19 cases, 14 of them plateaus) differ mostly in noise: in 13 of the 14 plateau pairs the second is steadier.
 - **Direction:** 3 of 104 long phases still contain a turn that a separate test finds, all in induction plateaus (410M, and both of 2.8B); too weak to pay for a cut.
 
@@ -255,6 +276,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **How are the phases found, and can we trust them?** The score against the number of cuts for one setting, every check of every cut, the robustness over all settings, and the comparison with other methods (asked for by the user).
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
+- [x] **How similar are graphs within a phase, and across phases?** A map of all settings and phases, one panel per kind, and kind × kind grids of distances per metric category.
 - [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
@@ -272,6 +294,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 
 ## Log
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
+- **29 December 2026, step 3b:** similarity within and across phases, new page. Log `logs/phases-graph/20261229T170721-e2cc5f10f8/`.
 - **29 December 2026, rule version 8, page on the splits and full rerun.**
 - **29 December 2026, rule version 7, held-out measure, PELT comparison and full rerun:** logs `logs/phases-feasibility/20261229T152033-370ee85759/` and `logs/phases-graph/20261229T152237-726e260ee5/`.
 - **29 December 2026, Wasserstein distance on both graph pages:** log `logs/phases-graph/20261229T150233-cf14a2263b/`.

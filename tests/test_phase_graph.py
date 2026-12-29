@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
+from nnets_transformer.phases.between import tables
 from nnets_transformer.phases import graph_page
 from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, spread, wasserstein
 
@@ -77,6 +78,21 @@ class Graph(unittest.TestCase):
         self.assertAlmostEqual(out[False, "same"]["distance"], .5)
         self.assertAlmostEqual(out[False, "over 50x"]["distance"] - out[True, "over 50x"]["distance"], .5)
         self.assertEqual(sum(v["pairs"] for v in out.values()), 190)
+
+    def test_between_kinds(self):
+        rng, metrics, names = np.random.default_rng(0), {}, ["num_edges", "active_nodes"]
+        phases, labels = [(0, 40), (40, 80), (80, 119)], ["Start", "Slow rise", "Plateau"]
+        for size, m in enumerate(("m1", "m2", "m3")):
+            for t in "abc":
+                metrics[t, m] = rng.normal(size=(120, 2)) + 5 * size + np.r_[np.zeros(40), np.full(80, 3)][:, None]
+        every = lambda v: {k: v for k in metrics}
+        table, places, _ = tables(metrics, names, every(phases), every(labels), every(np.arange(120)), np.ones(2), swaps=3, draws=20)
+        d = table[table.group == "All metrics"].set_index(["a", "b"])
+        self.assertAlmostEqual(d.extra["Start", "Plateau"], 3 - d.distance["Start", "Start"], delta=.3)
+        self.assertLess(abs(d.extra["Slow rise", "Plateau"]), .08)
+        self.assertAlmostEqual(d.swapped["Start", "Plateau"], d.extra["Start", "Plateau"], delta=.1)
+        self.assertEqual((len(places), d.pairs["Start", "Start"], d.pairs["Start", "Plateau"]), (27, 9, 18))
+        self.assertTrue(np.isnan(d.distance["Fall", "Fall"]))
 
     def test_wasserstein(self):
         from scipy.stats import wasserstein_distance

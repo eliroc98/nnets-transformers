@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
 from .rule import describe, phases, refits, stretches, transitions
-from . import graph_page, splits_page
+from . import between_page, graph_page, splits_page
 from .uncertain import content
 
 FLAT, RISING, FALLING, FASTEST = (185, 188, 200), (217, 72, 15), (29, 43, 216), .15
@@ -117,10 +117,12 @@ def build(settings, cuts):
                "exact step is uncertain. Cuts that may not exist are left out; see the other tab.", style=dict(color="#5c5f6b"))])
     third, fourth, register = graph_page.build(settings, Path(cuts).parent, TASKS, position, FONT)
     fifth, register_splits = splits_page.build(settings, Path(cuts).parent, TASKS, position, AXIS, FONT)
+    sixth, register_between = between_page.build(Path(cuts).parent, TASKS, graph_page.COLORS, FONT)
     app.layout = html.Main([dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
                                       dcc.Tab(fifth, label="How the splits are found", value="splits"),
                                       dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain"),
                                       dcc.Tab(third, label="The graph in each phase", value="graph"),
+                                      dcc.Tab(sixth, label="Similarity between phases", value="between"),
                                       dcc.Tab(fourth, label="Similarity between settings", value="similarity")],
                                      id="tab", value="phases", persistence=True)],
         style=dict(maxWidth=1400, margin="auto", padding=24, fontFamily=FONT["family"], color=FONT["color"]))
@@ -147,4 +149,5 @@ def build(settings, cuts):
         return content(cuts, settings, TASKS, FONT) if tab == "uncertain" else None
     register(app)
     register_splits(app)
+    register_between(app)
     return app
