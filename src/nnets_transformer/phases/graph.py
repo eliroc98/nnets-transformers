@@ -1,6 +1,6 @@
 """Step 3: the distribution of every graph metric in every phase, and whether sizes and tasks change alike.
 
-Phases come from the score only (solid cuts). For a metric and two phases: level is the median, overlap is how often a
+Phases come from the score only (all 127 cuts). For a metric and two phases: level is the median, overlap is how often a
 value of the later phase exceeds one of the earlier (from -1, always lower, to 1, always higher), spread is the
 standard deviation around the phase's own straight line."""
 import glob
@@ -41,6 +41,16 @@ def load(artifacts, settings):
             raise ValueError(f"Graph metrics and scores do not match: {s['task']}, {s['model']}")
         out[s["task"], s["model"]] = pd.DataFrame({n: x[n].bfill().ffill().fillna(0.) if n in x else 0. for n in names}, index=x.index)
     return out, names
+
+
+def all_phases(results):
+    """{(task, model): ([(first, end)], [whether the cut before each phase failed a robustness check])} with every firm or moving cut."""
+    checked = pd.read_csv(Path(results) / "robustness/cuts.csv")
+    weak, out = set(checked[~checked.solid][["task", "model", "at"]].itertuples(index=False, name=None)), {}
+    for c in json.loads((Path(results) / "cuts.json").read_text()):
+        key = c["task"], c["model"]
+        out[key] = [tuple(p) for p in c["stretches"]], [False, *((*key, t["at"]) in weak for t in c["transitions"] if t["kind"] != "merged")]
+    return out
 
 
 def solid_phases(results, settings):
@@ -163,11 +173,14 @@ GROUPS = ["All metrics", "Topology", "Hub turnover", "Hub composition"]
 
 
 KINDS = ["Start", "Fast rise", "Slow rise", "Plateau", "Fall"]
+UNCLEAR = "Unclear start"
+CHANGE = .25  # a start may change the fitted score by this share of its range; real ones reach .14, the only exception .71
 FAST = .068  # share of the fitted score range gained per checkpoint: middle of the widest gap between all rising phases
 
 
 def kinds(score, phases, fast=FAST):
-    """What the score does in each phase. "Start" is everything before the fast rise or, without one, a flat first phase."""
+    """What the score does in each phase. "Start" is everything before the fast rise or, without one, a flat first phase.
+    A first phase that is neither, or in which the score already changes a lot, has no separable beginning: "Unclear start"."""
     parts, line = describe(score, sorted({b for _, b in phases[:-1]} | {a for a, _ in phases[1:]}))
     size, out = max(np.ptp(line), 1e-12), []
     for a, b in phases:
@@ -175,11 +188,15 @@ def kinds(score, phases, fast=FAST):
         rate = (line[b] - line[a]) / (b - a) / size
         out.append({"flat": "Plateau", "falling": "Fall"}.get(way) or ("Fast rise" if rate > fast else "Slow rise"))
     first = out.index("Fast rise") if "Fast rise" in out else int(out[0] == "Plateau")
-    return ["Start"] * first + out[first:]
+    moves = out[0] != "Plateau" and np.ptp(line[phases[0][0]:phases[0][1] + 1]) > CHANGE * size
+    out[:first] = ["Start"] * first
+    if out[0] != "Start" or moves:
+        out[0] = UNCLEAR
+    return out
 
 
 def pooled(values, phases, labels):
-    """One row per kind: quantiles over all checkpoints of the phases of that kind."""
+    """One row per kind (not for unclear starts): quantiles over all checkpoints of the phases of that kind."""
     for kind in KINDS:
         at = [p for p, k in zip(phases, labels) if k == kind]
         if at:
@@ -204,18 +221,19 @@ def correlation(profile):
 def results(settings, artifacts, folder):
     """Write graph_series, graph_phases and graph_kinds (parquet) and graph_similarity.json, which the dashboard pages read."""
     metrics, names = load(artifacts, settings)
-    phases, series, rows, kinded, folder = solid_phases(folder, settings), [], [], [], Path(folder)
+    found, series, rows, kinded, folder = all_phases(folder), [], [], [], Path(folder)
     for s in settings:
         key = s["task"], s["model"]
         x, steps = metrics[key].to_numpy(float), s["frame"].step.to_numpy()
         series.append(metrics[key].assign(step=steps, score=s["frame"].score.to_numpy(), task=key[0], model=key[1]).reset_index(drop=True))
-        labels = kinds(s["frame"].score.to_numpy(), phases[key])
-        for r in distributions(x, phases[key]):
+        phases, weak = found[key]
+        labels = kinds(s["frame"].score.to_numpy(), phases)
+        for r in distributions(x, phases):
             rows.append(pd.DataFrame(dict(metric=names, **{k: r[k] for k in (*QUANTILES, "spread")})).assign(
                 task=key[0], model=key[1], phase=r["phase"], first=r["first"], end=r["end"], first_step=int(steps[r["first"]]),
-                end_step=int(steps[r["end"]]), checkpoints=r["checkpoints"], kind=labels[r["phase"] - 1]))
-        for kind, n, q in pooled(x, phases[key], labels):
-            when = ", ".join(f"{steps[a]:,} to {steps[b]:,}" for (a, b), k in zip(phases[key], labels) if k == kind)
+                end_step=int(steps[r["end"]]), checkpoints=r["checkpoints"], kind=labels[r["phase"] - 1], weak=weak[r["phase"] - 1]))
+        for kind, n, q in pooled(x, phases, labels):
+            when = ", ".join(f"{steps[a]:,} to {steps[b]:,}" for (a, b), k in zip(phases, labels) if k == kind)
             kinded.append(pd.DataFrame(dict(metric=names, **dict(zip(QUANTILES, q)))).assign(task=key[0], model=key[1], kind=kind, checkpoints=n, steps=when))
     kinded = pd.concat(kinded, ignore_index=True)
     rows, similar = pd.concat(rows, ignore_index=True), {}

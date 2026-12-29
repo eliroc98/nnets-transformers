@@ -38,6 +38,9 @@ class Graph(unittest.TestCase):
         score = np.r_[np.linspace(0, .03, 10), np.linspace(.1, .8, 5), np.linspace(.8, 1, 35), np.full(30, 1.)] + noise
         self.assertEqual(kinds(score, [(0, 9), (9, 14), (14, 49), (49, 79)]), ["Start", "Fast rise", "Slow rise", "Plateau"])
         self.assertEqual(kinds(1 - score, [(0, 9), (9, 14), (14, 49), (49, 79)])[1:], ["Fall", "Fall", "Plateau"])
+        self.assertEqual(kinds(score[9:], [(0, 40), (40, 70)])[0], "Unclear start")
+        dip = np.r_[np.linspace(.5, .3, 16), np.linspace(.35, .6, 5), np.full(40, .6)] + noise[:61]
+        self.assertEqual(kinds(dip, [(0, 15), (15, 20), (20, 60)]), ["Unclear start", "Fast rise", "Plateau"])
         self.assertEqual(kinds(noise, [(0, 40), (40, 79)]), ["Start", "Plateau"])
 
     def test_slowing_drift_is_not_special_but_a_step_is(self):
@@ -76,7 +79,7 @@ class Graph(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             pd.DataFrame(dict(num_edges=np.arange(30.), step=steps, score=.5, task="ioi", model="m")).to_parquet(Path(folder) / "graph_series.parquet")
             rows = pd.DataFrame(dict(metric="num_edges", task="ioi", model="m", phase=[1, 2], kind=["Start", "Slow rise"], first=[0, 15],
-                                     end=[10, 29], first_step=[0, 15000], end_step=[10000, 29000]))
+                                     end=[10, 29], weak=[False, True], first_step=[0, 15000], end_step=[10000, 29000]))
             for name in ("phases", "kinds"):
                 rows.to_parquet(Path(folder) / f"graph_{name}.parquet")
             (Path(folder) / "graph_similarity.json").write_text(json.dumps({}))
@@ -87,7 +90,7 @@ class Graph(unittest.TestCase):
                     return lambda f: calls.setdefault(output.component_id, f)
             graph_page.build([dict(task="ioi", model="m")], folder, {}, float, {})[2](App())
             shapes = calls["g-ridges"]("m")[0].children.figure.layout.shapes
-        self.assertEqual(sorted((s.x0, s.x1) for s in shapes), [(0, 10000), (10000, 15000), (15000, 29000)])
+        self.assertEqual(sorted((s.x0, s.x1) for s in shapes), [(0, 10000), (10000, 10000), (10000, 15000), (15000, 15000), (15000, 29000)])
 
 
 if __name__ == "__main__":

@@ -69,7 +69,7 @@ Share of the 127 cuts (102 firm, 25 zones) found again within 3 checkpoints:
 - **Not independent evidence for early cuts:** the cuts of another task of the same model fall within 3 checkpoints of an early firm cut 87% of the time, since all tasks learn then. For later firm cuts it is 16%, for later zones 23%.
 - **Threshold and replacement** cannot change the phases: the score comes from the model without any intervention. It is the same under all six replacements (differences up to 0.0015 in one, with the same cuts).
 - Files: `artifacts/phases-first-20261229/robustness/` in the main checkout; `cuts.csv` lists every cut.
-- **Proposed use:** main test on the solid cuts, with the other 17 merged; repeat with all 127.
+- **Use (changed by the user, 29 December 2026):** all 127 cuts, 177 phases, with the 17 less robust ones marked. Merging those 17 hid real phases in 12 settings, 8 of them in 14M, 31M and 70M: 14M gendered pronoun became one flat phase explaining 0% of its curve, against 70% with its cuts. The test with 110 solid cuts and the main rise comparison below were made before this change.
 
 Earlier versions, in `artifacts/phases-first-20261229/` (main checkout): 1 (10% to 90% of the gain), 2 (fixed minimum rise, end at 90%), 3 (trend test for the start, stability test for the end), 4 (steep, slow, late in a fixed order). All imposed a recipe; 3 also called slow, noisy rises finished too early.
 
@@ -148,22 +148,24 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 ### Every phase, matched by what the score does in it (user, 29 December 2026)
 The before/after main rise views were replaced on the dashboard; the results above stay as a record. Matching by phase number was tried first and dropped: in 7 small-model settings phase 1 lasts to step 10,000 or beyond.
 
-**Kinds** (`graph.kinds`, from the score only): *start* (everything before the fast rise or, without one, a flat first phase), *fast rise*, *slow rise*, *plateau* (flat), *fall*. Fast means more than 6.8% of the setting's fitted score range per checkpoint, the middle of the widest gap between all rising phases. With it, 40 settings have exactly one fast rise and 10 have none; phases before it change the score by at most 14% of its range. Phases of the same kind in one setting are pooled.
+**Kinds** (`graph.kinds`, from the score only): *start* (everything before the fast rise or, without one, a flat first phase), *fast rise*, *slow rise*, *plateau* (flat), *fall*. Fast means more than 6.8% of the setting's fitted score range per checkpoint, inside the widest gap between all rising phases. 41 settings have exactly one fast rise, 9 have none. Phases of the same kind in one setting are pooled.
+
+**Unclear start:** 7 first phases whose beginning cannot be separated from what follows (14M gendered pronoun and greater-than, 31M greater-than, 70M IOI, greater-than and SVA, 160M SVA). They stay in the ridge plot and are left out of the similarity.
 
 **Similarity:** the 5%, 25%, 50%, 75% and 95% quantiles of the 64 metrics, each centred and scaled over all rows (otherwise low quantiles below high ones would make everything look alike), then rank correlation between two settings.
 
 | Kind | Settings | Same size | Same task | Neither |
 |---|---|---|---|---|
-| Start | 43 | 0.78 | 0.49 (p 0.08) | 0.48 |
-| Fast rise | 40 | 0.40 | 0.30 (p < 0.001) | 0.16 |
-| Slow rise | 40 | 0.62 | 0.26 (p 0.06) | 0.25 |
-| Plateau | 13 | 0.80 | 0.44 (p 0.07) | 0.37 |
-| Fall | 14 | 0.47 | 0.25 (p 0.30) | 0.16 |
+| Start | 43 | 0.81 | 0.55 | 0.53 |
+| Fast rise | 41 | 0.41 | 0.30 | 0.15 |
+| Slow rise | 38 | 0.68 | 0.34 | 0.31 |
+| Plateau | 17 | 0.67 | 0.34 | 0.29 |
+| Fall | 19 | 0.58 | 0.26 | 0.20 |
 
-- **Size** counts in every kind (p at most 0.002), most of all for topology (0.64 to 0.94).
-- **Task** counts clearly only in the fast rise. It is not only timing: adjusting for size and for when the rise happens, it is still +0.08 (p 0.001); among different sizes with rises at nearly the same steps, 0.38 with the same task against 0.27 (`step3/fast_rise_timing.py`). Found by looking, and 35 of the 40 fast rises have only 3 or 4 checkpoints, so treat it as a lead to confirm at other thresholds and replacements.
-- **Slow rise, plateau and fall are alike to each other** (0.23 to 0.34) and opposite to the start (-0.27 to -0.38): the graph follows how far training is more than what the score does.
-- **The cut for "fast"** at 1.6%, 4% or 10% gives the same picture. The slow rise is the most sensitive: same task has p 0.005 to 0.05 there, but the difference stays at 0.02 or less.
+- **Size** counts in every kind (p < 0.001), most of all for topology (0.75 to 0.92).
+- **Task** is above chance in every kind (p 0.001 to 0.04), but the difference from "neither" is 0.02 to 0.06, except in the fast rise: 0.15. That one is not only timing: adjusted for size and for when the rise happens it is +0.08 (p 0.001); among different sizes rising at nearly the same steps, 0.40 with the same task against 0.29. Found by looking, and 35 of the 41 fast rises have only 3 or 4 checkpoints: a lead to confirm at other thresholds and replacements.
+
+**The 64-metric task-swap test on all 127 cuts** (`step3/all_cuts_late.txt`): over all phases nothing passes at any threshold (whole set p 0.11 to 0.77). After step 8,000 (41 phases) the whole set has p 0.008 at threshold 0.9 and 0.017 at 0.85, but 0.27 to 0.48 at 0.7, 0.8 and 0.95; number of edges passes the correction only at 0.9 (r 0.56). Still a hint that depends on the threshold, not a finding.
 
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
@@ -187,6 +189,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, all 127 cuts on the graph pages:** log in `logs/phases-graph/`, last run of the day.
 - **29 December 2026, phases matched by what the score does:** log `logs/phases-graph/20261229T143509-55a29c7d7e/`.
 - **29 December 2026, ridge and similarity pages:** log `logs/phases-graph/20261229T142834-b610c71bbb/`.
 - **29 December 2026, step 3 finished:** distributions per phase and their page. Log `logs/phases-graph/20261229T124631-fd72cad114/`.
