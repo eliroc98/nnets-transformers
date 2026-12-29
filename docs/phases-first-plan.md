@@ -24,10 +24,11 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 
 ## Steps
 - [x] **1. Feasibility:** checkpoints per phase in the 50 settings.
+- [x] **1b. Robustness of the phases,** before any graph metric is used. Asked for by the user on 29 December 2026; moved forward from step 5.
 - [ ] **2. Fix the test in advance:** short list of non-duplicate metrics, null and controls. Designed; awaiting agreement.
 - [ ] **3. Describe the phases:** level, trend and volatility of each metric, with size, direction and consistency.
 - [ ] **4. Hubs:** turnover, composition by component type, and which components stay hubs.
-- [ ] **5. Robustness:** the other levels and windows of the rule, trend + volatility cuts, then other thresholds, replacements and scores.
+- [ ] **5. Robustness of the graph results:** very short phases, then other thresholds, replacements and scores.
 - [ ] **6. Paper:** rewrite the research questions and report held-out R² beside adjusted R². `paper/main.tex` also still describes the old RBF penalty and log offset.
 
 **A metric describes training** if its change is consistent across settings and beats both the null and the controls.
@@ -48,6 +49,27 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 - **The time axis matters:** fitted over training steps instead of checkpoints, 78 of the 102 return. On that axis everything before step 1,000 is nearly one point, so the earliest cuts disappear or move.
 - **Simulated curves** (0 to 4 bends, 50 per case): the number is right in 90% to 97% of cases and a cut is invented in 1% to 7%. It is worse, 80% and 15%, when noise is three times larger early in training. In noisy curves about 20% of the bends are missed.
 - **Smooth bends** are approximated by a few lines, so a cut there is a summary, not an event.
+
+## Step 1b result: do the phases hold?
+Share of the 127 cuts (102 firm, 25 zones) found again within 3 checkpoints:
+
+| Check | Found again |
+|---|---|
+| Evidence, shortest phase or dip filter changed | 95% to 99% |
+| Other random refits; refits on 80% of the checkpoints | 99%; 94% |
+| Time in steps instead of checkpoints | 91% |
+| Training stopped at step 100,000 | 90% |
+| Every other checkpoint from step 1,000 | 82% |
+| Noise resampled around the fitted curve, 20 times | 94% |
+| Margin instead of P(correct) | 91% |
+| Accuracy instead of P(correct), 4 tasks (undefined for induction) | 79% |
+
+- **Solid cuts:** 110 of 127 are found in at least 80% of both the method variants and the noise draws. By group: 84 of 88 firm cuts up to step 8,000, 9 of 14 later firm cuts, 17 of 25 zones.
+- **Accuracy** finds the early cuts (96% of firm ones) but only about 40% of the later ones: late changes are often in confidence, not in the number of correct answers.
+- **Not independent evidence for early cuts:** the cuts of another task of the same model fall within 3 checkpoints of an early firm cut 87% of the time, since all tasks learn then. For later firm cuts it is 16%, for later zones 23%.
+- **Threshold and replacement** cannot change the phases: the score comes from the model without any intervention. It is the same under all six replacements (differences up to 0.0015 in one, with the same cuts).
+- Files: `artifacts/phases-first-20261229/robustness/` in the main checkout; `cuts.csv` lists every cut.
+- **Proposed use:** main test on the solid cuts, with the other 17 merged; repeat with all 127.
 
 Earlier versions, in `artifacts/phases-first-20261229/` (main checkout): 1 (10% to 90% of the gain), 2 (fixed minimum rise, end at 90%), 3 (trend test for the start, stability test for the end), 4 (steep, slow, late in a fixed order). All imposed a recipe; 3 also called slow, noisy rises finished too early.
 
@@ -96,6 +118,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, step 1b:** robustness of the phases.
 - **29 December 2026, treatment of cuts and step 2 design:** transition zones, merged cuts, control test. Log `logs/phases-feasibility/20261229T120627-5698779ce4/`.
 - **29 December 2026, rule version 5:** the curve decides the number of phases; support for each cut; results in `settings.csv`, `phases.csv` and `cuts.json`; page of uncertain cuts. Log `logs/phases-feasibility/20261229T114631-79de0cbbdb/`.
 - **29 December 2026, rule version 3:** trend-based start, stability-based end, no minimum rise; debug mode. Log `logs/phases-feasibility/20261229T112413-955587dbde/`.
