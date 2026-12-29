@@ -97,11 +97,94 @@ class RQ1FitQuality(unittest.TestCase):
         self.assertAlmostEqual(contrib["overall_sd"]["density"], .4 / 2 ** .5)
         overall = figures.explained_variance_overall(contrib)
         self.assertEqual(len(overall.data[0].error_x.array), 2)
-        spread = {("a", m): {"num_edges": .1, "density": 50.0} for m in models}
-        figure = figures.explained_variance_grid(contrib, spread, dark=True)
-        self.assertTrue(all(all(math.isfinite(sd) for sd in t.error_x.array) for t in figure.data))
-        self.assertLess(figure.layout.xaxis2.range[1], 6)  # a huge SD does not flatten the bars
-        self.assertIsNone(figures.explained_variance_grid(contrib).data[0].error_x.array)
+
+    def test_relative_weights_split_r2(self):
+        import numpy as np
+        from nnets_transformer.analysis import timeseries as ts
+        from nnets_transformer.dashboard import rq
+        rng = np.random.default_rng(0)
+        a, b = rng.normal(size=(2, 200))
+        x = {"num_edges": a, "active_nodes": a + .3 * b, "pagerank (mean)": rng.normal(size=200), "density": np.ones(200)}
+        y = a - .8 * x["active_nodes"] + rng.normal(size=200)
+        for method in rq.PREWHITEN_METHODS:
+            result = ts.standardized_ols(y, x, method)
+            weights = rq.relative_weights(result, x, method)
+            self.assertEqual(set(weights), set(result["kept"]))  # the constant one has no part
+            self.assertTrue(all(w >= 0 for w in weights.values()))
+            r2 = 1 - np.sum((result["y"] - result["fitted"]) ** 2) / np.sum(result["y"] ** 2)
+            self.assertAlmostEqual(sum(weights.values()), r2, places=6)
+        self.assertEqual(rq.relative_weights(ts.standardized_ols(np.ones(200), x, "none"), x, "none"), {})
+
+    def test_explained_shares_stack_to_100(self):
+        from nnets_transformer.dashboard import figures, rq
+        regression = _regression()
+        for cell in regression["cells"].values():
+            cell["weights"] = {name: .1 for name, t in cell["t"].items() if not math.isnan(t)}
+        data = rq.explained_shares(regression)
+        self.assertNotIn(("c", MODELS[0]), data["settings"])  # constant score: no fit
+        self.assertEqual(data["predictors"], ["num_edges", "pagerank (mean)"])
+        self.assertAlmostEqual(data["settings"]["a", MODELS[0]]["shares"]["num_edges"], 1 / 3)
+        self.assertAlmostEqual(data["settings"]["b", MODELS[0]]["rest"], 1)  # nothing significant
+        for dark in (False, True):
+            figure = figures.explained_variance_grid(data, dark=dark)
+            bars = [trace for trace in figure.data if trace.type == "bar"]
+            for axis in {bar.yaxis for bar in bars}:
+                for i in range(len(MODELS)):
+                    self.assertAlmostEqual(sum(bar.y[i] or 0 for bar in bars if bar.yaxis == axis), 100)
+        names = [*regression["predictors"], *rq.HUB_CHURN_NAMES,
+                 *(rq.hub_comp_name(m, s) for m in rq.CENTRALITY_METRICS for s in figures._SITE_ALIASES)]
+        for dark in (False, True):
+            self.assertEqual(len(set(figures._share_colors(names, dark).values())), len(names))
+        self.assertTrue(figures.explained_variance_grid(rq.explained_shares({**regression, "cells": {}})).layout)
+
+    def test_significant_overlap(self):
+        import numpy as np
+        from nnets_transformer.dashboard import figures, rq
+        def cell(*significant):
+            return {"t": {name: 3.0 if name in significant else (float("nan") if name == "density" else .5)
+                          for name in PREDICTORS}}
+        e, m, d = "num_edges", "pagerank (mean)", "pagerank (median)"
+        regression = {"tasks": ["a", "b"], "models": MODELS[:3], "cells": {
+            ("a", MODELS[0]): cell(e, m), ("b", MODELS[0]): cell(e, d),  # 1 of 3
+            ("a", MODELS[1]): cell(e), ("b", MODELS[1]): cell(e),  # 1 of 1
+            ("a", MODELS[2]): cell(), ("b", MODELS[2]): cell()}}  # undefined, not 0 or 1
+        overlap = rq.significant_overlap(regression)
+        tasks = overlap["task"]
+        self.assertAlmostEqual(tasks["matrix"][1, 0], 2 / 3)
+        self.assertEqual(tasks["n"][1, 0], 2)
+        self.assertTrue(np.isnan(tasks["matrix"][0, 0]))
+        self.assertAlmostEqual(overlap["model"]["matrix"][1, 0], .5)  # {e, m} vs {e}, {e, d} vs {e}
+        # Drawing 1 of 3 twice: the same one with probability 1/3.
+        self.assertAlmostEqual(rq._chance_jaccard({e}, {m}, {e, m, d}, {e, m, d}), 1 / 3)
+        self.assertAlmostEqual(rq._chance_jaccard({e}, {m}, {e}, {m}), 0)
+        figure = figures.significant_overlap_heatmaps(overlap, dark=True)
+        self.assertEqual([np.shape(trace.z) for trace in figure.data], [(1, 1), (2, 2)])
+        self.assertTrue(np.isnan(figure.data[1].z[0][1]))  # only one triangle
+        self.assertIn("expected by chance", figures.significant_overlap_note(overlap))
+
+    def test_shared_sets_match_brute_force(self):
+        import itertools
+        import numpy as np
+        from nnets_transformer.dashboard import figures, rq
+        rng = np.random.default_rng(1)
+        names = rq.HUB_CHURN_NAMES + ["num_edges", "active_nodes"]
+        baskets = [set(rng.choice(names, rng.integers(0, 7), replace=False).tolist()) for _ in range(15)]
+        for size in range(1, 6):
+            counts = {c: sum(b.issuperset(c) for b in baskets) for c in itertools.combinations(sorted(names), size)}
+            best = max(counts.values())
+            expected = {frozenset(c) for c, n in counts.items() if n == best} if best > 1 else set()
+            support, found = rq._best_sets(baskets, size)
+            self.assertEqual((support, {frozenset(f) for f in found}, len(found)), (best if best > 1 else 0, expected, len(expected)))
+        shared = rq.shared_sets(_regression(), draws=20)
+        # Task a: num_edges (+) and mean PageRank (-) are both significant at the four sizes, task b has none.
+        self.assertEqual([(row["size"], row["support"]) for row in shared["rows"]], [(1, 4), (2, 4)])
+        self.assertEqual(shared["n"], 8)
+        pair = shared["rows"][1]["sets"][0]
+        self.assertEqual(pair["signs"], {"num_edges": (4, 0), "pagerank (mean)": (0, 4)})
+        self.assertEqual(pair["settings"], [("a", model) for model in MODELS])
+        text = str(figures.shared_sets_table(shared))
+        self.assertIn("4 of 8", text); self.assertIn("a: 14m, 160m, 1b, 12b", text)
+        self.assertIn("No coefficient", str(figures.shared_sets_table({"n": 0, "rows": []})))
 
     def test_leadlag_rows_follow_the_coefficient_order(self):
         from nnets_transformer.dashboard import figures

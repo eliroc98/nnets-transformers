@@ -4,6 +4,7 @@ Kept out of app.py so the orchestration is testable and the callbacks stay thin.
 through the bounded Repository.select; the heavy per-step aggregation was done offline by
 scripts/build_features.py, so these functions only touch compact trajectories.
 """
+import functools
 import itertools
 import os
 import re
@@ -367,6 +368,24 @@ def _join_hub(steps, y, columns, hub):
     return {"y": y, "columns": columns, "steps": frame.index.tolist()}
 
 
+def relative_weights(result, columns, method):
+    """{kept predictor: its part of R²} of one standardized_ols result, by Johnson's relative weights.
+
+    The predictors are replaced by the closest set of uncorrelated variables, whose parts of R² are
+    unambiguous, and each part is handed back in proportion to the squared correlations between the two
+    sets. Unlike beta * correlation the parts are never negative, so they stack; they sum to the R² of
+    the fit. Empty when nothing was fitted."""
+    kept, y = result["kept"], result["y"]
+    if not kept:
+        return {}
+    design = np.column_stack([ts._standardize(ts.prewhiten(columns[name], method)[:len(y)]) for name in kept])
+    values, vectors = np.linalg.eigh(design.T @ design / len(y))
+    values = np.maximum(values, 0)
+    root = (vectors * np.sqrt(values)) @ vectors.T  # correlation of each predictor with each uncorrelated one
+    beta = np.linalg.pinv(root, hermitian=True) @ (design.T @ y / len(y))
+    return dict(zip(kept, (float(v) for v in root ** 2 @ beta ** 2)))
+
+
 def grid_topology_hub(repository, threshold, replacement, method="ar1", max_lag=10, score="margin"):
     """RQ1b across the grid: one standardized regression of the score on topology, hub turnover AND
     hub composition, plus the per-predictor lead-lag cross-correlation of each predictor with the
@@ -393,6 +412,7 @@ def grid_topology_hub(repository, threshold, replacement, method="ar1", max_lag=
             "coef": dict(zip(result["names"], (float(c) for c in result["coef"]))),
             "t": dict(zip(result["names"], (float(t) for t in result["t"]))),
             "status": dict(zip(result["names"], result.get("status", []))),
+            "weights": relative_weights(result, data["columns"], method),
             "adj_r2": result["adj_r2"], "n": result["n"], "rank": result.get("rank"),
             "init_score": float(finite[0]) if finite.size else float("nan"),
             "final_score": float(finite[-1]) if finite.size else float("nan")}
@@ -556,12 +576,11 @@ def fit_vs_factors(fits, score, method, threshold, replacement):
     return out
 
 
-def coefficient_contributions(grid, top=12):
+def coefficient_contributions(grid):
     """Pratt decomposition of each setting's explained variance: contribution_i = standardized beta_i *
     corr(x_i, score), which sums to the setting's R². Uses the grid's lag-0 cross-correlations as the
     zero-order correlations. Returns {"overall": [(predictor, mean contribution)] ordered by
-    contribution, "overall_sd": {predictor: SD over settings}, "per_setting": {(task, model): [(predictor, contribution)] top `top` by |value|]},
-    "models", "tasks"} — which coefficients explain the most variance, overall and per setting. A
+    contribution, "overall_sd": {predictor: SD over settings}} — which coefficients explain the most variance. A
     predictor left out of a setting's fit contributes 0 there, in both the mean and the SD."""
     regression, crosscorr = grid["regression"], grid["crosscorr"]
     lags = crosscorr.get("lags") or []
@@ -572,14 +591,13 @@ def coefficient_contributions(grid, top=12):
             values = entry["values"]
             correlation[(task, entry["model"], entry["metric"])] = (
                 values[zero] if values and zero < len(values) else float("nan"))
-    per_setting, totals = {}, {}
+    totals = {}
     for (task, model), cell in regression["cells"].items():
         contributions = {}
         for predictor, coef in cell["coef"].items():
             r = correlation.get((task, model, predictor), float("nan"))
             if coef is not None and np.isfinite(coef) and np.isfinite(r):
                 contributions[predictor] = float(coef) * float(r)
-        per_setting[(task, model)] = sorted(contributions.items(), key=lambda item: -abs(item[1]))[:top]
         for predictor, value in contributions.items():
             totals.setdefault(predictor, []).append(value)
     settings = max(1, len(regression["cells"]))
@@ -588,8 +606,157 @@ def coefficient_contributions(grid, top=12):
                      key=lambda item: -item[1])
     overall_sd = {predictor: float(values.std(ddof=1)) if settings > 1 else float("nan")
                   for predictor, values in filled.items()}
-    return {"overall": overall, "overall_sd": overall_sd, "per_setting": per_setting,
-            "models": regression["models"], "tasks": regression["tasks"]}
+    return {"overall": overall, "overall_sd": overall_sd}
+
+
+def _significant(cell):
+    return {name for name, t in cell["t"].items() if np.isfinite(t) and abs(t) > SIGNIFICANT_T}
+
+
+def explained_shares(regression):
+    """Split of each setting's explained variance (R² = 100%) over its significant predictors.
+
+    Returns {"tasks", "models", "predictors": [significant in at least one setting], "settings": {(task,
+    model): {"shares": {significant predictor: fraction of R²}, "rest": fraction of all the others, "coef",
+    "t", "r2", "adj_r2", "n_kept"}}}. Settings without a fit are left out. From a grid_topology_hub regression."""
+    settings = {}
+    for key, cell in regression["cells"].items():
+        weights = cell["weights"]
+        r2 = sum(weights.values())
+        if not weights or not r2 > 0:
+            continue
+        shares = {name: weights[name] / r2 for name in order_predictors(_significant(cell))}
+        settings[key] = {"shares": shares, "rest": max(0.0, 1 - sum(shares.values())), "r2": r2,
+                         "adj_r2": cell["adj_r2"], "n_kept": len(weights),
+                         "coef": {name: cell["coef"][name] for name in shares},
+                         "t": {name: cell["t"][name] for name in shares}}
+    return {"tasks": regression["tasks"], "models": regression["models"], "settings": settings,
+            "predictors": order_predictors(name for cell in settings.values() for name in cell["shares"])}
+
+
+def _chance_jaccard(first, second, kept_first, kept_second):
+    """Expected Jaccard similarity if each fit's significant predictors were drawn at random from the
+    ones it kept, with the same numbers of them (exact, hypergeometric)."""
+    return _chance_jaccard_of_sizes(len(first), len(second), len(kept_first), len(kept_second),
+                                    len(kept_first & kept_second))
+
+
+@functools.lru_cache(maxsize=4096)
+def _chance_jaccard_of_sizes(a, b, kept_a, kept_b, shared):
+    from scipy.stats import hypergeom
+    available = np.arange(min(a, shared) + 1)  # members of the first set that the second fit also kept
+    both = np.arange(min(a, b) + 1)
+    p_available = hypergeom.pmf(available, kept_a, shared, a)
+    p_both = hypergeom.pmf(both[:, None], kept_b, available[None, :], b)
+    return float((both / (a + b - both)) @ p_both @ p_available)
+
+
+def significant_overlap(regression):
+    """Jaccard similarity of the sets of significant predictors, between tasks and between sizes.
+
+    Two tasks are compared at the same size and averaged over the sizes; two sizes are compared on the
+    same task and averaged over the tasks. A pair of fits with no significant predictor at all has no
+    Jaccard similarity and is left out. Signs are ignored. Returns {"task" | "model": {"labels",
+    "matrix", "sd", "chance", "shared" (mean number in common), "n" (pairs averaged)}}, symmetric with
+    NaN on the diagonal."""
+    fitted = {key: (_significant(cell), {name for name, t in cell["t"].items() if np.isfinite(t)})
+              for key, cell in regression["cells"].items()}
+    fitted = {key: value for key, value in fitted.items() if value[1]}
+    out = {}
+    for axis, labels, others in (("task", regression["tasks"], regression["models"]),
+                                 ("model", regression["models"], regression["tasks"])):
+        result = {name: np.full((len(labels), len(labels)), np.nan) for name in ("matrix", "sd", "chance", "shared")}
+        result["n"] = np.zeros((len(labels), len(labels)), dtype=int)
+        for i, j in itertools.combinations(range(len(labels)), 2):
+            rows = []
+            for other in others:
+                keys = [(label, other) if axis == "task" else (other, label) for label in (labels[i], labels[j])]
+                if not all(key in fitted for key in keys):
+                    continue
+                (a, kept_a), (b, kept_b) = (fitted[key] for key in keys)
+                if a | b:
+                    rows.append((len(a & b) / len(a | b), _chance_jaccard(a, b, kept_a, kept_b), len(a & b)))
+            if not rows:
+                continue
+            values, chance, shared = np.array(rows, dtype=float).T
+            for x, y in ((i, j), (j, i)):
+                result["matrix"][x, y], result["chance"][x, y] = values.mean(), chance.mean()
+                result["shared"][x, y], result["n"][x, y] = shared.mean(), len(rows)
+                result["sd"][x, y] = values.std(ddof=1) if len(rows) > 1 else np.nan
+        out[axis] = {"labels": list(labels), **result}
+    return out
+
+
+MAX_SHARED_SIZE = 6  # largest set of coefficients searched for by shared_sets
+SHARED_TIES = 5  # equally frequent sets kept per size
+SHARED_DRAWS = 100  # random redraws behind its chance level
+
+
+def _best_sets(baskets, size, floor=2):
+    """(support, [every set of `size` items contained in that many baskets]) for the highest support, or
+    (0, []) when no set is in at least `floor` baskets. Exact: branches that cannot reach the best
+    support found so far are cut."""
+    masks = {}
+    for index, basket in enumerate(baskets):
+        for item in basket:
+            masks[item] = masks.get(item, 0) | 1 << index
+    items = sorted(masks, key=lambda item: (-masks[item].bit_count(), predictor_key(item)))
+    best, found = floor, []
+
+    def extend(chosen, common, candidates):
+        nonlocal best, found
+        if len(chosen) == size:
+            support = common.bit_count()
+            if support > best:
+                best, found = support, []
+            found.append(tuple(chosen))
+            return
+        options = [(item, common & masks[item]) for item in candidates]
+        options = [(item, mask) for item, mask in options if mask.bit_count() >= best]
+        # Most frequent first, so that a high support is found early and cuts the rest.
+        options.sort(key=lambda option: -option[1].bit_count())
+        for i, (item, mask) in enumerate(options[:len(options) - (size - len(chosen)) + 1]):
+            if mask.bit_count() >= best:
+                extend([*chosen, item], mask, [other for other, _ in options[i + 1:]])
+
+    extend([], (1 << len(baskets)) - 1, items)
+    return (best, found) if found else (0, [])
+
+
+def shared_sets(regression, max_size=MAX_SHARED_SIZE, draws=SHARED_DRAWS):
+    """Frequent-itemset ("market basket") view of the fits: for each set size, the predictors that are
+    significant together in the most settings.
+
+    Returns {"n": fits, "rows": [{"size", "support", "n_sets" (tied at that support), "sets": [the first SHARED_TIES: {"predictors", "settings": [(task, model)],
+    "signs": {predictor: (positive, negative) within those settings}}], "chance", "p"}]}, up to
+    `max_size` or until no set is shared by two settings. "chance" is the mean of the highest support
+    when each fit's significant predictors are redrawn at random from those it kept (same number), and
+    "p" the share of redraws that reach the observed support, counting the observed one."""
+    kept, baskets = {}, {}
+    for key, cell in regression["cells"].items():
+        names = sorted(name for name, t in cell["t"].items() if np.isfinite(t))
+        if names:
+            kept[key], baskets[key] = names, _significant(cell)
+    generator = np.random.default_rng(0)
+    random = [[set(generator.choice(kept[key], len(baskets[key]), replace=False).tolist()) for key in kept]
+              for _ in range(draws)]
+    rows = []
+    for size in range(1, max_size + 1):
+        support, found = _best_sets(list(baskets.values()), size)
+        if not found:
+            break
+        null = [_best_sets(draw, size)[0] for draw in random]
+        sets = []
+        for names in found[:SHARED_TIES]:
+            names = order_predictors(names)
+            settings = [key for key, basket in baskets.items() if basket.issuperset(names)]
+            positive = {name: sum(regression["cells"][key]["coef"][name] > 0 for key in settings) for name in names}
+            sets.append({"predictors": names, "settings": sorted(settings, key=lambda k: (task_key(k[0]), model_size_key(k[1]))),
+                         "signs": {name: (positive[name], len(settings) - positive[name]) for name in names}})
+        rows.append({"size": size, "support": support, "n_sets": len(found), "sets": sets,
+                     "chance": float(np.mean(null)) if null else float("nan"),
+                     "p": (1 + sum(value >= support for value in null)) / (1 + len(null))})
+    return {"n": len(baskets), "rows": rows}
 
 
 def setting_coefficients(regression, threshold, replacement):

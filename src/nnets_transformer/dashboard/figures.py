@@ -4,6 +4,7 @@ Conventions kept visible: unsmoothed values, behavioral and graph quantities in
 separate panels with their own units, step 0 drawn as a labeled initialization
 marker on log axes, and display limits that never alter full-graph metrics.
 """
+import colorsys
 import math
 import re
 import textwrap
@@ -1684,39 +1685,202 @@ def explained_variance_overall(contrib, dark=False, top=24):
     return apply_dark(figure) if dark else figure
 
 
-def explained_variance_grid(contrib, spread=None, dark=False):
-    """Per-setting contribution to explained variance: small multiple (cols = task, rows = size) of each
-    setting's top coefficients by |contribution| (Pratt beta * corr). `spread` ({(task, model): {predictor:
-    SD}}) adds error bars: how much the contribution varies over graph thresholds. Answers which coefficients explain
-    the most variance in each experimental setting."""
-    tasks, models, per_setting = contrib["tasks"], contrib["models"], contrib["per_setting"]
-    if not per_setting or not tasks:
+# Families of the per-setting plot, in stacking order: one hue each, one shade per member.
+_SHARE_FAMILIES = ("Graph size and centrality", "Hub turnover",
+                   *(f"Hub share: {alias}" for alias in _SITE_ALIASES.values()))
+_SHARE_HUES = (.60, .13, .02, .33, .77, .91, .45, .07, .53, .24)
+_SHARE_REST = "not significant (all others)"
+_SHARE_LABEL_MIN = .055  # smallest share of a bar with room for its label
+
+
+def _share_family(name):
+    """(family, short name within it) of a predictor: ('Hub share: attention keys', 'in-strength')."""
+    alias = predictor_alias(name)
+    if name.startswith((f"{HUB_COMP_PREFIX}: ", f"{HUB_CHURN_PREFIX}: ")):
+        family, _, member = alias.rpartition(" (")
+        return family, member.rstrip(")")
+    return _SHARE_FAMILIES[0], alias
+
+
+def _share_label(name):
+    """Label that fits inside a bar: 'K in-closeness' (hub share), 'turnover PageRank', 'med. out-strength'."""
+    family, member = _share_family(name)
+    if family == _SHARE_FAMILIES[0]:
+        return {"active_nodes": "components", "num_edges": "edges"}.get(name, member.replace("Median", "med.").replace("Mean", "mean"))
+    if name.startswith(f"{HUB_CHURN_PREFIX}: "):
+        return f"turnover {member.replace('closeness', 'close.').replace('strength', 'str.')}"
+    return f"{site_label(name.partition('/')[2]).replace('Attn ', '').replace('Embed', 'Emb.')} {member}"
+
+
+def _share_colors(predictors, dark=False):
+    """{predictor: colour}: hue = family, lightness = member. Computed over all members the family can
+    have, so a predictor keeps its colour whatever the selection."""
+    members = {_SHARE_FAMILIES[0]: [*_GRAPH_ALIASES, *(f"{m} ({s})" for m in _CENTRALITY_ALIASES for s in ("mean", "median"))]}
+    low, high = (.42, .82) if dark else (.30, .74)
+    colors = {}
+    for name in predictors:
+        family, _ = _share_family(name)
+        if family in members:
+            order = members[family]
+            index = order.index(name) if name in order else 0
+        else:
+            order = list(_CENTRALITY_ALIASES)
+            metric = name.partition(": ")[2].partition("/")[0]
+            index = order.index(metric) if metric in order else 0
+        hue = _SHARE_HUES[_SHARE_FAMILIES.index(family)] if family in _SHARE_FAMILIES else 0
+        lightness = low + (high - low) * index / (len(order) - 1)
+        rgb = colorsys.hls_to_rgb(hue, lightness, .55)
+        colors[name] = "#%02x%02x%02x" % tuple(round(255 * v) for v in rgb)
+    return colors
+
+
+def explained_variance_grid(data, dark=False):
+    """One row per task, one stacked bar per model size: 100% is the variance explained by that fit (R²),
+    split over its significant predictors, with all the others together in grey on top. `data` is
+    rq.explained_shares. Colours are the same in every bar; the adjusted R² is above each bar."""
+    tasks = [task for task in data["tasks"] if any(key[0] == task for key in data["settings"])]
+    models, settings = data["models"], data["settings"]
+    if not tasks:
         figure = empty("Explained variance per setting", "No fits for this selection.")
         return apply_dark(figure) if dark else figure
-    figure = make_subplots(rows=len(models), cols=len(tasks), column_titles=list(tasks),
-                           row_titles=[_size_label(model) for model in models],
-                           vertical_spacing=min(.035, .9 / max(1, len(models))), horizontal_spacing=.14)
-    for row_index, model in enumerate(models, 1):
-        for col_index, task in enumerate(tasks, 1):
-            items = per_setting.get((task, model)) or []
-            if not items:
+    family = lambda name: _share_family(name)[0]
+    order = [f for f in _SHARE_FAMILIES if any(family(p) == f for p in data["predictors"])]
+    predictors = sorted(data["predictors"], key=lambda p: order.index(family(p)) if family(p) in order else len(order))
+    colors = _share_colors(predictors, dark)
+    labels = [_size_label(model) for model in models]
+    figure = make_subplots(rows=len(tasks), cols=1, row_titles=list(tasks), shared_xaxes=False,
+                           vertical_spacing=min(.035, .5 / len(tasks)))
+    figure.update_annotations(font=dict(family=SANS, size=12))
+    surface = "#1b1813" if dark else "#ffffff"
+    listed = set()
+    for group in order:  # family headings of the legend: entries without a mark
+        first = next(i for i, name in enumerate(predictors) if family(name) == group)
+        figure.add_trace(go.Scatter(x=[None], y=[None], mode="markers", marker=dict(color="rgba(0,0,0,0)"),
+                                    name=f"<b>{group}</b>", legendgroup=group, legendrank=1000 + 2 * first,
+                                    hoverinfo="skip"), row=1, col=1)
+    for row, task in enumerate(tasks, 1):
+        cells = [settings.get((task, model)) for model in models]
+        for name in predictors:
+            shares = [cell["shares"].get(name) if cell else None for cell in cells]
+            if not any(share is not None for share in shares):
                 continue
-            names = [name for name, _ in items][::-1]
-            values = [value for _, value in items][::-1]
-            colors = [PALETTE[0] if value >= 0 else PALETTE[3] for value in values]
-            sds = [((spread or {}).get((task, model)) or {}).get(name, float("nan")) for name in names]
-            figure.add_trace(go.Bar(x=values, y=names, orientation="h", marker_color=colors, showlegend=False,
-                customdata=sds, error_x=_sd_bars(sds) if spread else None,
-                hovertemplate="%{y}<br>contribution to R² %{x:+.3f}"
-                              + (" ± %{customdata:.3f} SD over thresholds" if spread else "") + "<extra></extra>"),
-                row=row_index, col=col_index)
-            figure.update_xaxes(range=_sd_range(values, sds), row=row_index, col=col_index)
-    _theme(figure, "Contribution to explained variance per setting — top coefficients"
-           + (" ± SD over thresholds" if spread else "") + "  (row = size · column = task)")
-    figure.update_yaxes(tickfont=dict(size=8))
-    figure.update_layout(height=max(400, 175 * len(models)), margin=dict(l=40, r=60, t=96, b=40))
-    figure.update_annotations(font=dict(family=SANS, size=11))
+            red, green, blue = (v / 255 for v in _hex_rgb(colors[name]))
+            figure.add_trace(go.Bar(
+                x=labels, y=[None if share is None else 100 * share for share in shares], name=_share_family(name)[1],
+                legendgroup=name, legendrank=1001 + 2 * predictors.index(name), showlegend=name not in listed,
+                marker=dict(color=colors[name], line=dict(color=surface, width=1)),
+                text=[_share_label(name) if share is not None and share >= _SHARE_LABEL_MIN else "" for share in shares],
+                textposition="inside", insidetextanchor="middle", textangle=0, constraintext="none",
+                textfont=dict(size=8.5, color="#ffffff" if .299 * red + .587 * green + .114 * blue < .55 else "#111111"),
+                customdata=[[cell["coef"][name], cell["t"][name], share * cell["r2"]] if share is not None else [None] * 3
+                            for cell, share in zip(cells, shares)],
+                hovertemplate=f"<b>{predictor_alias(name)}</b><br>{task} · %{{x}}<br>%{{y:.1f}}% of the explained variance"
+                              "<br>= %{customdata[2]:.3f} of R²<br>β %{customdata[0]:+.2f} · t %{customdata[1]:+.1f}"
+                              "<extra></extra>"), row=row, col=1)
+            listed.add(name)
+        figure.add_trace(go.Bar(
+            x=labels, y=[None if cell is None else 100 * cell["rest"] for cell in cells], name=_SHARE_REST,
+            legendgroup=_SHARE_REST, legendrank=1, showlegend=row == 1,
+            marker=dict(color="#4a443a" if dark else "#d8d2c6", line=dict(color=surface, width=1)),
+            customdata=[None if cell is None else cell["n_kept"] - len(cell["shares"]) for cell in cells],
+            hovertemplate=f"{task} · %{{x}}<br>%{{customdata}} non-significant predictors together: "
+                          "%{y:.1f}%<extra></extra>"), row=row, col=1)
+        figure.add_trace(go.Scatter(
+            x=labels, y=[101 if cell else 50 for cell in cells], mode="text", showlegend=False, hoverinfo="skip",
+            text=[f"{cell['adj_r2']:.2f}" if cell else "no fit" for cell in cells], textposition="top center",
+            textfont=dict(size=10, color=MUTED), cliponaxis=False), row=row, col=1)
+    _theme(figure, "Share of the explained variance per setting  (row = task · bar = model size · number = adjusted R²)")
+    figure.update_xaxes(type="category", categoryorder="array", categoryarray=labels, showgrid=False)
+    figure.update_yaxes(range=[0, 109], tickvals=[0, 25, 50, 75, 100],
+                         ticktext=["0%", "25%", "50%", "75%", "100%"])
+    figure.update_yaxes(title_text="share of R²", title_font_size=11)
+    figure.update_layout(barmode="stack", bargap=.12, height=max(480, 340 * len(tasks) + 130, 19 * (len(predictors) + len(order)) + 160),
+                         margin=dict(l=60, r=60, t=80, b=40),
+                         legend=dict(traceorder="normal", tracegroupgap=0, groupclick="togglegroup", x=1.05, y=1,
+                                     font=dict(size=10)))
     return apply_dark(figure) if dark else figure
+
+
+def significant_overlap_heatmaps(overlap, dark=False):
+    """Two lower-triangular heatmaps of the mean Jaccard similarity between the sets of significant
+    predictors: task x task (left) and size x size (right), on one colour scale. From rq.significant_overlap."""
+    panels = [("tasks (same size, mean over sizes)", overlap["task"], list(overlap["task"]["labels"]), "sizes"),
+              ("sizes (same task, mean over tasks)", overlap["model"],
+               [_size_label(model) for model in overlap["model"]["labels"]], "tasks")]
+    values = np.concatenate([panel["matrix"][np.isfinite(panel["matrix"])] for _, panel, _, _ in panels])
+    if not len(values):
+        figure = empty("Overlap of significant coefficients", "No pair of settings with significant coefficients.")
+        return apply_dark(figure) if dark else figure
+    figure = make_subplots(rows=1, cols=2, subplot_titles=[title for title, *_ in panels], horizontal_spacing=.12,
+                           column_widths=[.42, .58])
+    for column, (_, panel, labels, unit) in enumerate(panels, 1):
+        matrix = np.where(np.tri(len(labels), k=-1, dtype=bool), panel["matrix"], np.nan)[1:, :-1]
+        extra = np.dstack([panel[name][1:, :-1] for name in ("sd", "chance", "shared", "n")])
+        figure.add_trace(go.Heatmap(
+            z=matrix, x=labels[:-1], y=labels[1:], customdata=extra, coloraxis="coloraxis", xgap=2, ygap=2,
+            hoverongaps=False, text=[["" if np.isnan(v) else f"{v:.2f}" for v in line] for line in matrix],
+            texttemplate="%{text}", textfont=dict(size=11),
+            hovertemplate="%{y} ↔ %{x}<br>Jaccard %{z:.3f} ± %{customdata[0]:.3f} SD<br>by chance %{customdata[1]:.3f}"
+                          "<br>%{customdata[2]:.1f} predictors in common on average<br>"
+                          f"%{{customdata[3]}} {unit} compared<extra></extra>"), row=1, col=column)
+    _theme(figure, "Overlap of the significant coefficients  (Jaccard similarity)")
+    figure.update_xaxes(type="category", showgrid=False)
+    figure.update_yaxes(type="category", showgrid=False, autorange="reversed")
+    figure.update_annotations(font=dict(family=SANS, size=12))
+    scale = _DARK_SCALES["Blues"] if dark else "Blues"
+    figure.update_layout(height=480, margin=dict(l=130, r=20, t=100, b=60),
+                         coloraxis=dict(colorscale=scale, cmin=0, cmax=max(.1, float(values.max())),
+                                        colorbar=dict(title="Jaccard", thickness=12)))
+    return apply_dark(figure) if dark else figure
+
+
+def shared_sets_table(shared, dark=False):
+    """The sets of 1, 2, 3, ... predictors that are significant together in the most settings, as text.
+    From rq.shared_sets."""
+    if not shared["rows"]:
+        return html.Div("No coefficient is significant in two settings or more.", className="note")
+    muted = {"color": MUTED_DARK if dark else MUTED}
+    cell = {"verticalAlign": "top", "textAlign": "left", "padding": "8px 12px 8px 0", "whiteSpace": "normal"}
+
+    def where(settings):
+        by_task = {}
+        for task, model in settings:
+            by_task.setdefault(task, []).append(_size_label(model))
+        return " · ".join(f"{task}: {', '.join(sizes)}" for task, sizes in by_task.items())
+
+    def entry(item):
+        members = []
+        for name in item["predictors"]:
+            positive, negative = item["signs"][name]
+            members += [html.Strong(predictor_alias(name)), html.Span(f" ({positive}+ / {negative}−)", style=muted), " ; "]
+        return html.Div([html.Div(members[:-1]), html.Div(where(item["settings"]), style={**muted, "fontSize": "0.9em"})],
+                        style={"marginBottom": "8px"})
+
+    rows = []
+    for row in shared["rows"]:
+        hidden = row["n_sets"] - len(row["sets"])
+        rows.append(html.Tr([
+            html.Td(row["size"], style=cell),
+            html.Td([entry(item) for item in row["sets"]]
+                    + ([html.Div(f"and {hidden} more equally frequent", style=muted)] if hidden else []), style=cell),
+            html.Td(html.Strong(f"{row['support']} of {shared['n']}"), style={**cell, "whiteSpace": "nowrap"}),
+            html.Td(f"{row['chance']:.1f} (p = {row['p']:.2f})", style={**cell, "whiteSpace": "nowrap"})]))
+    heads = ("Set size", "Coefficients significant together (signs of β) and where", "Settings", "Best set by chance")
+    return html.Table([html.Thead(html.Tr([html.Th(head, style=cell) for head in heads])), html.Tbody(rows)],
+                      className="rq-table", style={"width": "100%"})
+
+
+def significant_overlap_note(overlap):
+    """Mean similarity between tasks and between sizes, next to what random sets of the same sizes give."""
+    parts = []
+    for axis, label in (("task", "Between tasks"), ("model", "Between sizes")):
+        panel = overlap[axis]
+        pairs = np.isfinite(panel["matrix"]) & np.tri(len(panel["labels"]), k=-1, dtype=bool)
+        if pairs.any():
+            weights = panel["n"][pairs]
+            parts.append(f"{label}: mean Jaccard {np.average(panel['matrix'][pairs], weights=weights):.3f}, "
+                         f"{np.average(panel['chance'][pairs], weights=weights):.3f} expected by chance.")
+    return " ".join(parts)
 
 
 def _component_stat_rows(metrics):

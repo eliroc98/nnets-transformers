@@ -88,6 +88,45 @@ HELP_TEXT = {
                 "large and opposite, so read them together. Pooled fits share the same runs, so they are "
                 "not independent samples. 'Hub share' is the fraction of the hubs, ranked by the centrality "
                 "in brackets, that are of that component type."},
+    "reg_ev_grid": {
+        "method": "The topology + hub regressions of the table, at the selected threshold and replacement only. "
+                  "Each bar is one (task, model size) fit and its full height, 100%, is the variance that fit "
+                  "explains (its R²). It is split over the predictors with Johnson's relative weights. "
+                  "Predictors with |t| > 2 have a colour each; all the others are summed in grey.",
+        "how": "The predictors are correlated, so their parts of R² are not unique. Relative weights replace "
+               "them by the closest set of uncorrelated variables, split R² over those, and hand it back "
+               "according to how strongly each predictor correlates with them. The parts are never negative "
+               "and sum to R². The 'overall' plot above uses β × correlation instead, which can be negative, so "
+               "the two rankings can differ.",
+        "read": "A colour is the same predictor in every bar: the hue is its family, the shade the centrality. "
+                "The number above a bar is the adjusted R²: 100% of a small R² is still little, so read it "
+                "first. Compare the coloured height (how much the significant predictors carry) and whether "
+                "the same colours return across sizes and tasks. Significance and share are different things: "
+                "a predictor can be significant with a small share. A large grey part means that the explained "
+                "variance is spread over predictors that are not individually significant, as happens when "
+                "they are correlated. Hover for the exact share, β and t; click a legend entry to hide it "
+                "(the bars then no longer reach 100%)."},
+    "reg_sig_overlap": {
+        "method": "For each fit, the set of predictors with |t| > 2. The Jaccard similarity of two sets is the "
+                  "number of predictors in both divided by the number in either. Left: two tasks compared at "
+                  "the same model size, averaged over sizes. Right: two sizes compared on the same task, "
+                  "averaged over tasks. The table below lists, for sets of 1, 2, 3, ... coefficients, the set that is "
+                  "significant together in the most settings, as in a market basket analysis where a setting is a "
+                  "basket and its significant coefficients are the items. Selected threshold, replacement, score "
+                  "and prewhitening.",
+        "how": "Chance is the similarity expected if each fit's significant predictors were drawn at random "
+               "from those it kept, with the same number of them. A pair of fits without any significant "
+               "predictor has no similarity and is left out of the mean. In the table the search is exact, and "
+               "chance is the count reached by the best set of that size after the same random redraw (mean of "
+               "100 redraws); p is the share of redraws in which it does at least as well as the observed set.",
+        "read": "0 = no predictor in common, 1 = the same set. The colour scale ends at the largest value "
+                "shown, so read the numbers, and compare them with the chance level in the hover and in the "
+                "note. The sign of the coefficients is ignored: a shared predictor can have opposite effects. "
+                "With correlated predictors a low overlap does not prove that different properties matter, "
+                "since significance can move between predictors that carry the same information. In the table, the "
+                "brackets give how often each coefficient is positive and negative in those settings: a set "
+                "shared with mixed signs is not a shared effect. Larger sets are always in fewer settings, "
+                "so compare the count with chance, not with the row above."},
     "reg_best": {
         "method": "The topology + hub regression of this tab, fitted at every replacement × threshold × "
                   "behavioral score. Each outline is one such configuration. The axes are the "

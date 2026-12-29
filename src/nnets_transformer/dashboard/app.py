@@ -371,8 +371,14 @@ def create_app(repository, config, job=None):
                            dcc.Graph(id="reg-ev-overall"),
                            question="Which coefficients explain the most variance in capability, pooled over all settings?"),
                     _panel("reg-ev-grid", "Contribution to explained variance (per setting)",
-                           dcc.Graph(id="reg-ev-grid"),
-                           question="Which coefficients explain the most variance in each experimental setting?"),
+                           _help("reg_ev_grid"), dcc.Graph(id="reg-ev-grid"),
+                           question="How is the explained variance of each experimental setting split over its significant coefficients?"),
+                    _panel("reg-sig-overlap", "Overlap of significant coefficients",
+                           _help("reg_sig_overlap"), dcc.Graph(id="reg-sig-overlap"),
+                           html.Div(id="reg-sig-overlap-note", className="note"),
+                           html.H4("Most shared sets of significant coefficients"),
+                           html.Div(id="reg-shared-sets", className="rq-table-wrap"),
+                           question="Are the same coefficients significant across tasks and across sizes?"),
                     _panel("reg-pairs", "Trajectory consistency across tasks and sizes",
                            _help("metric_pairs"),
                            dcc.RadioItems(id="reg-pairs-scope", inline=True, value="all",
@@ -965,7 +971,9 @@ def create_app(repository, config, job=None):
 
     @app.callback(Output("rqth-liveness", "children"), Output("rqth-table", "children"),
                   Output("rqth-equations", "children"),
-                  Output("reg-ev-overall", "figure"),
+                  Output("reg-ev-overall", "figure"), Output("reg-ev-grid", "figure"),
+                  Output("reg-sig-overlap", "figure"), Output("reg-sig-overlap-note", "children"),
+                  Output("reg-shared-sets", "children"),
                   *selection, Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("rqth-maxlag", "value"), Input("theme", "data"), Input("tabs", "value"))
     @logged("rq_topo_hub")
@@ -977,7 +985,7 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = html.Span("Feature tables are not built for this export yet — run "
                              "scripts/build_features.py (see RQ docs).", className="warn")
-            return note, no_update, no_update, no_update
+            return (note, *[no_update] * 7)
         dark = theme == "dark"
         replacement = selected_replacement(export_id, trajectory_id)
         grid = rq_topo_hub_grid(threshold, replacement, prewhiten, int(max_lag), score, grid_manifests())
@@ -985,6 +993,8 @@ def create_app(repository, config, job=None):
         table = figures.rq1_regression_table(regression, dark=dark)
         equations = figures.rq1_equations(regression, prewhiten, dark=dark)
         ev_overall = figures.explained_variance_overall(rq.coefficient_contributions(grid), dark=dark)
+        ev_grid = figures.explained_variance_grid(rq.explained_shares(regression), dark=dark)
+        overlap = rq.significant_overlap(regression)
         live = regression["live"]
         banner = html.Span(
             f"Grid at threshold {threshold} · ablation {replacement} · {regression['n_settings']} "
@@ -993,12 +1003,13 @@ def create_app(repository, config, job=None):
             f"⚠ Near-empty influence networks on ~{(1-live)*100:.0f}% of checkpoints for ablation "
             f"{replacement} — topology metrics are degenerate here; try zero/noising or mean/noising, "
             f"or another threshold.", className="warn")
-        return banner, table, equations, ev_overall
+        return (banner, table, equations, ev_overall, ev_grid,
+                figures.significant_overlap_heatmaps(overlap, dark=dark), figures.significant_overlap_note(overlap),
+                figures.shared_sets_table(rq.shared_sets(regression), dark=dark))
 
     # Listens to the poll's `disabled`, which reg_fit_factors_view sets once the all-threshold fits behind
     # the SDs are there: drawn at once without them, then again with them.
     @app.callback(Output("reg-fit-quality", "figure"), Output("reg-fit-quality-note", "children"),
-                  Output("reg-ev-grid", "figure"),
                   *selection[:3], Input("score", "value"), Input("rqth-prewhiten", "value"),
                   Input("reg-fit-poll", "disabled"), Input("theme", "data"), Input("tabs", "value"),
                   State("rqth-maxlag", "value"))
@@ -1021,10 +1032,7 @@ def create_app(repository, config, job=None):
         if spread is None:
             note += (" The per-task SDs could not be computed." if "error" in result else
                      " The per-task SDs appear once every threshold is fitted.")
-        ev_grid = figures.explained_variance_grid(
-            rq.coefficient_contributions(grid), result.get("contribution_sd", {}).get((score, prewhiten, replacement)),
-            dark=theme == "dark")
-        return figures.rq1_fit_quality(fit, spread, dark=theme == "dark"), note, ev_grid
+        return figures.rq1_fit_quality(fit, spread, dark=theme == "dark"), note
 
     @app.callback(Output("rqth-coefs", "figure"), Output("rqth-coef-note", "children"),
                   Output("rqth-coef-poll", "disabled"), Output("rqth-lag-dots", "figure"),
