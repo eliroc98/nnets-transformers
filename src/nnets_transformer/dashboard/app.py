@@ -173,6 +173,21 @@ def create_app(repository, config, job=None):
     app.repository = repository
     timings = app.timings = {}
 
+    heavy = threading.RLock()
+
+    def shared(maxsize):
+        """lru_cache for results read from every setting, computed one at a time: requests are served in
+        parallel, and callbacks that need the same grid at once must wait for it instead of repeating it."""
+        def wrap(function):
+            cached = functools.lru_cache(maxsize=maxsize)(function)
+
+            @functools.wraps(function)
+            def inner(*args):
+                with heavy:
+                    return cached(*args)
+            return inner
+        return wrap
+
     def logged(name):
         def wrap(function):
             @functools.wraps(function)
@@ -940,7 +955,7 @@ def create_app(repository, config, job=None):
         banner = figures.missing_banner(missing, replacement, label)
         return tuple(banner if RQ_TABS[active_tab] == prefix else no_update for prefix in RQ_TABS.values())
 
-    @functools.lru_cache(maxsize=8)
+    @shared(maxsize=8)
     def rq1_trends(threshold, replacement, manifests):
         return rq.topology_trends(repository, threshold, replacement)
 
@@ -1149,16 +1164,16 @@ def create_app(repository, config, job=None):
                 figures.best_settings_table(best, labels, dark=dark), note, True)
 
     # Every metric of every setting takes seconds to load, so the two panels below share it.
-    @functools.lru_cache(maxsize=4)
+    @shared(maxsize=4)
     def metric_settings(threshold, replacement, manifests):
         return rq.metric_settings(repository, threshold, replacement)
 
-    @functools.lru_cache(maxsize=8)
+    @shared(maxsize=8)
     def comovement_grid(threshold, replacement, prewhiten, manifests):
         return rq.metric_comovement(repository, threshold, replacement, prewhiten, "all",
                                     settings=metric_settings(threshold, replacement, manifests))
 
-    @functools.lru_cache(maxsize=8)
+    @shared(maxsize=8)
     def pairs_grid(threshold, replacement, axis, prewhiten, manifests):
         return rq.cross_setting_all(repository, threshold, replacement, axis, prewhiten,
                                     settings=metric_settings(threshold, replacement, manifests))
@@ -1216,15 +1231,15 @@ def create_app(repository, config, job=None):
         return current.get("replacement_condition") or current.get("replacement")
 
     # Both read every setting; `manifests` in the key drops results of superseded exports.
-    @functools.lru_cache(maxsize=8)
+    @shared(maxsize=8)
     def rq1_grid(threshold, replacement, prewhiten, max_lag, score, manifests):
         return rq.grid_system(repository, threshold, replacement, prewhiten, max_lag, score=score)
 
-    @functools.lru_cache(maxsize=8)
+    @shared(maxsize=8)
     def rq_topo_hub_grid(threshold, replacement, prewhiten, max_lag, score, manifests):
         return rq.grid_topology_hub(repository, threshold, replacement, prewhiten, max_lag, score=score)
 
-    @functools.lru_cache(maxsize=16)
+    @shared(maxsize=16)
     def threshold_fits(replacement, prewhiten, score, manifests):
         # Reads every setting (seconds); `manifests` in the key drops results of superseded exports.
         return rq.threshold_fits(repository, replacement, (score,), (prewhiten,))
@@ -1233,8 +1248,7 @@ def create_app(repository, config, job=None):
         return tuple((eid, repository.entry(eid)["manifest_sha256"])
                      for eid in rq.latest_full_exports(repository).export_id)
 
-    # The all-configurations search takes tens of seconds and the server handles one request at a
-    # time, so it runs once per set of exports in a background thread that the page polls.
+    # The all-configurations search takes tens of seconds, so it runs once per set of exports in a background thread that the page polls.
     search, search_lock = {}, threading.Lock()
 
     def run_search(result):
@@ -1367,7 +1381,7 @@ def create_app(repository, config, job=None):
         return (turnover, turnover_table, turnover_equations, turnover_cc, scree, composition,
                 composition_table, composition_equations, composition_cc, overlap_fig, members, churn_fig)
 
-    @functools.lru_cache(maxsize=8)
+    @shared(maxsize=8)
     def rq2_trends(threshold, replacement, quantile, manifests):
         return rq.grid_churn_trends(repository, threshold, replacement, quantile)
 
@@ -1390,8 +1404,7 @@ def create_app(repository, config, job=None):
         options = dict(dark=dark, log_x=bool(log_x and "log" in log_x), stats=stats)
         return figures.churn_trend_grid(trends, **options), figures.hub_persistence_grid(trends, **options)
 
-    @app.callback(Output("rq3-phase", "figure"), Output("rq3-grid", "children"),
-                  Output("rq3-joint-grid", "children"), Output("rq3-universal-cut", "figure"),
+    @app.callback(Output("rq3-phase", "figure"), Output("rq3-universal-cut", "figure"),
                   Output("rq3-trend-matrix", "children"),
                   *selection, Input("score", "value"), Input("rq3-signal", "value"), Input("rq3-method", "value"),
                   Input("rq3-states", "value"), Input("log-x", "value"), Input("theme", "data"),
@@ -1405,7 +1418,7 @@ def create_app(repository, config, job=None):
         if not repository.available(export_id, "trajectory_features"):
             note = figures.empty("RQ3 — phases", "Feature tables not built; run scripts/build_features.py")
             note = figures.apply_dark(note) if dark else note
-            return note, [], [], note, html.Div("Feature tables not built.", className="note")
+            return note, note, html.Div("Feature tables not built.", className="note")
         log = bool(log_x and "log" in log_x)
         method_label = rq.PHASE_METHOD_LABELS.get(method, method)
         universal = rq.universal_phases(repository, export_id, trajectory_id, threshold, method, int(k), score=score)
@@ -1423,18 +1436,40 @@ def create_app(repository, config, job=None):
         else:
             phase = figures.rq3_phase_plot(detail["steps"], detail["values"], detail["labels"],
                                            detail["label"], method_label, log, dark)
-        meta = repository.trajectories(export_id).set_index("trajectory_id").loc[trajectory_id]
-        replacement = meta.get("replacement_condition") or meta.get("replacement")
-        grid = rq.grid_phases(repository, threshold, replacement, method, int(k), score=score)
+        return phase, cut, trend
+
+    @shared(maxsize=4)
+    def rq3_signals(threshold, replacement, score, manifests):
+        return rq.grid_signals(repository, threshold, replacement, score)
+
+    @shared(maxsize=8)
+    def rq3_grids(threshold, replacement, method, k, score, manifests):
+        settings = rq3_signals(threshold, replacement, score, manifests)  # kept when only the detector changes
+        return (rq.grid_phases(repository, threshold, replacement, method, k, score=score, settings=settings),
+                rq.grid_phases_joint(repository, threshold, replacement, method, k, score=score, settings=settings))
+
+    # Apart from the plots of the selected setting, which are ready in a second: the grids read every setting.
+    @app.callback(Output("rq3-grid", "children"), Output("rq3-joint-grid", "children"),
+                  *selection[:3], Input("score", "value"), Input("rq3-method", "value"),
+                  Input("rq3-states", "value"), Input("theme", "data"), Input("tabs", "value"))
+    @logged("rq3_grid")
+    def rq3_grid_view(export_id, trajectory_id, threshold, score, method, k, theme, active_tab):
+        if active_tab != "rq3_phases":
+            raise dash.exceptions.PreventUpdate
+        ready(export_id, trajectory_id, threshold)
+        if not repository.available(export_id, "trajectory_features"):
+            return [], []
+        dark = theme == "dark"
+        grid, joint = rq3_grids(threshold, selected_replacement(export_id, trajectory_id), method, int(k), score,
+                                grid_manifests())
         grid_children = [dcc.Graph(figure=figures.rq3_phase_grid_task(
             task, grid["per_task"][task]["rows"], grid["per_task"][task]["steps"],
             grid["method_label"], dark=dark)) for task in grid["tasks"]]
-        joint = rq.grid_phases_joint(repository, threshold, replacement, method, int(k), score=score)
         joint_children = [dcc.Graph(figure=figures.rq3_joint_grid_task(
             task, joint["per_task"][task]["rows"], joint["per_task"][task]["steps"],
             joint["method_label"], dark=dark, coverage=joint["per_task"][task]["coverage"]))
             for task in joint["tasks"]]
-        return phase, grid_children, joint_children, cut, trend
+        return grid_children, joint_children
 
     @app.callback(Output("status-table", "data"), Input("status-interval", "n_intervals"), Input("refresh", "n_clicks"))
     @logged("status")

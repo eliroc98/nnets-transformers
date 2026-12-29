@@ -8,6 +8,7 @@ import functools
 import itertools
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -195,6 +196,18 @@ def latest_full_exports(repository, collection="full"):
 def _representative_trajectory(repository, export_id, replacement):
     """The trajectory in `export_id` for the globally-selected ablation, or None when it has none."""
     return _replacements(repository, export_id).get(replacement)
+
+
+def _each_setting(repository, replacement, read):
+    """[(export row, trajectory id, read(export_id, trajectory_id))] of every setting that has the
+    replacement, in the order of latest_full_exports. Nearly all the time goes into reading files,
+    which runs outside the interpreter lock, so a few settings are read at once."""
+    found = [(row, _representative_trajectory(repository, row.export_id, replacement))
+             for row in latest_full_exports(repository).itertuples()]
+    found = [(row, tid) for row, tid in found if tid is not None]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        values = list(pool.map(lambda item: read(item[0].export_id, item[1]), found))
+    return [(row, tid, value) for (row, tid), value in zip(found, values)]
 
 
 def missing_data(repository, export_id, trajectory_id, threshold, replacement, score):
@@ -395,14 +408,11 @@ def grid_topology_hub(repository, threshold, replacement, method="ar1", max_lag=
     top-k churn of every centrality. standardized_ols drops constant or collinear predictors and
     reports a per-predictor status, so the dashboard shows a coefficient that was excluded because it
     never varied ('constant') rather than silently omitting it. Returns the grid_system-shaped dict."""
-    frame = latest_full_exports(repository)
     cells, names, lives = {}, [], []
     per_task, lags = {}, None
-    for row in frame.itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        if tid is None:
-            continue
-        data = _topology_hub_columns(repository, row.export_id, tid, threshold, score)
+    for row, _, data in _each_setting(
+            repository, replacement,
+            lambda export_id, tid: _topology_hub_columns(repository, export_id, tid, threshold, score)):
         if data is None:
             continue
         lives.append(data["live"])
@@ -776,7 +786,12 @@ def significant_hub_signals(repository, export_id, trajectory_id, threshold, sco
     names whose coefficient is significant (|t| >= alpha, ~95% at the default) in the topology+hub fit.
     Empty when the setting has no fit. RQ3 folds only these into the phase analysis, so a hub signal is
     segmented only where it actually co-moves with capability beyond topology."""
-    data = _topology_hub_columns(repository, export_id, trajectory_id, threshold, score)
+    return _significant_hub(_topology_hub_columns(repository, export_id, trajectory_id, threshold, score),
+                            method, alpha)
+
+
+def _significant_hub(data, method="ar1", alpha=1.96):
+    """significant_hub_signals from the regression inputs of the setting (None: no fit)."""
     if data is None:
         return []
     result = ts.standardized_ols(data["y"], data["columns"], method)
@@ -1068,9 +1083,8 @@ def _metric_columns(repository, export_id, trajectory_id, threshold):
 def metric_settings(repository, threshold, replacement):
     """[{task, model, steps, columns}] with every metric of every setting of the grid."""
     out = []
-    for row in latest_full_exports(repository).itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        data = None if tid is None else _metric_columns(repository, row.export_id, tid, threshold)
+    for row, _, data in _each_setting(repository, replacement,
+                                      lambda export_id, tid: _metric_columns(repository, export_id, tid, threshold)):
         if data is not None:
             out.append({"task": row.task, "model": row.model, **data})
     return out
@@ -1230,9 +1244,8 @@ def topology_trends(repository, threshold, replacement):
     Returns {"metrics": ordered metric names present (from LAG_METRICS), "tasks": ordered tasks,
     "series": {(metric, task): [{"model", "steps", "values"}] sorted by size}, "live": mean live}."""
     series, tasks, lives = {}, set(), []
-    for row in latest_full_exports(repository).itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        data = None if tid is None else _setting_columns(repository, row.export_id, tid, threshold)
+    for row, _, data in _each_setting(repository, replacement,
+                                      lambda export_id, tid: _setting_columns(repository, export_id, tid, threshold)):
         if data is None:
             continue
         lives.append(data["live"])
@@ -1401,20 +1414,15 @@ def _series_grid(repository, threshold, replacement, load, method="difference", 
 
     `mean_name` adds a cell (listed first in `metrics`) correlating the per-checkpoint mean of all
     series with the score. It stays out of the regression, where it is collinear with its parts."""
-    frame = latest_full_exports(repository)
     cells, seen, per_task, lags = {}, [], {}, None
     fits, names = {}, []
-    for row in frame.itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        if tid is None:
-            continue
-        tf = _features(repository, row.export_id, tid, threshold, score)
-        if tf.empty:
-            continue
-        behavioral = tf.set_index("step").oriented_clean_score.dropna()
-        if behavioral.empty:
-            continue
-        series = load(row.export_id, tid)
+
+    def read(export_id, tid):
+        tf = _features(repository, export_id, tid, threshold, score)
+        behavioral = None if tf.empty else tf.set_index("step").oriented_clean_score.dropna()
+        return behavioral, None if behavioral is None or behavioral.empty else load(export_id, tid)
+
+    for row, _, (behavioral, series) in _each_setting(repository, replacement, read):
         if not series:
             continue
         aligned = {}
@@ -1821,12 +1829,11 @@ def all_signals(repository, export_id, trajectory_id, threshold, score="margin",
         return None, {}
     signals = {"behavioral score": data["y"]} if _has_values(data["y"]) else {}
     signals.update(data["columns"])
-    established = significant_hub_signals(repository, export_id, trajectory_id, threshold, score, method)
-    if established:
-        pool = _hub_series(repository, export_id, trajectory_id, threshold)
-        for name in established:
-            if name in pool:
-                signals[name] = pool[name].reindex(data["steps"]).to_numpy(float)
+    pool = _hub_series(repository, export_id, trajectory_id, threshold)
+    design = _join_hub(data["steps"], data["y"], data["columns"], pool) if _has_values(data["y"]) else None
+    for name in _significant_hub(design, method):
+        if name in pool:
+            signals[name] = pool[name].reindex(data["steps"]).to_numpy(float)
     return data["steps"], signals
 
 
@@ -1974,14 +1981,10 @@ def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3, scor
 
     One heatmap per task (rows = model×signal, columns = training step). HMM is just another method
     here, so the chosen detector's result is shown across the whole grid. Change-point detectors are
-    fast; HMM re-fits every signal in every setting, so this is the slow method by design."""
-    frame = latest_full_exports(repository)
+    fast; HMM re-fits every signal in every setting, so this is the slow method by design.
+    `settings` is the result of grid_signals, read here when not given."""
     per_task = {}
-    for row in frame.itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        if tid is None:
-            continue
-        steps, signals = all_signals(repository, row.export_id, tid, threshold, score)
+    for row, tid, (steps, signals) in settings or grid_signals(repository, threshold, replacement, score):
         if not signals:
             continue
         precomputed = hmm_regime_lookup(repository, row.export_id, tid, threshold, k) if method == "hmm" else None
@@ -2002,7 +2005,7 @@ def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3, scor
             "method": method, "method_label": PHASE_METHOD_LABELS.get(method, method), "k": k}
 
 
-def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3, score="margin"):
+def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3, score="margin", settings=None):
     """RQ3 joint-phase grid: ONE shared segmentation fit across all model sizes at once, per (task,
     signal) — the consensus counterpart to grid_phases (which segments each model independently).
 
@@ -2014,14 +2017,10 @@ def grid_phases_joint(repository, threshold, replacement, method="pelt_rbf", k=3
     smaller than the per-model grid (≈170 rows), and cheap enough (~5 tasks × 17 signals) to run live.
 
     Each per-task entry carries `coverage` (models included, common-step count, and any longer runs that
-    were truncated to the intersection) so the honest limits of the joint view are visible."""
-    frame = latest_full_exports(repository)
+    were truncated to the intersection) so the honest limits of the joint view are visible.
+    `settings` is the result of grid_signals, read here when not given."""
     gathered = {}
-    for row in frame.itertuples():
-        tid = _representative_trajectory(repository, row.export_id, replacement)
-        if tid is None:
-            continue
-        steps, signals = all_signals(repository, row.export_id, tid, threshold, score)
+    for row, _, (steps, signals) in settings or grid_signals(repository, threshold, replacement, score):
         if not signals:
             continue
         gathered.setdefault(row.task, []).append({"model": row.model, "steps": list(steps), "signals": signals})

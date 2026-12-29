@@ -982,11 +982,12 @@ def coefficient_distributions(pooled, title, dark=False):
     groups = (("all coefficients", PALETTE[0], .25), (f"significant (|t| > {SIGNIFICANT_T})", PALETTE[1], .4))
     curves = [([], []) for _ in groups]
     hover, hover_x = ([], [], []), np.linspace(-limit, limit, 25)
-    figure, count = go.Figure(), len(coefs)
+    figure, count, labels = go.Figure(), len(coefs), []
 
     def text(column, y, value, color, **kwargs):
-        figure.add_annotation(x=1, xref="paper", xshift=_COEFFICIENT_COLUMNS[column][1], y=y, yref="y", text=value,
-                              showarrow=False, xanchor="right", font=dict(family=SANS, size=11, color=color), **kwargs)
+        # Set together below: add_annotation validates all earlier ones again, half a minute in total.
+        labels.append(dict(x=1, xref="paper", xshift=_COEFFICIENT_COLUMNS[column][1], y=y, yref="y", text=value,
+                           showarrow=False, xanchor="right", font=dict(family=SANS, size=11, color=color), **kwargs))
 
     for index, (name, values) in enumerate(coefs.items()):
         y = count - 1 - index
@@ -1010,6 +1011,7 @@ def coefficient_distributions(pooled, title, dark=False):
         hover[0].extend(hover_x); hover[1].extend([y + .34] * len(hover_x)); hover[2].extend([row] * len(hover_x))
     for column, (heading, _) in enumerate(_COEFFICIENT_COLUMNS):
         text(column, count - .05, heading, MUTED, yanchor="bottom")
+    figure.update_layout(annotations=labels)
     for (label, color, alpha), (x, y) in zip(groups, curves):
         figure.add_trace(go.Scatter(x=x, y=y, mode="lines", line=dict(color=color, width=1.2, simplify=False),
                                     fill="toself", fillcolor=_rgba(color, alpha), name=label, hoverinfo="skip"))

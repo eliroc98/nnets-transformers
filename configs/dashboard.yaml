@@ -5,6 +5,7 @@ cache_root: cache/dashboard  # saved regression fits, so restarts are fast; safe
 host: 127.0.0.1          # use an SSH tunnel for remote access
 port: 8050
 allow_remote: false
+threaded: true           # keep other tabs usable while one is computing; false uses a little less memory
 cache_entries: 12        # bounded table/role cache, keyed by manifest hash (lowered for the memory-tight login node)
 network_max_edges: 300   # display limit only; full-graph metrics are unchanged
 status_attempts: 100

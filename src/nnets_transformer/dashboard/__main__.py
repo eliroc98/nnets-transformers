@@ -86,7 +86,8 @@ def main(argv=None):
                     received["signum"] = signum
                     previous(signum, frame)
                 signal.signal(sig, record)
-            app.run(host=host, port=port, debug=args.debug, use_reloader=False, threaded=False)
+            app.run(host=host, port=port, debug=args.debug, use_reloader=False,
+                    threaded=bool(config.get("threaded", True)))
             if received:
                 raise Interrupted(received["signum"])
     except Interrupted as exc:

@@ -388,8 +388,24 @@ class Repository:
                                  ["threshold", "metric", "step", "type", "fraction"], quantile=quantile)
 
     def _pieces_rows(self, export_id, name, trajectory_id, columns, **equal):
-        return pd.concat([self._select(export_id, name, tid, columns, **equal)
-                          for tid in self.pieces(export_id, trajectory_id)], ignore_index=True)
+        """Rows of all pieces of a trajectory, piece after piece.
+
+        The components table of a joined run is large and not sorted by trajectory, so reading a piece
+        scans all of it: read the pieces together, in one multi-threaded scan."""
+        ids = self.pieces(export_id, trajectory_id)
+        entry = self.entry(export_id)
+        if name != "components" or len(ids) == 1 or plot_directory(entry).is_dir():
+            return pd.concat([self._select(export_id, name, tid, columns, **equal) for tid in ids], ignore_index=True)
+        predicate = ds.field("trajectory_id").isin(ids)
+        if self.excluded_steps(export_id):
+            predicate &= ~ds.field("step").isin(list(self.excluded_steps(export_id)))
+        for column, value in equal.items():
+            if value is not None:
+                predicate &= ds.field(column).isin(value) if isinstance(value, list) else ds.field(column) == value
+        rows = ds.dataset(self._table_path(entry, name), format="parquet").scanner(
+            columns=list(dict.fromkeys(["trajectory_id", *columns])), filter=predicate, batch_size=65536,
+            batch_readahead=4, fragment_readahead=1, use_threads=True).to_table().to_pandas()
+        return pd.concat([rows[rows.trajectory_id == tid][columns] for tid in ids], ignore_index=True)
 
     @staticmethod
     def _hub_sets(rows, quantile):
