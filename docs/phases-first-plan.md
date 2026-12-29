@@ -162,6 +162,15 @@ Mean Wasserstein distance over all 64 metrics between different tasks of the sam
 - **Fast rise graphs are the least alike** (0.58), mostly in hub turnover (0.89).
 - **Not an effect of short phases:** 4 late checkpoints in a row are only 0.04 from whole late phases; the fast rise is 0.33 from them.
 - **Control:** giving each task the phases of another task of the same model separates the graphs equally well (for example 0.34 instead of 0.33 for fast rise against plateau). The states follow the training of the model, not the learning of the particular task. The control is weak early on, because tasks of a model rise at nearly the same steps.
+- **Map** (classical multidimensional scaling of all 188 settings x kinds; first four components, 71% of the variation):
+
+| Component | Share | Explained by phase / size / task | Follows |
+|---|---|---|---|
+| 1 | 39% | 84% / 6% / 3% | training: start, fast rise, afterwards; strength rises, rotary keys and the embedding lose their share of the hubs |
+| 2 | 19% | 10% / 87% / 0% | model size: active nodes, closeness |
+| 3 | 8% | 61% / 6% / 2% | the fast rise: hub turnover |
+| 4 | 4% | 2% / 21% / 2% | nothing clear |
+
 - Hub turnover at the start is not comparable with later: those checkpoints are much closer together.
 - Code: `between.py`, `between_page.py`; checks in `step3b/`.
 
@@ -276,7 +285,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **How are the phases found, and can we trust them?** The score against the number of cuts for one setting, every check of every cut, the robustness over all settings, and the comparison with other methods (asked for by the user).
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
-- [x] **How similar are graphs within a phase, and across phases?** A map of all settings and phases, one panel per kind, and kind × kind grids of distances per metric category.
+- [x] **How similar are graphs within a phase, and across phases?** Every pair of the first four components of the map, all kinds together (user's choice), and kind × kind grids of distances per metric category.
 - [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.

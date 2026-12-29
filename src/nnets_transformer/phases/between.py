@@ -34,16 +34,18 @@ def extra(mean):
     return mean - (own[:, None] + own[None]) / 2
 
 
-def flat_map(points):
-    """(coordinates on two axes, share of the variation they show) that keep the distances between the points as well as possible."""
+def components(points, count=4):
+    """(coordinates on the first `count` components, share of the variation each shows) that keep the distances between the points
+    as well as possible (classical multidimensional scaling)."""
     apart = np.array([np.abs(points - p).mean((1, 2)) for p in points])
     middle = np.eye(len(apart)) - 1 / len(apart)
     size, axes = np.linalg.eigh(-.5 * middle @ apart ** 2 @ middle)
-    return axes[:, [-1, -2]] * np.sqrt(np.maximum(size[[-1, -2]], 0)), float(size[[-1, -2]].sum() / size[size > 0].sum())
+    first = np.arange(len(size))[::-1][:count]
+    return axes[:, first] * np.sqrt(np.maximum(size[first], 0)), [float(v) for v in size[first] / size[size > 0].sum()]
 
 
 def tables(metrics, names, found, labels, steps, unit, swaps=60, draws=500, seed=0):
-    """(distances and extra distances per metric group and pair of kinds, map of all phases, share of variation in the map).
+    """(distances and extra distances per metric group and pair of kinds, components of all phases, share of variation in each).
     `swapped`: the extra distance when every task is given the phases of another task of the same model."""
     rng, use = np.random.default_rng(seed), np.isfinite(unit)
     inside = {g: np.array([g == GROUPS[0] or block(n) == g for n, u in zip(names, use) if u]) for g in GROUPS}
@@ -79,7 +81,7 @@ def tables(metrics, names, found, labels, steps, unit, swaps=60, draws=500, seed
         rows += [dict(group=g, a=KINDS[a], b=KINDS[b], distance=mean[a, b], extra=apart[a, b], low=low[i, a, b], high=high[i, a, b],
                       swapped=swapped[i, a, b], pairs=int(count.get((min(a, b), max(a, b)), 0))) for a in range(len(KINDS)) for b in range(len(KINDS))]
     points = [(m, *v) for m in models for v in own[m]]
-    xy, share = flat_map(np.array([p[3] for p in points]))
+    place, share = components(np.array([p[3] for p in points]))
     where = [", ".join(f"{steps[t, m][a]:,} to {steps[t, m][b]:,}" for a, b in at) for m, t, _, _, at in points]
     return pd.DataFrame(rows), pd.DataFrame(dict(kind=[p[2] for p in points], task=[p[1] for p in points], model=[p[0] for p in points],
-                                                 steps=where, x=xy[:, 0], y=xy[:, 1])), share
+                                                 steps=where, **{f"c{i + 1}": v for i, v in enumerate(place.T)})), share

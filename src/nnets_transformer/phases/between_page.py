@@ -1,4 +1,5 @@
 """Page: how alike are graphs within one kind of phase and across kinds. Reads graph_between, graph_map and graph_similarity."""
+from itertools import combinations
 import json
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from plotly.subplots import make_subplots
 from .graph import GROUPS, KINDS
 
 INK, SOFT = "#14110f", "#5c5f6b"
+SYMBOLS = dict(zip(KINDS, ["circle", "diamond", "triangle-up", "square", "x"]))
 SCALE = [[0, "#c92a0c"], [.35, "#ee8a66"], [.7, "#fbdccf"], [1, "#f6f7fa"]]  # red: alike
 MISSING = "No results yet. Run the graph command first."
 
@@ -43,23 +45,36 @@ def grids(table, font):
     return figure
 
 
-def small_maps(points, colors, tasks, font):
-    """The same map once per kind, with that kind in colour; bigger dots are bigger models."""
-    figure = make_subplots(1, len(KINDS), horizontal_spacing=.01, shared_yaxes=True, shared_xaxes=True)
+def maps(points, share, colors, tasks, font):
+    """Every pair of the first four components, all kinds together; bigger dots are bigger models."""
+    pairs = list(combinations(range(1, 5), 2))
+    figure = make_subplots(2, 3, horizontal_spacing=.05, vertical_spacing=.1)
     order = sorted(points.model.unique(), key=lambda m: float(m[7:-1]) * (1000 if m[-1] == "b" else 1))
-    size = points.model.map({m: 5 + 1.3 * i for i, m in enumerate(order)})
-    for c, kind in enumerate(KINDS, 1):
-        at = points.kind == kind
-        figure.add_scatter(x=points.x[~at], y=points.y[~at], mode="markers", marker=dict(size=size[~at], color="#dfe1e8"), hoverinfo="skip", row=1, col=c)
-        d = points[at]
-        figure.add_scatter(x=d.x, y=d.y, mode="markers", marker=dict(size=size[at], color=colors[kind], line=dict(color="white", width=1)), row=1, col=c,
-                           text=[f"{tasks.get(t, t)}, {m}<br>steps {s}" for t, m, s in zip(d.task, d.model, d.steps)], hovertemplate="%{text}<extra>" + kind + "</extra>")
-        figure.add_annotation(x=.5, xref="x domain", y=1, yref="y domain", yanchor="bottom", yshift=6, showarrow=False, text=f"<b>{kind}</b> ({at.sum()} settings)", row=1, col=c)
-    figure.update_xaxes(showticklabels=False, showgrid=False, zeroline=False, showline=True, linecolor="#dfe1e8", mirror=True)
-    figure.update_yaxes(showticklabels=False, showgrid=False, zeroline=False, showline=True, linecolor="#dfe1e8", mirror=True)
-    figure.update_yaxes(range=[points.y.min() - .12, points.y.max() + .12])
-    figure.update_layout(height=300, showlegend=False, font=font, plot_bgcolor="white", margin=dict(l=10, r=10, t=40, b=10))
+    size = points.model.map({m: 5 + 1.1 * i for i, m in enumerate(order)})
+    for n, (i, j) in enumerate(pairs):
+        place = dict(row=n // 3 + 1, col=n % 3 + 1)
+        for kind in KINDS:
+            at = points.kind == kind
+            d = points[at]
+            figure.add_scatter(x=d[f"c{i}"], y=d[f"c{j}"], name=kind, legendgroup=kind, showlegend=n == 0, mode="markers", opacity=.8,
+                               marker=dict(size=size[at], color=colors[kind], symbol=SYMBOLS[kind], line=dict(color="white", width=1)),
+                               text=[f"{tasks.get(t, t)}, {m}<br>steps {v}" for t, m, v in zip(d.task, d.model, d.steps)], hovertemplate="%{text}<extra>" + kind + "</extra>", **place)
+        figure.update_xaxes(title=f"component {i} ({share[i - 1]:.0%})", **place)
+        figure.update_yaxes(title=f"component {j} ({share[j - 1]:.0%})", **place)
+    figure.update_xaxes(showticklabels=False, showgrid=False, zeroline=True, zerolinecolor="#eceef3", showline=True, linecolor="#dfe1e8", mirror=True, title_standoff=6)
+    figure.update_yaxes(showticklabels=False, showgrid=False, zeroline=True, zerolinecolor="#eceef3", showline=True, linecolor="#dfe1e8", mirror=True, title_standoff=6)
+    figure.update_layout(height=860, font=font, plot_bgcolor="white", margin=dict(l=40, r=10, t=40, b=40),
+                         legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", itemsizing="constant"))
     return figure
+
+
+def means(points, share):
+    """How much of each component differs between phases, sizes and tasks."""
+    cell = lambda tag, v: tag(v, style=dict(textAlign="left", padding="4px 24px 4px 0"))
+    part = lambda c, by: points[c].groupby(points[by]).transform("mean").var() / points[c].var()
+    rows = [[f"Component {i}", f"{v:.0%}", *(f"{part(f'c{i}', by):.0%}" for by in ("kind", "model", "task"))] for i, v in enumerate(share, 1)]
+    return html.Table([html.Tr([cell(html.Th, h) for h in ("", "Share of all variation", "Explained by the phase", "Explained by model size", "Explained by the task")]),
+                       *(html.Tr([cell(html.Td, v) for v in row]) for row in rows)], style=dict(margin="6px 0"))
 
 
 def build(folder, tasks, colors, font):
@@ -74,11 +89,12 @@ def build(folder, tasks, colors, font):
         files = [folder / f for f in ("graph_between.parquet", "graph_map.parquet", "graph_similarity.json")]
         if not all(f.exists() for f in files):
             return MISSING
-        share = json.loads(files[2].read_text()).get("map", 0)
+        share = json.loads(files[2].read_text())["map"]
         return [h2("1. The map: do graphs of the same phase sit together?"),
-                html.P("Each dot is the graph of one setting in one kind of phase, described by all metrics. Dots close together are alike. Every panel is the same map with one kind in colour; bigger dots are bigger models."),
-                chart(small_maps(pd.read_parquet(files[1]), colors, tasks, font)),
-                soft(f"Two axes cannot show every distance: these show {share:.0%} of the variation. Use the grids below for exact comparisons."),
+                html.P("Each dot is the graph of one setting in one kind of phase, described by all metrics. Dots close together are alike, and bigger dots are bigger models. Every panel shows two of the first four components. Select a phase in the legend to hide it; double-click to see it alone."),
+                chart(maps(pd.read_parquet(files[1]), share, colors, tasks, font)),
+                means(pd.read_parquet(files[1]), share),
+                soft(f"The four components show {sum(share):.0%} of the variation together. Use the grids below for exact comparisons."),
                 h2("2. The numbers: within and across phases"),
                 html.P("Different tasks of the same model size are compared, because size changes the graph most. Redder is more alike."),
                 chart(grids(pd.read_parquet(files[0]), font)),
