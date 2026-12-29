@@ -1,26 +1,25 @@
-"""Step 1: how many checkpoints each performance phase has, under each way of reading a crossing."""
+"""Step 1: the phases of every setting, and how they depend on the choices in the rule."""
 import pandas as pd
 
-from .rule import CROSSINGS, MIN_CHECKPOINTS, phases, placements
+from .rule import ALPHA, FLAT, MIN_RISE, phases
 
-LIMITS = ((.1, .9), (.05, .95))
+VARIANTS = {"rule": {}, "no minimum rise": dict(min_rise=0.), "flat to 64": dict(flat=64), "flat to 128": dict(flat=128),
+            "flat to 512": dict(flat=512), "level 0.05": dict(alpha=.05), "level 0.001": dict(alpha=.001)}
 
 
 def table(settings):
     rows = []
     for s in settings:
-        steps, edges = s["frame"].step.to_numpy(), s["frame"].num_edges
-        for low, high in LIMITS:
-            for how in CROSSINGS:
-                p = phases(steps, s["frame"].score, how, low, high)
-                row = dict(task=s["task"], model=s["model"], low=low, high=high, crossing=how, checkpoints=len(steps),
-                           **{k: p[k] for k in ("kind", "start", "end", "gain", "peak")})
-                if p["lengths"]:
-                    a, b = p["onset"], p["saturation"]
-                    row.update(onset_step=int(steps[a]), saturation_step=int(steps[b]), before=a, during=b - a,
-                               after=len(steps) - b, placements=placements(p["lengths"]),
-                               live_before=float((edges[:a] > 0).mean()) if a else float("nan"),
-                               three_phases=min(p["lengths"]) >= MIN_CHECKPOINTS,
-                               before_after=min(a, len(steps) - b) >= MIN_CHECKPOINTS)
-                rows.append(row)
+        steps = s["frame"].step.to_numpy()
+        for name, options in VARIANTS.items():
+            p = phases(steps, s["frame"].score, **options)
+            row = dict(task=s["task"], model=s["model"], variant=name, checkpoints=len(steps),
+                       **{"flat_to": FLAT, "alpha": ALPHA, "min_rise": MIN_RISE},
+                       **{k: p[k] for k in ("kind", "baseline", "threshold", "median_after", "rise", "strong")})
+            row.update({"flat_to" if k == "flat" else k: v for k, v in options.items()})
+            if p["start"] is not None:
+                row.update(start_step=int(steps[p["start"]]), before=p["start"], after=len(steps) - p["start"])
+            if p["lengths"]:
+                row.update(settled_step=int(steps[p["settled"]]), rising=p["lengths"][1], settled=p["lengths"][2])
+            rows.append(row)
     return pd.DataFrame(rows)

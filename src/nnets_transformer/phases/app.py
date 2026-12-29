@@ -2,12 +2,11 @@
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
-from .rule import CROSSINGS, phases, smooth
+from .rule import phases
 
-COLORS = {"before": "#b9bcc8", "learning": "#d9480f", "after": "#1d2bd8", "none": "#e9eaf0"}
+COLORS = {"flat": "#b9bcc8", "rising": "#d9480f", "settled": "#1d2bd8", "none": "#e9eaf0"}
 TASKS = {"induction": "Induction", "ioi": "IOI", "greater_than": "Greater-than", "sva": "SVA",
          "gendered_pronoun": "Gendered pronoun"}
-HOW = {"stay": "Crosses and stays above", "sustained": "Stays above for 5 checkpoints", "first": "First time above"}
 FONT = dict(family="Inter, system-ui, sans-serif", size=13, color="#14110f")
 
 
@@ -22,12 +21,21 @@ AXIS = dict(tickvals=[position(t) for t in TICKS], ticktext=[f"{t // 1000}k" if 
             showgrid=True, gridcolor="#eceef3", zeroline=False, title="training step")
 
 
-def overview(settings, task, how):
+def cuts(p, last):
+    """[(phase, first index, last index)] for drawing; one bar when the score never starts to rise."""
+    if p["start"] is None:
+        return [("none", 0, last)]
+    if not p["lengths"]:
+        return [("flat", 0, p["start"]), ("rising", p["start"], last)]
+    parts = [("flat", 0, p["start"]), ("rising", p["start"], p["settled"]), ("settled", p["settled"], last)]
+    return [part for part in parts if part[2] > part[1]]
+
+
+def overview(settings, task):
     rows, figure = [s for s in settings if s["task"] == task], go.Figure()
     for s in rows:
-        steps, p = s["frame"].step.tolist(), phases(s["frame"].step, s["frame"].score, how)
-        cuts = [0, p["onset"], p["saturation"], len(steps) - 1] if p["lengths"] else [0, len(steps) - 1]
-        for name, a, b in zip(("before", "learning", "after") if p["lengths"] else ("none",), cuts, cuts[1:]):
+        steps, p = s["frame"].step.tolist(), phases(s["frame"].step, s["frame"].score)
+        for name, a, b in cuts(p, len(steps) - 1):
             text = f"{s['model']} · {p['kind']}<br>{name if name != 'none' else 'no phases'}: {steps[a]:,} to {steps[b]:,}"
             figure.add_bar(y=[s["model"]], x=[position(steps[b]) - position(steps[a])], base=[position(steps[a])],
                            orientation="h", marker=dict(color=COLORS[name], line=dict(color="white", width=1)),
@@ -37,21 +45,17 @@ def overview(settings, task, how):
     return figure
 
 
-def curve(setting, how):
+def curve(setting):
     frame = setting["frame"]
-    p, x, figure = phases(frame.step, frame.score, how), [position(s) for s in frame.step], go.Figure()
-    if p["lengths"]:
-        cuts = [0, p["onset"], p["saturation"], len(x) - 1]
-        for name, a, b in zip(("before", "learning", "after"), cuts, cuts[1:]):
-            figure.add_vrect(x0=x[a], x1=x[b], fillcolor=COLORS[name], opacity=.13, line_width=0)
-        for share in (.1, .9):
-            figure.add_hline(y=p["start"] + share * p["gain"], line=dict(color="#5c5f6b", dash="dot", width=1))
-    figure.add_scatter(x=x, y=frame.score, name="P(correct)", line=dict(color="#b9bcc8", width=1.5), customdata=frame.step,
+    p, x, figure = phases(frame.step, frame.score), [position(s) for s in frame.step], go.Figure()
+    for name, a, b in cuts(p, len(x) - 1):
+        figure.add_vrect(x0=x[a], x1=x[b], fillcolor=COLORS[name], opacity=.13, line_width=0)
+    figure.add_hline(y=p["threshold"], line=dict(color="#5c5f6b", dash="dot", width=1), annotation_text="threshold",
+                     annotation_position="bottom right")
+    figure.add_scatter(x=x, y=frame.score, name="P(correct)", line=dict(color="#14110f", width=2), customdata=frame.step,
                        hovertemplate="step %{customdata:,}<br>%{y:.3f}<extra></extra>")
-    figure.add_scatter(x=x, y=smooth(frame.score.to_numpy()), name="running median", line=dict(color="#14110f", width=2),
-                       hoverinfo="skip")
     figure.update_layout(height=340, margin=dict(l=60, r=20, t=30, b=45), font=FONT, plot_bgcolor="white", xaxis=AXIS,
-                         yaxis=dict(title="P(correct)", gridcolor="#eceef3"), legend=dict(orientation="h", y=1.12))
+                         yaxis=dict(title="P(correct)", gridcolor="#eceef3"), showlegend=False)
     return figure, p
 
 
@@ -63,26 +67,31 @@ def build(settings):
                                  style=dict(marginRight=18))
     app.layout = html.Main([
         html.H1("When does each model learn the task?", style=dict(fontSize=32, margin="0 0 8px")),
-        html.P("Phases come from P(correct) only: before 10% of the gain, 10% to 90%, and after. No graph metric is used."),
-        html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220)),
-                  dcc.Dropdown(HOW, CROSSINGS[0], id="how", clearable=False, style=dict(width=280))],
+        html.P("A task starts to be learned when P(correct) stays significantly above its flat beginning for 5 checkpoints. "
+               "It has settled at 90% of the way to its final level. No graph metric is used."),
+        html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220))],
                  style=dict(display="flex", gap=12, flexWrap="wrap", margin="12px 0")),
         html.Div([key(n) for n in COLORS]), dcc.Graph(id="overview", config=dict(displayModeBar=False)),
         html.H2(id="title", style=dict(fontSize=22)), html.P(id="note"), dcc.Graph(id="curve", config=dict(displayModeBar=False)),
         html.P("Select a bar to see that model.", style=dict(color="#5c5f6b"))],
         style=dict(maxWidth=1100, margin="auto", padding=24, fontFamily=FONT["family"], color=FONT["color"]))
 
-    @app.callback(Output("overview", "figure"), Input("task", "value"), Input("how", "value"))
-    def _overview(task, how):
-        return overview(settings, task, how)
+    @app.callback(Output("overview", "figure"), Input("task", "value"))
+    def _overview(task):
+        return overview(settings, task)
 
     @app.callback(Output("curve", "figure"), Output("title", "children"), Output("note", "children"),
-                  Input("task", "value"), Input("how", "value"), Input("overview", "clickData"))
-    def _curve(task, how, click):
+                  Input("task", "value"), Input("overview", "clickData"))
+    def _curve(task, click):
         model = click["points"][0]["y"] if click else None
         rows = [s for s in settings if s["task"] == task]
         s = next((s for s in rows if s["model"] == model), rows[-1])
-        figure, p = curve(s, how)
-        counts = "{} checkpoints before, {} during and {} after learning.".format(*p["lengths"]) if p["lengths"] else "No phases."
-        return figure, f"{TASKS.get(task, task)}, {s['model']}", f"{p['kind'].capitalize()}: {p['start']:.2f} to {p['end']:.2f}. {counts}"
+        figure, p = curve(s)
+        note = f"{p['kind'].capitalize()}."
+        if p["start"] is not None:
+            note += (f" Starts at step {int(s['frame'].step[p['start']]):,}; the median rises from {p['baseline']:.3f} to "
+                     f"{p['median_after']:.3f} (threshold {p['threshold']:.3f}).")
+        if p["lengths"]:
+            note += " Checkpoints: {} flat, {} rising, {} settled.".format(*p["lengths"])
+        return figure, f"{TASKS.get(task, task)}, {s['model']}", note
     return app

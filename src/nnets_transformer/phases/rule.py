@@ -1,64 +1,55 @@
-"""Before / learning / after phases of one score curve. Uses the score only, never a graph metric."""
+"""Flat / rising / settled phases of one score curve. Uses the score only, never a graph metric.
+
+Start: the first checkpoint of a run of SUSTAINED that all lie significantly above the flat beginning.
+Learned: the median score from the start on is above that same threshold."""
 import numpy as np
+from scipy.stats import t as student
 
-RULE_VERSION = 1
-EARLY = 512         # checkpoints up to this step give the starting level
-LAST = 10           # this many final checkpoints give the final level
-WINDOW = 5          # running median, in checkpoints
-LEARNED = .1        # smallest gain counted as learning the task
-SMALL = .02         # smallest gain counted as any change
+RULE_VERSION = 2
+FLAT = 256           # checkpoints up to this step are the flat beginning
+ALPHA = .01          # one-sided level of the prediction limit for one new checkpoint
+MIN_RISE = .01       # smallest rise that counts: some flat beginnings have almost no variation at all
+SUSTAINED = 5        # checkpoints in a row
+SETTLED = .9         # the rise ends at this share of the way to the median of the last LAST checkpoints
+LAST = 10
+STRONG = .1          # rise reported as a strong one
 MIN_CHECKPOINTS = 5  # shortest phase that can be described
-CROSSINGS = ("stay", "sustained", "first")
 
 
-def smooth(y, window=WINDOW):
-    """Centred running median; the window shrinks at both ends."""
-    half = window // 2
-    return np.array([np.median(y[max(0, i - half):i + half + 1]) for i in range(len(y))])
+def sustained(above, length=SUSTAINED):
+    """Index of the first of `length` true values in a row, or None."""
+    return next((i for i in range(len(above) - length + 1) if above[i:i + length].all()), None)
 
 
-def crossing(curve, level, how):
-    """Index of the first checkpoint at or above `level`, or None.
-
-    stay: and never below it again; sustained: for WINDOW checkpoints in a row; first: at least once."""
-    above = curve >= level
-    if how == "first":
-        ok = above
-    elif how == "sustained":
-        ok = np.array([above[i:i + WINDOW].all() and i + WINDOW <= len(above) for i in range(len(above))])
-    elif how == "stay":
-        ok = np.logical_and.accumulate(above[::-1])[::-1]
-    else:
-        raise ValueError(f"Unknown crossing: {how}")
-    return int(np.argmax(ok)) if ok.any() else None
+def flat_limit(score, alpha=ALPHA, min_rise=MIN_RISE):
+    """(mean, upper limit) of the flat beginning: a prediction limit for one more checkpoint like these."""
+    n, mean = len(score), float(np.mean(score))
+    if n < 3:
+        raise ValueError("At least three flat checkpoints are needed")
+    return mean, mean + max(float(student.ppf(1 - alpha, n - 1) * np.std(score, ddof=1) * np.sqrt(1 + 1 / n)), min_rise)
 
 
-def phases(steps, score, how="stay", low=.1, high=.9):
-    """{kind, start, end, gain, peak, onset, saturation, lengths}.
+def phases(steps, score, flat=FLAT, alpha=ALPHA, min_rise=MIN_RISE):
+    """{kind, baseline, threshold, median_after, rise, strong, start, settled, lengths}.
 
-    kind: learned, lost (more than half of the best gain is gone at the end), small gain, not learned.
-    onset / saturation are indices of the first learning and first after checkpoint; None unless learned.
-    lengths are checkpoints before, during and after learning."""
+    kind: learned, not kept (it starts, but the median afterwards is not above the threshold), no start.
+    start / settled are checkpoint indices; lengths are the checkpoints flat, rising and settled."""
     steps, score = np.asarray(steps), np.asarray(score, float)
-    ok = np.isfinite(score)
-    if not ok.all():
+    if not np.isfinite(score).all():
         raise ValueError("Drop undefined checkpoints first")
-    curve = smooth(score)
-    start, end, peak = float(np.median(score[steps <= EARLY])), float(np.median(score[-LAST:])), float(curve.max())
-    gain = end - start
-    if peak - start >= LEARNED and gain < .5 * (peak - start):
-        kind = "lost"
-    else:
-        kind = "learned" if gain >= LEARNED else "small gain" if gain >= SMALL else "not learned"
-    out = dict(kind=kind, start=start, end=end, gain=gain, peak=peak, onset=None, saturation=None, lengths=None)
-    if kind in ("learned", "small gain"):
-        a, b = (crossing(curve, start + share * gain, how) for share in (low, high))
-        if a is not None and b is not None:
-            out.update(onset=a, saturation=b, lengths=(a, b - a, len(score) - b))
+    early = steps <= flat
+    baseline, threshold = flat_limit(score[early], alpha, min_rise)
+    out = dict(kind="no start", baseline=baseline, threshold=threshold, median_after=None, rise=None, strong=False,
+               start=None, settled=None, lengths=None)
+    start = sustained((score > threshold) & ~early)
+    if start is None:
+        return out
+    median = float(np.median(score[start:]))
+    end = float(np.median(score[-LAST:]))
+    out.update(start=start, median_after=median, rise=median - baseline, strong=median - baseline >= STRONG,
+               kind="learned" if median > threshold else "not kept")
+    if end > threshold:
+        after = sustained(score[start:] >= baseline + SETTLED * (end - baseline))
+        if after is not None:
+            out.update(settled=start + after, lengths=(start, after, len(score) - start - after))
     return out
-
-
-def placements(lengths, minimum=MIN_CHECKPOINTS):
-    """How many other positions the learning phase could take, keeping its length and `minimum` checkpoints around it."""
-    before, during, after = lengths
-    return max(0, before + after - 2 * minimum)
