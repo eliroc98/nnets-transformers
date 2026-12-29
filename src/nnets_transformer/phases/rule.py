@@ -150,6 +150,37 @@ def fate(bends, again, near=2):
     return out
 
 
+def landings(bends, i, again, near=2):
+    """Where bend i lands: in each refit, the bend closest to it, if any lies between the neighbouring cuts."""
+    low = bends[i - 1] + near if i else -1
+    high = bends[i + 1] - near if i + 1 < len(bends) else np.inf
+    inside = ([k for k in found if low < k < high or abs(k - bends[i]) <= near] for found in again)
+    return [min(found, key=lambda k: abs(k - bends[i])) for found in inside if found]
+
+
+def transitions(bends, again, firm=.8):
+    """What to do with every cut: [dict(at, kind, first, end)], with kind
+    firm (returns in at least `firm` of the refits): used as it is, first = end = at;
+    zone (a bend is there in at least `firm`, but it moves): first to end holds the middle 90% of the landings;
+    merged (anything else): ignored. Zones that overlap become one."""
+    out = []
+    for i, (b, f) in enumerate(zip(bends, fate(bends, again))):
+        kind = "firm" if f["returns"] >= firm else "zone" if f["returns"] + f["moves"] >= firm else "merged"
+        first, end = (np.quantile(landings(bends, i, again), [.05, .95], method="nearest") if kind == "zone" else (b, b))
+        last = next((c for c in reversed(out) if c["kind"] != "merged"), None)
+        if kind == "zone" and last and last["kind"] == "zone" and first <= last["end"]:
+            last["end"], last["also"] = max(last["end"], int(end)), [*last.get("also", []), b]
+        else:
+            out.append(dict(at=b, kind=kind, first=int(first), end=int(end)))
+    return out
+
+
+def stretches(cuts, n):
+    """[(first, end)] checkpoints of the phases left between the firm cuts and zones, both ends included."""
+    used = [c for c in cuts if c["kind"] != "merged"]
+    return list(zip([0, *(c["end"] for c in used)], [*(c["first"] for c in used), n - 1]))
+
+
 def describe(score, bends, alpha=.05):
     """One dict per phase: first and end checkpoint, direction, fitted gain, gain per checkpoint; and the fitted curve."""
     y, n = without_dips(np.asarray(score, float)), len(score)

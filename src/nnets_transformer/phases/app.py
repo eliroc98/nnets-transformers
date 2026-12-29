@@ -1,14 +1,17 @@
 """Second dashboard, written from scratch: one question per page. Page 1: the phases of each score curve."""
 from functools import lru_cache
+import json
 import math
+from pathlib import Path
 
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
-from .rule import phases, refits, support
+from .rule import describe, phases, refits, stretches, transitions
 from .uncertain import content
 
 FLAT, RISING, FALLING, FASTEST = (185, 188, 200), (217, 72, 15), (29, 43, 216), .15
+ZONE = "#f7dc9c"
 TASKS = {"induction": "Induction", "ioi": "IOI", "greater_than": "Greater-than", "sva": "SVA",
          "gendered_pronoun": "Gendered pronoun"}
 FONT = dict(family="Inter, system-ui, sans-serif", size=13, color="#14110f")
@@ -42,28 +45,30 @@ def overview(rows, found):
     figure = go.Figure()
     for s in rows:
         steps, p = s["frame"].step.tolist(), found(s["task"], s["model"])
-        for i, part in enumerate(p["parts"], 1):
-            a, b = position(steps[part["first"]]), position(steps[part["end"]])
-            figure.add_bar(y=[s["model"]], x=[b - a], base=[a], orientation="h", showlegend=False,
-                           marker=dict(color=color(part), line=dict(color="white", width=2)),
-                           hovertemplate=f"{s['model']} · {p['kind']}<br>phase {i}, {words(part, steps)}<extra></extra>")
+        bars = [(q["first"], q["end"], color(q), f"phase {i}, {words(q, steps)}") for i, q in enumerate(p["phases"], 1)]
+        bars += [(c["first"], c["end"], ZONE, f"transition zone, {steps[c['first']]:,} to {steps[c['end']]:,}") for c in p["cuts"] if c["kind"] == "zone"]
+        for a, b, fill, text in bars:
+            figure.add_bar(y=[s["model"]], x=[position(steps[b]) - position(steps[a])], base=[position(steps[a])], orientation="h",
+                           showlegend=False, marker=dict(color=fill, line=dict(color="white", width=2)),
+                           hovertemplate=f"{s['model']} · {p['kind']}<br>{text}<extra></extra>")
     figure.update_layout(barmode="overlay", height=70 + 30 * len(rows), margin=dict(l=100, r=20, t=10, b=45), font=FONT,
                          plot_bgcolor="white", xaxis=AXIS, yaxis=dict(autorange="reversed"))
     return figure
 
 
-def curve(setting, p, shares):
+def curve(setting, p):
     frame = setting["frame"]
     steps, x, figure = frame.step.tolist(), [position(s) for s in frame.step], go.Figure()
-    for part in p["parts"]:
+    for part in p["phases"]:
         figure.add_vrect(x0=x[part["first"]], x1=x[part["end"]], fillcolor=color(part), opacity=.18, line_width=0)
-    for b, share in zip(p["bends"], shares):
-        figure.add_vline(x=x[b], line=dict(color="#14110f", width=1.5 if share >= .8 else 1, dash="solid" if share >= .8 else "dot"))
-        figure.add_annotation(x=x[b], y=1, yref="paper", yanchor="bottom", text=f"{share:.0%}", showarrow=False,
-                              font=dict(size=11, color="#5c5f6b"))
+    for c in p["cuts"]:
+        if c["kind"] == "zone":
+            figure.add_vrect(x0=x[c["first"]], x1=x[c["end"]], fillcolor=ZONE, opacity=.6, line_width=0)
+        elif c["kind"] == "firm":
+            figure.add_vline(x=x[c["at"]], line=dict(color="#14110f", width=1.5))
     figure.add_scatter(x=x, y=frame.score, name="P(correct)", line=dict(color="#14110f", width=1.5), customdata=steps,
                        hovertemplate="step %{customdata:,}<br>%{y:.3f}<extra></extra>")
-    figure.add_scatter(x=x, y=p["line"], line=dict(color="#d9480f", width=2.5, dash="dash"), hoverinfo="skip")
+    figure.add_scatter(x=x, y=p["fit"], line=dict(color="#d9480f", width=2.5, dash="dash"), hoverinfo="skip")
     figure.update_layout(height=360, margin=dict(l=60, r=20, t=30, b=45), font=FONT, plot_bgcolor="white", xaxis=AXIS,
                          yaxis=dict(title="P(correct)", gridcolor="#eceef3"), showlegend=False)
     return figure
@@ -75,13 +80,24 @@ def build(settings, cuts):
     setting = {(s["task"], s["model"]): s for s in settings}
 
     @lru_cache(None)
-    def found(task, model):
-        frame = setting[task, model]["frame"]
-        return phases(frame.step, frame.score)
+    def known(changed):
+        return {(c["task"], c["model"]): c for c in json.loads(Path(cuts).read_text())} if changed else {}
 
     @lru_cache(None)
-    def shares(task, model):
-        return support(found(task, model)["bends"], refits(setting[task, model]["frame"].score))
+    def settled(task, model, changed):
+        frame, saved = setting[task, model]["frame"], known(changed).get((task, model))
+        score, p = frame.score.to_numpy(), phases(frame.step, frame.score)
+        out = transitions(p["bends"], saved["refits"] if saved else refits(score))
+        kept = sorted(b for c in out if c["kind"] != "merged" for b in [c["at"], *c.get("also", [])])
+        parts, line = describe(score, kept)
+        shown = []
+        for a, b in stretches(out, len(score)):
+            part = max(parts, key=lambda q: min(q["end"], b) - max(q["first"], a))
+            shown.append(dict(part, first=a, end=b, gain=float(line[b] - line[a]), checkpoints=b - a + (b == len(score) - 1)))
+        return dict(p, cuts=out, phases=shown, fit=line)
+
+    def found(task, model):
+        return settled(task, model, Path(cuts).stat().st_mtime if Path(cuts).exists() else 0)
 
     ramp = lambda c: "linear-gradient(90deg, {})".format(", ".join(
         "rgb({},{},{})".format(*(round(255 + (v - 255) * k) for v in c)) for k in (.25, 1)))
@@ -94,10 +110,10 @@ def build(settings, cuts):
         html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220))],
                  style=dict(display="flex", gap=12, flexWrap="wrap", margin="12px 0")),
         html.Div([key("flat", "rgb({},{},{})".format(*FLAT)), key("rising, slow to fast", ramp(RISING)),
-                  key("falling, slow to fast", ramp(FALLING))]), dcc.Graph(id="overview", config=dict(displayModeBar=False)),
+                  key("falling, slow to fast", ramp(FALLING)), key("transition zone", ZONE)]), dcc.Graph(id="overview", config=dict(displayModeBar=False)),
         html.H2(id="title", style=dict(fontSize=22)), html.Div(id="note"), dcc.Graph(id="curve", config=dict(displayModeBar=False)),
-        html.P("Select a bar to see that model. Percentages: how often a cut returns when a random 10% of checkpoints is left out; "
-               "dotted cuts return in less than 80%.", style=dict(color="#5c5f6b"))])
+        html.P("Select a bar to see that model. Vertical lines are firm cuts. A transition zone is where the pace clearly changes but the "
+               "exact step is uncertain. Cuts that may not exist are left out; see the other tab.", style=dict(color="#5c5f6b"))])
     app.layout = html.Main([dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
                                       dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain")],
                                      id="tab", value="phases", persistence=True)],
@@ -114,9 +130,11 @@ def build(settings, cuts):
         rows = [s for s in settings if s["task"] == task]
         s = next((s for s in rows if s["model"] == model), rows[-1])
         p, steps = found(task, s["model"]), s["frame"].step.tolist()
-        note = [html.B(f"{p['kind'].capitalize()}, {len(p['parts'])} phases."),
-                html.Ol([html.Li(words(q, steps)) for q in p["parts"]], style=dict(margin="6px 0"))]
-        return curve(s, p, shares(task, s["model"])), f"{TASKS.get(task, task)}, {s['model']}", note
+        rows = [(q["first"], words(q, steps)) for q in p["phases"]] + [
+            (c["first"] + .5, f"{steps[c['first']]:,} to {steps[c['end']]:,}: transition zone") for c in p["cuts"] if c["kind"] == "zone"]
+        note = [html.B(f"{p['kind'].capitalize()}, {len(p['phases'])} phases."),
+                html.Ul([html.Li(text) for _, text in sorted(rows)], style=dict(margin="6px 0"))]
+        return curve(s, p), f"{TASKS.get(task, task)}, {s['model']}", note
 
     @app.callback(Output("uncertain", "children"), Input("tab", "value"))
     def _uncertain(tab):

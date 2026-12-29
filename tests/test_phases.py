@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from nnets_transformer.phases.rule import fate, find_bends, phases, refits, support, without_dips
+from nnets_transformer.phases.rule import fate, find_bends, phases, refits, stretches, support, transitions, without_dips
 
 STEPS = np.r_[0, 2 ** np.arange(10), np.arange(1, 144) * 1000]
 N = len(STEPS)
@@ -55,6 +55,18 @@ class Phases(unittest.TestCase):
         out = fate([10, 50], [[10, 51], [11, 70], [9], [10, 12, 30]])
         self.assertEqual(out[0], dict(returns=1., moves=0., vanishes=0.))
         self.assertEqual(out[1], dict(returns=.25, moves=.5, vanishes=.25))
+
+    def test_treatment_of_each_kind_of_cut(self):
+        again = [[10, 40 + k, 90] if k % 2 else [10, 40 + k] for k in range(20)]
+        cuts = transitions([10, 50, 90], again)
+        self.assertEqual([c["kind"] for c in cuts], ["firm", "zone", "merged"])
+        self.assertTrue(40 <= cuts[1]["first"] < 50 < cuts[1]["end"] <= 59)
+        self.assertEqual(stretches(cuts, 120), [(0, 10), (10, cuts[1]["first"]), (cuts[1]["end"], 119)])
+
+    def test_overlapping_zones_become_one(self):
+        again = [[30 + 3 * k, 60] for k in range(8)] + [[30, 45 + 3 * k] for k in range(8)]
+        cuts = [c for c in transitions([30, 60], again) if c["kind"] == "zone"]
+        self.assertLessEqual(len(cuts), 1)
 
     def test_learned_is_a_label_added_afterwards(self):
         kind = lambda *a: phases(STEPS, curve(*a))["kind"]

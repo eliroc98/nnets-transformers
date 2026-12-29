@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 from dash import dcc, html
 from plotly.subplots import make_subplots
 
-from .rule import describe
+from .rule import describe, landings
 
 WITH, WITHOUT, INK, COLUMNS, FIRM = "#d9480f", "#1d2bd8", "#14110f", 3, .8
 
@@ -39,7 +39,7 @@ def panels(items, frames, tasks, font):
         x, place = list(range(a, b + 1)), dict(row=n // COLUMNS + 1, col=n % COLUMNS + 1)
         low, high = y[a:b + 1].min(), y[a:b + 1].max()
         ground = low - .1 * (high - low)
-        found = [k for again in s["refits"] for k in again if (a + 2 < k or not i) and (k < b - 2 or i + 1 == len(at))]
+        found = landings(at, i, s["refits"])
         figure.add_scatter(x=x, y=y[a:b + 1], line=dict(color=INK, width=1), opacity=.55, customdata=steps[a:b + 1],
                            hovertemplate="step %{customdata:,}<br>%{y:.3f}<extra></extra>", **place)
         for bends, tone in ((at[:i] + at[i + 1:], WITHOUT), (at, WITH)):
@@ -68,8 +68,9 @@ def content(path, settings, tasks, font):
         html.H1("Which cuts are uncertain?", style=dict(fontSize=32, margin="20px 0 8px")),
         html.P(f"{len(moving) + len(doubtful)} of {total} cuts return in less than 80% of refits on a random 90% of the checkpoints. "
                "Each panel runs from the previous cut to the next one."),
-        html.Div([key("score", INK), key("fit with the cut", WITH), key("fit without it", WITHOUT), key("small marks: where refits put a cut", WITH)]),
+        html.Div([key("score", INK), key("fit with the cut", WITH), key("fit without it", WITHOUT), key("small marks: where each refit put the cut", WITH)]),
         html.H2(f"The bend is there, but its position moves ({len(moving)})", style=dict(fontSize=22)),
-        html.P("At least 80% of refits put a bend somewhere in this stretch."), graph(moving),
+        html.P("At least 80% of refits put a bend somewhere in this stretch. Kept as a transition zone, from the 5th to the 95th "
+               "percentile of the marks."), graph(moving),
         html.H2(f"The bend may not exist ({len(doubtful)})", style=dict(fontSize=22)),
-        html.P("More than 20% of refits need no bend in this stretch."), graph(doubtful)])
+        html.P("More than 20% of refits need no bend in this stretch. The two phases are merged."), graph(doubtful)])

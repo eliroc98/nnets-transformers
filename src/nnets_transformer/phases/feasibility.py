@@ -3,7 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import pandas as pd
 
-from .rule import fate, find_bends, phases, refits, support
+from .rule import fate, find_bends, phases, refits, stretches, support, transitions
 
 VARIANTS = {"evidence 10": dict(evidence=10), "evidence 20": dict(evidence=20), "shortest 2": dict(shortest=2),
             "shortest 5": dict(shortest=5), "dips kept": dict(dips=True), "time in steps": {}, "to step 100000": {}}
@@ -25,7 +25,8 @@ def one(s):
     rows = [dict(name, phase=i + 1, first_step=int(steps[q["first"]]), end_step=int(steps[q["end"]]),
                  checkpoints=q["checkpoints"], direction=q["direction"], gain=q["gain"], rate=q["rate"],
                  support_of_start=None if i == 0 else shares[i - 1]) for i, q in enumerate(p["parts"])]
-    cuts = dict(name, cuts=[dict(at=b, step=int(steps[b]), **f) for b, f in zip(p["bends"], fate(p["bends"], again))], refits=again)
+    cuts = dict(name, cuts=[dict(at=b, step=int(steps[b]), **f) for b, f in zip(p["bends"], fate(p["bends"], again))], refits=again,
+                transitions=transitions(p["bends"], again), stretches=stretches(transitions(p["bends"], again), len(steps)))
     return row, rows, cuts
 
 
