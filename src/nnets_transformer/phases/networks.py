@@ -5,7 +5,7 @@ from pathlib import Path
 
 from dash import Input
 
-NAMES = {"zero_0.85": "Zero replacement, threshold 0.85 (main)", "global-mean_0.85": "Global mean, threshold 0.85",
+NAMES = {"global-mean_0.85": "Global mean, threshold 0.85 (main)", "zero_0.85": "Zero replacement, threshold 0.85",
          "position-mean_0.95": "Position mean, threshold 0.95", "resampled-donor_0.95": "Resampled donor, threshold 0.95"}
 MENU = "network"
 
