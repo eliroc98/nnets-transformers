@@ -2,7 +2,7 @@
 
 Agreed with the user on 29 December 2026: three new research questions, written in order (1, 2, 3), before the hub analysis. The research questions in the version of `main.tex` on `main` are **old**; anything there that is not listed below is superseded.
 
-- **Paper:** branch `phases-first` of the paper repository, working copy `/Volumes/SandiskSSD/learning-dynamics/paper-phases`. `main` and the user's own copy in `paper/` are untouched. Not pushed.
+- **Paper:** `/Volumes/SandiskSSD/learning-dynamics/paper`, branch `main` (the separate `paper-phases` folder was merged and removed on 29 December 2026).
 - **Numbers and figures** come from `artifacts/phases-first-20261229/` in the main checkout; the scripts for the paper are in its `paper/` folder.
 
 ## RQ1. How can we identify training phases? (draft written)
@@ -60,7 +60,9 @@ Agreed with the user on 29 December 2026: three new research questions, written 
 - Main statements: start, fast rise and later are different, slow rise, plateau and fall are not (difference .01); another task's phases separate the networks equally well; edges per vertex rise from slow rise to plateau only with global mean and zero; size matters more than task only with global mean and zero; three measures follow their own task with global mean, none with the others (hint).
 - [x] Old regressions, lag analysis and hub text moved to `old_rq_sections.tex` in the paper folder (not compiled). The two notes of the user are kept in RQ3; in the first, the suggestion now speaks of networks following their own task instead of adjusted R2.
 - [ ] Review by the user.
-- [ ] Then the hub analysis (step 4 of [phases-first-plan.md](phases-first-plan.md)).
+- [x] Hub analysis (step 4 of [phases-first-plan.md](phases-first-plan.md)): method, results, `tab:hub-identity`, `hub_matrices.pdf`, `hub_matrices_centralities.pdf`; also `training_paths.pdf` (tasks x sizes with averages in the margins).
+- [x] **Correction:** the text said hubs are above the 95th percentile. All hub metrics use the elbow of the ranked centrality; text corrected, numbers unchanged.
+- [x] **Zero replacement removed from the paper** (user, 29 December 2026): text, tables and figures now cover global mean .85, position mean .95 and resampled donor .95. 17 changes common in at least one, none in all three, none reversed. The sentence saying that zero was tried first, ranked first, and was dropped after seeing that went with it; whether to disclose this is the user's decision. Versions with zero: `paper_figures/with_zero/`. Zero stays in the dashboard.
 - **Phases of the network's own curve (exploratory, not in the paper; `network_phases/`):** the finder of RQ1 on the way from start to end. 3.2 cuts per curve, as for the score (3.3). A cut of the score has a cut of its own network within 3 checkpoints in 43% of cases, and of another task's network in 47%: no link to the own task. Networks of two tasks of the same model share cuts in 49%, of two sizes on the same task in 43%. One curve per network hides changes across that direction.
 
 ## At the end

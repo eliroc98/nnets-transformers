@@ -1,6 +1,6 @@
 # Phases-first plan
 
-Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: steps 1, 1b, 2 and 3 done; step 4 (which components are hubs) is next.** Keep this file updated: tick a step when it is finished and add its result below.
+Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: steps 1 to 4 done.** Keep this file updated: tick a step when it is finished and add its result below.
 
 ## Question
 Can the graph topology and hub metrics describe training? A clear "no" is also a finding.
@@ -28,7 +28,7 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 - [x] **2. Fix the test in advance:** seven metrics, task-swap null and controls. Agreed on 29 December 2026.
 - [x] **3. Describe the phases:** distribution of all 64 metrics in every phase, compared between phases, sizes and tasks; plus the test of task-specific links.
 - [x] **3b. Similarity of graphs within and across phases.** Asked for by the user on 29 December 2026, before the hub analysis.
-- [ ] **4. Hubs:** turnover, composition by component type, and which components stay hubs.
+- [x] **4. Hubs:** turnover, composition by component type, and which components stay hubs (results at the end).
 - [ ] **5. Robustness of the graph results:** very short phases, then other thresholds, replacements and scores.
 - [ ] **6. Paper** (moved before step 4 by the user, 29 December 2026; see [paper-plan.md](paper-plan.md)): rewrite the research questions and report held-out R² beside adjusted R². `paper/main.tex` also still describes the old RBF penalty and log offset.
 
@@ -359,7 +359,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a list of what clearly changes at every transition, then a ridge plot of every metric in every phase, by category, with the same names beside it.
 - [x] **How similar are graphs within a phase, and across phases?** Every single checkpoint on every pair of the first four components, with the path through training (the user chooses: no aggregation, all sizes together, all tasks together, or both; the path has the colour of the phase most checkpoints behind each point are in), and kind × kind grids of similarity per metric category for the same choice, and the metrics that make phases alike or different (the ones that are alike only because they are flat, one value in more than half of the checkpoints, can be left out).
 - [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
-- [ ] **Do the same components stay hubs?** After step 4.
+- [x] **Do the same components stay hubs?** Tab "Hubs" (`hubs_page.py`).
 - [ ] **Does it hold elsewhere?** After step 5.
 
 ## Commands
@@ -402,3 +402,19 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 - **29 December 2026, rule version 2:** significance-based start; feasibility repeated, dashboard and tests updated. Log `logs/phases-feasibility/20261229T111643-ca78a4c8e9/`.
 - **29 December 2026:** branch, rule version 1, tests, feasibility check and first dashboard page. Results: `artifacts/phases-first-20261229/feasibility_rule1.csv` in the main checkout; log `logs/phases-feasibility/20261229T110614-3dfe9639aa/`.
 - **Earlier evidence** (main checkout): `artifacts/trend-phases-20261229/README.md` and `artifacts/split-vs-whole-20261229/README.md`.
+
+## Step 4: do the same components stay hubs? (29 December 2026)
+Hubs: components down to the elbow of the ranked centrality. Code: `phases/hubs.py`, `phases/hubs_page.py`; scripts in `artifacts/phases-first-20261229/hubs/` (`run.py`, `matrices.py`, then `publish.py` for the dashboard; `table.py`, `position.py`).
+
+Identity kept beyond the types of the hubs (1: as inside a phase, 0: only types stay), global mean .85, elbow:
+
+| | sending (out-strength, closeness-out) | betweenness | receiving (in-strength, closeness-in, PageRank) |
+|---|---|---|---|
+| Start to fast rise | .57 | .15 | .06 |
+| Fast to slow rise | .52 | .47 | .21 |
+| Slow rise to plateau | .81 | .77 | .55 |
+
+- **Step by step:** receiving hubs switch around the fast rise (overlap with the last 20 checkpoints .24 at step 0, .59 at 5,000); sending hubs change gradually (.29, .40, .61 at 20,000). Betweenness hubs are the least stable.
+- **Not specific to the task:** another task's phases change these values by at most .03 (.05 in the other configurations).
+- **Not only position:** if chance also keeps the third of the depth, sending .46/.41/.74, receiving .02/.12/.40. Hubs of random networks on the same architecture overlap little with the real ones (.10 to .21; IOI and SVA, up to 2.8B).
+- **Same order of the groups** in all four configurations and with the 95th percentile, but fast to slow rise is higher for receiving hubs there (.46).

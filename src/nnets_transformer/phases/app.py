@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
 from .rule import describe, phases, refits, stretches, transitions
-from . import between_page, graph_page, networks, splits_page
+from . import between_page, graph_page, hubs_page, networks, splits_page
 from .uncertain import content
 
 FLAT, RISING, FALLING, FASTEST = (185, 188, 200), (217, 72, 15), (29, 43, 216), .15
@@ -119,14 +119,16 @@ def build(settings, cuts):
     third, fourth, register = graph_page.build(settings, chosen, TASKS, position, FONT)
     fifth, register_splits = splits_page.build(settings, Path(cuts).parent, TASKS, position, AXIS, FONT)
     sixth, register_between = between_page.build(chosen, TASKS, graph_page.COLORS, FONT, list(dict.fromkeys(s["model"] for s in settings)))
-    menu = html.Label(["Networks (for the three graph tabs; the phases are the same for all)", dcc.Dropdown(choices, next(iter(choices), None), id=networks.MENU, clearable=False, persistence=True,
+    seventh, register_hubs = hubs_page.build(chosen, TASKS, graph_page.COLORS, position, FONT, list(dict.fromkeys(s["model"] for s in settings)))
+    menu = html.Label(["Networks (for the graph and hub tabs; the phases are the same for all)", dcc.Dropdown(choices, next(iter(choices), None), id=networks.MENU, clearable=False, persistence=True,
                        style=dict(width=380))], style=dict(display="block", marginBottom=14))
     app.layout = html.Main([menu, dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
                                       dcc.Tab(fifth, label="How the splits are found", value="splits"),
                                       dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain"),
                                       dcc.Tab(third, label="The graph in each phase", value="graph"),
                                       dcc.Tab(sixth, label="Similarity between phases", value="between"),
-                                      dcc.Tab(fourth, label="Similarity between settings", value="similarity")],
+                                      dcc.Tab(fourth, label="Similarity between settings", value="similarity"),
+                                      dcc.Tab(seventh, label="Hubs", value="hubs")],
                                      id="tab", value="phases", persistence=True)],
         style=dict(maxWidth=1400, margin="auto", padding=24, fontFamily=FONT["family"], color=FONT["color"]))
 
@@ -153,4 +155,5 @@ def build(settings, cuts):
     register(chosen.follow(app))
     register_splits(app)
     register_between(chosen.follow(app))
+    register_hubs(chosen.follow(app))
     return app
