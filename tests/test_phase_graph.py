@@ -12,7 +12,7 @@ from nnets_transformer.phases.chance import METRICS, allowed, measure
 from nnets_transformer.phases.graph import KINDS
 from nnets_transformer.phases.changes import changes
 from nnets_transformer.phases.graph_page import summary
-from nnets_transformer.phases.between_page import drivers, flat, majority, progression
+from nnets_transformer.phases.between_page import drivers, flat, majority, progression, wording
 from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
 from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, size_free, spread, wasserstein
@@ -149,6 +149,9 @@ class Graph(unittest.TestCase):
         self.assertEqual([len(v.x) for v in drivers(pd.DataFrame(rows), 1, "all", {}, flat(values), steps).data], [5, 2, 8])
         shown = {s: len(drivers(pd.DataFrame(rows), 1, s, {}, flat(values), steps).data[0].y) for s in ("alike", "moving")}
         self.assertEqual(shown, dict(alike=2, moving=1))
+        jump = [dict(r, extra=.1 + (.2 if r["group"] == "num_edges" else 0) if (r["a"], r["b"]) in steps[1][:2] else (5 if r["group"] == "active_nodes" else .1)) for r in rows]
+        top = [drivers(pd.DataFrame(jump), 1, "apart", {}, flat(values), s).data[0].y[0] for s in (steps, ({}, steps[1]))]
+        self.assertEqual(top, [wording("num_edges"), wording("active_nodes")])  # rare jumps decide only if there is no usual step
 
     def test_clear_changes(self):
         rng = np.random.default_rng(0)
