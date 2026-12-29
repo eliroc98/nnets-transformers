@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import pandas as pd
 
 from nnets_transformer.analysis.longitudinal import role_dynamics
-from nnets_transformer.dashboard import rq
+from nnets_transformer.dashboard import repository, rq
 from nnets_transformer.dashboard.index import build_index
 from nnets_transformer.dashboard.repository import Repository
 from nnets_transformer.dashboard.state import ViewState, reconcile
@@ -111,6 +112,55 @@ class JoinedTrajectories(unittest.TestCase):
                                          {"steps": {EARLY: [0, 1, 2], LATE: [2, 3, 4]}})):
             repo, eid = _export(Path(self.root) / str(index), **options)
             self.assertEqual(set(repo.trajectories(eid).trajectory_id), {EARLY, LATE, OTHER})
+
+
+class ExcludedCheckpoints(unittest.TestCase):
+    """Checkpoints named in EXCLUDED_STEPS are recorded but never shown or fitted."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        patch = mock.patch.dict(repository.EXCLUDED_STEPS, {"pythia-2.8b": (1, 4)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_left_out_of_every_read(self):
+        repo, eid = _export(self.root)
+        kept = [0, 2, 3, 5, 6]
+        for _ in range(2):  # without, then with, the selector index
+            self.assertEqual(repo.steps(eid, LATE), kept)
+            self.assertEqual(repo.trajectories(eid).set_index("trajectory_id").checkpoints.to_dict(), {LATE: 5, OTHER: 1})
+            for name in ("checkpoints", "components", "roles", "trajectory_features", "trajectory_metric_features"):
+                self.assertEqual(sorted(set(repo.select(eid, name, LATE).step)), kept, name)
+            self.assertEqual(repo.select(eid, "checkpoints", OTHER).step.tolist(), [0])  # a single piece
+            self.assertTrue(repo.select(eid, "hmm_regimes", LATE).empty)
+            self.assertTrue(repo.select(eid, "hmm_regimes", OTHER).empty)
+            self.assertEqual(sorted(set(repo._pieces_rows(eid, "components", LATE, ["step"]).step)), kept)
+            build_index(repo, eid)
+            repo.refresh()
+        self.assertEqual(sorted(set(repo.table(eid, "checkpoints").step)), list(range(7)))
+
+    def test_churn_compares_with_the_previous_kept_checkpoint(self):
+        repo, eid = _export(self.root)
+        # Hubs: 0 a, 2 b, 3 c, 5 a, 6 a. Recorded churn at 2 and 5 was against the excluded 1 and 4.
+        want = {2: 1.0, 3: 1.0, 5: 1.0, 6: 0.0}
+        for rows in (repo.select(eid, "roles", LATE), repo.select(eid, "trajectory_metric_features", LATE),
+                     repo.churn_by_threshold(eid, LATE, .95)):
+            churn = rows.set_index("step").churn
+            self.assertTrue(pd.isna(churn[0]))
+            self.assertEqual(churn.drop(0).to_dict(), want)
+
+    def test_first_kept_checkpoint_has_no_churn(self):
+        with mock.patch.dict(repository.EXCLUDED_STEPS, {"pythia-2.8b": (0,)}):
+            repo, eid = _export(self.root)
+            churn = repo.churn_by_threshold(eid, LATE, .95).set_index("step").churn
+            self.assertTrue(pd.isna(churn[1]))
+            self.assertEqual(churn[2], 1.0)
+
+    def test_other_models_keep_every_checkpoint(self):
+        with mock.patch.dict(repository.EXCLUDED_STEPS, {"pythia-12b": (1, 4)}, clear=True):
+            repo, eid = _export(self.root)
+            self.assertEqual(repo.steps(eid, LATE), list(range(7)))
 
 
 if __name__ == "__main__":

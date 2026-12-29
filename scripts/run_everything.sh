@@ -84,7 +84,10 @@ from huggingface_hub import HfApi
 # Upstream .bin corruption: pythia-12b step50000 ships shards missing layer-30 mlp dense_h_to_4h
 # (210 MB short; index lists 544 tensors, shards hold 542) -> TransformerLens meta-tensor load error.
 # Baked in here so the full run skips it regardless of how the environment reaches the job. See README.
-KNOWN_CORRUPT = {"EleutherAI/pythia-12b": {"step50000"}}
+# The other six pythia-12b revisions load, but their January 2024 re-uploaded weights are degraded:
+# 2-4x the LM perplexity of neighbouring checkpoints on identical text (checked on GPU, December 2026).
+KNOWN_CORRUPT = {"EleutherAI/pythia-12b": {"step50000", "step35000", "step36000", "step44000",
+                                           "step49000", "step51000", "step59000"}}
 exclude = {c.strip() for c in os.environ.get("EXCLUDE_CHECKPOINTS", "").split(",") if c.strip()}
 exclude |= KNOWN_CORRUPT.get(sys.argv[1], set())
 steps = sorted(int(r.name[4:]) for r in HfApi().list_repo_refs(sys.argv[1]).branches

@@ -34,6 +34,16 @@ Generate new dataset/pairing manifests, checkpoint-specific reference activation
 
 The current implementation is the `nnets_transformer` package: independent model/task/replacement/metric/execution modules, typed composed YAMLs, serial and optimized execution with chunked resumable shards, checkpoint-grouped sweeps, the four paper tasks plus induction, zero/mean/donor replacements, CPU analysis/Parquet export, a CPU-only dashboard and shared attempt logging. The legacy root scripts, notebook and historical reference were removed (kept in Git history at `850411f`); their outputs are archived under ignored `artifacts/legacy-results/`. Open work: running pilot sweeps (T05b/T05c), OLMo 2 (T06, unblocked via a Hugging Face forward-hook adapter — no dependency change, Pythia TransformerLens adapter frozen; code on branch `olmo-hf-adapter`, pending merge after the running Pythia 12B sweep plus clean-logit validation, no runs yet) and optional T07/T08. Follow the persistent checklist for implemented details.
 
+**Pythia-12B: checkpoints to leave out**
+
+Leave steps 35000, 36000, 44000, 49000, 51000 and 59000 of `EleutherAI/pythia-12b` out of every analysis (user decision, 29 December 2026). `step50000` is incomplete upstream and was never run, so 147 checkpoints remain.
+
+- **Why:** these January 2024 Hugging Face re-uploads have degraded weights: 2-4 times the language-model perplexity of neighbouring checkpoints on identical text, checked on GPU. It is not a measurement or tokenizer artifact. They alone produced an apparent 12B-only predictive effect and a false phase cut near step 62,000.
+- **Kept:** 4000, 5000, 6000 (fine) and 32000 (borderline). These are re-uploads too, so do not describe the 12B results as using only the 2023 uploads.
+- **Already handled:** new sweeps (`KNOWN_CORRUPT` in `scripts/run_everything.sh`) and everything read through the dashboard's `Repository` (`EXCLUDED_STEPS` in `dashboard/repository.py`), except `Repository.table()`, which returns tables as exported.
+- **Still contain the six:** the Parquet files in `exports/full/pythia-12b/`, and re-exporting brings them back; `artifacts/phases-20261228/inputs/` and every result built from it. Use `artifacts/pythia-12b-clean-20261229/inputs/` for 12B instead.
+- **When dropping them yourself,** recompute anything that compares consecutive checkpoints, such as hub churn, across each gap.
+
 **Architecture and extension rules**
 
 - Keep model instrumentation, task preparation, replacement policies, intervention scopes, metrics, execution, and analysis independently extensible.

@@ -613,6 +613,8 @@ def create_app(repository, config, job=None):
             info += [f"{len(steps)} checkpoints joined from {len(pieces)} recorded pieces: same evaluation data and "
                      "conditions, different tokenizer files. Churn and HMM regimes are recomputed over the joined run."]
         info += [f"Limitation: {l}" for l in entry["limitations"]]
+        if excluded := repository.excluded_steps(export_id):
+            info.append(f"Left out (degraded weights): steps {', '.join(f'{s:,}' for s in excluded)}")
         return (max(0, len(steps)-1), marks, _options(components), _options(steps),
                 state.axis, ["log"] if state.log_x else [], "\n".join(info))
 

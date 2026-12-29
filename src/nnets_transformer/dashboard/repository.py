@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import threading
 
+import numpy as np
 import pandas as pd
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
@@ -28,6 +29,11 @@ TABLES = ("checkpoints", "components", "edges", "behavior", "inventory", "roles"
 # Trajectory identity: the condition keys that define one training-progression series.
 TRAJECTORY_FIELDS = ("trajectory_id", "model_id", "training_seed", "task", "replacement", "replacement_condition",
                      "scoring_version", "evaluation_sha256", "dtype", "graph_version", "resolution")
+# Checkpoints left out of every view and fit, by model name without its organization. The exports still
+# hold them; table() returns them. These Pythia-12B weights were re-uploaded in January 2024 and are
+# degraded: 2-4x the perplexity of neighbouring checkpoints on identical text (see README). New sweeps
+# skip them too (KNOWN_CORRUPT in scripts/run_everything.sh). Saved fits are keyed by this file.
+EXCLUDED_STEPS = {"pythia-12b": (35000, 36000, 44000, 49000, 51000, 59000)}
 
 
 def _sha(path):
@@ -136,8 +142,13 @@ class Repository:
         except KeyError:
             raise KeyError(f"Unknown or no longer available export: {export_id}") from None
 
+    def excluded_steps(self, export_id):
+        """Checkpoints of this export that are recorded but left out (EXCLUDED_STEPS)."""
+        return EXCLUDED_STEPS.get(self.identify(export_id)[1].split("/")[-1], ())
+
     # -- tables --------------------------------------------------------------
     def table(self, export_id, name):
+        """A whole table as exported, including excluded checkpoints: for packaging and indexing."""
         entry = self.entry(export_id)
         key = (export_id, entry["manifest_sha256"], name)
         with self._lock:
@@ -165,7 +176,7 @@ class Repository:
         return entry["_index"]
 
     def recorded_trajectories(self, export_id):
-        """Trajectories as exported, before joining tokenizer-only splits."""
+        """Trajectories as exported, before joining tokenizer-only splits or leaving out checkpoints."""
         index = self._index(export_id)
         if index is not None:
             return pd.DataFrame(index["trajectories"])
@@ -216,11 +227,15 @@ class Repository:
 
     def trajectories(self, export_id):
         frame, joined = self.recorded_trajectories(export_id), self._joined(export_id)
-        if not joined or len(joined) == len(frame):
+        excluded = self.excluded_steps(export_id)
+        if not excluded and (not joined or len(joined) == len(frame)):
             return frame
         counts = frame.set_index("trajectory_id").checkpoints
-        frame = frame[frame.trajectory_id.isin(joined)].reset_index(drop=True)
-        frame["checkpoints"] = [int(counts[joined[tid]].sum()) for tid in frame.trajectory_id]
+        if joined:
+            frame = frame[frame.trajectory_id.isin(joined)]
+        frame = frame.reset_index(drop=True)
+        frame["checkpoints"] = [len(self.steps(export_id, tid)) if excluded else int(counts[joined[tid]].sum())
+                                for tid in frame.trajectory_id]
         return frame
 
     def identify(self, export_id):
@@ -281,12 +296,12 @@ class Repository:
         return paths
 
     def select(self, export_id, name, trajectory_id, columns=None, **equal):
-        """Rows of one trajectory, over all of its recorded pieces."""
+        """Rows of one trajectory, over all of its recorded pieces, without excluded checkpoints."""
         ids = self.pieces(export_id, trajectory_id)
-        if len(ids) == 1:
+        if len(ids) == 1 and not self.excluded_steps(export_id):
             return self._select(export_id, name, ids[0], columns, **equal)
         if name == "hmm_regimes":
-            # Fitted per piece, so state numbers do not match across pieces: callers refit instead.
+            # Fitted per piece and on every recorded checkpoint, so states do not carry over: callers refit.
             return self._select(export_id, name, ids[0], columns, **equal).iloc[:0]
         relinked = name in {"roles", "trajectory_metric_features"}
         wanted = {k: equal.pop(k) for k in ("step",) if relinked and equal.get(k) is not None}
@@ -306,7 +321,8 @@ class Repository:
         return rows[columns] if columns and relinked else rows
 
     def _relink(self, export_id, trajectory_id, name, rows):
-        """Recompute churn and final overlap, which the export measured within each piece only."""
+        """Recompute churn and final overlap, which the export measured within each piece only and
+        against the previous recorded checkpoint, even one that is now excluded."""
         keys = ["threshold", "metric", "quantile"]
         churn, final = {}, {}
         for (threshold, metric, quantile), group in rows.groupby(keys):
@@ -337,7 +353,7 @@ class Repository:
         """Hub churn (threshold, metric, step, churn) at every threshold, from few reads.
 
         The recorded churn is kept wherever the previous checkpoint belongs to the same piece; only the
-        checkpoints that follow one from another piece are recomputed. select() recomputes all of a joined
+        checkpoints that follow one from another piece, or an excluded one, are recomputed. select() recomputes all of a joined
         run instead. The two agree except where components tie exactly at the elbow cut: which of them
         count as hubs is then arbitrary (it follows row order), so either value is equally valid."""
         pieces = [self._select(export_id, "trajectory_metric_features", tid,
@@ -346,7 +362,11 @@ class Repository:
         rows = pd.concat(pieces, ignore_index=True).sort_values(["threshold", "metric", "step"], ignore_index=True)
         rows["churn"] = rows.churn.astype(float)
         previous = rows.groupby(["threshold", "metric"])[["step", "piece"]].shift()
-        crossing = rows[previous.piece.notna() & (previous.piece != rows.piece)]
+        gap = pd.Series(False, index=rows.index)
+        for step in self.excluded_steps(export_id):
+            gap |= (previous.step < step) & (step < rows.step)
+            rows.loc[previous.step.isna() & (step < rows.step), "churn"] = np.nan  # nothing left to compare with
+        crossing = rows[previous.piece.notna() & ((previous.piece != rows.piece) | gap)]
         if len(crossing):
             before = previous.step[crossing.index].astype(int)
             steps = sorted({int(s) for s in (*crossing.step, *before)})
@@ -388,6 +408,9 @@ class Repository:
             return pd.DataFrame(columns=columns)
         key = "run_id" if name == "roles" else "trajectory_id"
         predicate = ds.field(key) == trajectory_id
+        excluded = self.excluded_steps(export_id)
+        if excluded and "step" in pq.read_schema(path).names:
+            predicate &= ~ds.field("step").isin(list(excluded))
         graph = entry["manifest"].get("graph") or {}
         if name == "edges" and graph.get("edges_threshold") is not None and equal.get("threshold") is not None:
             predicate &= ds.field("similarity") < equal["threshold"]
@@ -410,6 +433,12 @@ class Repository:
         return sorted(set().union(*(self._choices(export_id, name, tid, column) for tid in ids)))
 
     def _choices(self, export_id, name, trajectory_id, column):
+        """Distinct menu values, without excluded checkpoints."""
+        values = self._recorded_choices(export_id, name, trajectory_id, column)
+        excluded = self.excluded_steps(export_id) if column == "step" else ()
+        return [v for v in values if v not in excluded] if excluded else values
+
+    def _recorded_choices(self, export_id, name, trajectory_id, column):
         """Cache only distinct menu values, scanning narrow columns in bounded batches."""
         entry = self.entry(export_id)
         index = self._index(export_id)
