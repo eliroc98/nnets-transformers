@@ -9,6 +9,12 @@ Agreed with the user on 29 December 2026: three new research questions, written 
 - [x] Method: definition of a phase, score of a split, search, certainty of each cut, labels, how fits are assessed.
 - [x] Results: one example (IOI 1B), choice of the fit, phases in all 50 settings, order of phases, robustness, shared timing.
 - [x] Figures `phases_example.pdf`, `phases_all.pdf`; tables of fits and of robustness.
+- [ ] Choose the fit again with a cleaner experiment (user, 29 December): methods differ in one thing at a time, no obligation to keep the current one. `choose_fit/choose.py` in the artifacts folder.
+  - What a phase is (level, free line, connected line) x noise (one for the curve, own per phase), plus RBF PELT; the current method and the first dashboard's PELT also exactly as they are; random cuts and one line as references.
+  - Price of a cut: 5% of simulated curves with no change get a cut, with noise like that of real curves from half of the sizes; judged on the other half, then swapped.
+  - Rule, fixed before the results: lowest mean surprise on hidden checkpoints (blocks of 3 and 12); within one standard error, the most stable cuts win.
+  - If another method wins, show the user before changing any phase. Then rewrite the method, results and tables, and drop the caveat about revising the method after looking at the curves (expecting rises, falls and plateaus is common sense).
+- [ ] Scores: P(correct) and the task score. The task score is the one of Tigges et al. 2024 (logit difference for IOI and pronouns, probability difference for greater-than and SVA; checked in their paper) and our log-probability for induction. Do not call it logit margin. No accuracy (induction has none). For greater-than and SVA, P(correct) = (1 + score) / 2, so the phases are the same.
 - [ ] Review by the user.
 
 ## RQ2. How can we represent the flow of influence, and how does it evolve?
@@ -19,15 +25,10 @@ Agreed with the user on 29 December 2026: three new research questions, written 
 
 **Results: experimental setup**
 - [ ] Run the network measures on all the data of the first dashboard: 6 activation replacements (the 2 matched-donor ones do not exist for induction) and 21 thresholds. Comparing with random graphs took about 75 s for one configuration, and about 2 minutes for four others together.
-- [ ] Choose how to present it. Proposal: one fixed configuration in the text (global mean, threshold 0.9), and a radar that shows for every configuration how far the same statements hold. The old radar ranked configurations by adjusted R², which no longer fits the questions. Possible axes, all "outward is better":
-  1. usable networks: share of settings and checkpoints with a network that is neither empty nor complete
-  2. agreement with the fixed configuration on the direction of change at each step between phases
-  3. difference between phases, compared with the difference inside a phase
-  4. agreement between tasks
-  5. agreement between sizes
-  6. stability at the neighbouring thresholds
-- [ ] Average over configurations only if they agree. Rule to fix before looking: for each named change, the share of usable configurations with the same direction. Average where they agree, and report the exceptions; otherwise keep the fixed configuration and show the disagreement.
-- [ ] Do not choose the configuration by the result it gives; report that 0.9 and the global mean were fixed before this comparison.
+  Running since 29 December: `run_networks.sh`, output in `networks/`. In a first test, matched-donor noising left IOI almost without edges below threshold 0.95.
+- [ ] Nothing is fixed in advance (user): the configuration shown in the text is chosen from a radar. Proposed axes for choosing, quality only: usable networks, stability at neighbouring thresholds, agreement with the other configurations. Differences between phases, tasks and sizes are shown but not used to choose, because they are the results.
+- [ ] Averaging is all or nothing (user): average over configurations only if no common change reverses direction between usable ones; otherwise separate analyses. No partial averages.
+- [ ] The comparison across experimental settings is reported in both cases.
 
 ## RQ3. How do networks differ between phases?
 - [ ] Method: table of metrics (move and update the current one), hub turnover and hub composition, Wasserstein distance between distributions, difference inside and between phases, the control with another task's phases, named changes and their test.
@@ -39,4 +40,5 @@ Agreed with the user on 29 December 2026: three new research questions, written 
 - [ ] Remove the superseded regressions, lag analysis, PELT with HMM and their tables.
 
 ## Log
+- **29 December 2026, evening:** user's answers on the fit, the scores, the configuration and averaging added above. Paper text has no length limit.
 - **29 December 2026:** plan and draft of RQ1. The method was revised after looking at the curves, and the text says so. References added after checking them on Crossref: Killick 2012, Truong 2020, Muggeo 2003, Schwarz 1978.
