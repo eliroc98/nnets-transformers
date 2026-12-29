@@ -9,11 +9,17 @@ Agreed with the user on 29 December 2026: three new research questions, written 
 - [x] Method: definition of a phase, score of a split, search, certainty of each cut, labels, how fits are assessed.
 - [x] Results: one example (IOI 1B), choice of the fit, phases in all 50 settings, order of phases, robustness, shared timing.
 - [x] Figures `phases_example.pdf`, `phases_all.pdf`; tables of fits and of robustness.
-- [ ] Choose the fit again with a cleaner experiment (user, 29 December): methods differ in one thing at a time, no obligation to keep the current one. `choose_fit/choose.py` in the artifacts folder.
+- [x] Choose the fit again with a cleaner experiment (user, 29 December): methods differ in one thing at a time, no obligation to keep the current one. `choose_fit/choose.py` in the artifacts folder.
   - What a phase is (level, free line, connected line) x noise (one for the curve, own per phase), plus RBF PELT; the current method and the first dashboard's PELT also exactly as they are; random cuts and one line as references.
   - Price of a cut: 5% of simulated curves with no change get a cut, with noise like that of real curves from half of the sizes; judged on the other half, then swapped.
   - Rule, fixed before the results: lowest mean surprise on hidden checkpoints (blocks of 3 and 12); within one standard error, the most stable cuts win.
   - If another method wins, show the user before changing any phase. Then rewrite the method, results and tables, and drop the caveat about revising the method after looking at the curves (expecting rises, falls and plateaus is common sense).
+  - **Result (29 December):** the current method (connected lines, own noise) wins on both scores, so no phase changes. Mean surprise, P(correct) / task score: current 2.163 / 2.182; same with the 5% price 2.178 / 2.221; level with own noise 2.210 / 2.265; free lines with own noise 2.277 / 2.298; first dashboard's PELT 2.328 / 2.332; random cuts 2.634 / 2.622.
+  - The current price (3 log n, the BIC price for three parameters per cut) was in use before this test, so it was not set on held-out sizes. Among methods whose price was, connected lines with own noise are still first: tied with level on P(correct) and more stable (0.78 against 0.74), just outside the tie on the task score (0.044 behind, standard error 0.041).
+  - To report as limits: the lead over levels is small (95% interval includes 0 with the 5% price) and levels win on induction; on simulated curves free lines recover the shape better (error 0.4 against 1.0 noise units); without the noise level, connected lines with one noise predict the hidden scores best; the current price puts a false cut in 12% of flat simulated curves (5% price: 3.3 to 4.1 log n; same cuts in 44 of 50 settings).
+  - Own noise per phase matters more than the shape: it wins for each of the three shapes on both scores.
+  - One correction during the work: the first simulated no-change curves contained small jumps and gave prices that were too high. Fixed before the main comparison.
+  - [ ] Rewrite the method, results and tables of RQ1 with this comparison.
 - [ ] Scores: P(correct) and the task score. The task score is the one of Tigges et al. 2024 (logit difference for IOI and pronouns, probability difference for greater-than and SVA; checked in their paper) and our log-probability for induction. Do not call it logit margin. No accuracy (induction has none). For greater-than and SVA, P(correct) = (1 + score) / 2, so the phases are the same.
 - [ ] Review by the user.
 
@@ -25,7 +31,7 @@ Agreed with the user on 29 December 2026: three new research questions, written 
 
 **Results: experimental setup**
 - [ ] Run the network measures on all the data of the first dashboard: 6 activation replacements (the 2 matched-donor ones do not exist for induction) and 21 thresholds. Comparing with random graphs took about 75 s for one configuration, and about 2 minutes for four others together.
-  Running since 29 December: `run_networks.sh`, output in `networks/`. In a first test, matched-donor noising left IOI almost without edges below threshold 0.95.
+  Done on 29 December for all replacements and thresholds: `run_networks.sh`, output in `networks/`. Matched donors have usable networks at only 7 of 21 thresholds, the resampled donor at 19. In a first test, matched-donor noising left IOI almost without edges below threshold 0.95.
 - [ ] Nothing is fixed in advance (user): the configuration shown in the text is chosen from a radar. Proposed axes for choosing, quality only: usable networks, stability at neighbouring thresholds, agreement with the other configurations. Differences between phases, tasks and sizes are shown but not used to choose, because they are the results.
 - [ ] Averaging is all or nothing (user): average over configurations only if no common change reverses direction between usable ones; otherwise separate analyses. No partial averages.
 - [ ] The comparison across experimental settings is reported in both cases.
