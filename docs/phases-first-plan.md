@@ -1,6 +1,6 @@
 # Phases-first plan
 
-Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: step 1 done, with rule version 5 and the agreed treatment of cuts; step 2 designed and checked on made-up metrics, waiting for the user's agreement. No graph metric has been compared across phases yet.** Keep this file updated: tick a step when it is finished and add its result below.
+Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: steps 1, 1b and 2 done. Step 3: main test run, no metric passes; description of the phases and dashboard page still to do.** Keep this file updated: tick a step when it is finished and add its result below.
 
 ## Question
 Can the graph topology and hub metrics describe training? A clear "no" is also a finding.
@@ -25,8 +25,8 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 ## Steps
 - [x] **1. Feasibility:** checkpoints per phase in the 50 settings.
 - [x] **1b. Robustness of the phases,** before any graph metric is used. Asked for by the user on 29 December 2026; moved forward from step 5.
-- [ ] **2. Fix the test in advance:** short list of non-duplicate metrics, null and controls. Designed; awaiting agreement.
-- [ ] **3. Describe the phases:** level, trend and volatility of each metric, with size, direction and consistency.
+- [x] **2. Fix the test in advance:** seven metrics, task-swap null and controls. Agreed on 29 December 2026.
+- [ ] **3. Describe the phases** (main test done, description to do)**:** level, trend and volatility of each metric, with size, direction and consistency.
 - [ ] **4. Hubs:** turnover, composition by component type, and which components stay hubs.
 - [ ] **5. Robustness of the graph results:** very short phases, then other thresholds, replacements and scores.
 - [ ] **6. Paper:** rewrite the research questions and report held-out R² beside adjusted R². `paper/main.tex` also still describes the old RBF penalty and log offset.
@@ -73,7 +73,7 @@ Share of the 127 cuts (102 firm, 25 zones) found again within 3 checkpoints:
 
 Earlier versions, in `artifacts/phases-first-20261229/` (main checkout): 1 (10% to 90% of the gain), 2 (fixed minimum rise, end at 90%), 3 (trend test for the start, stability test for the end), 4 (steep, slow, late in a fixed order). All imposed a recipe; 3 also called slow, noisy rises finished too early.
 
-## Step 2: the test, fixed before looking at any result (proposed, not yet agreed)
+## Step 2: the test, fixed before looking at any result (agreed)
 **Why controls.** Almost everything in a network changes early in training. A metric that differs between two phases may only show that the model is less untrained. The control is the same model's other tasks: same weights, same checkpoints, but a different graph and a different moment of learning.
 
 **How well tasks separate in time** (scores only). Until step 8,000, only 11 of 90 firm or moving cuts are more than 10 checkpoints from every cut of some other task. After 8,000 it is 32 of 39. So early phases, where most learning happens, are weakly controlled, and later ones well.
@@ -98,6 +98,26 @@ Earlier versions, in `artifacts/phases-first-20261229/` (main checkout): 1 (10% 
 
 At the 5% level, not corrected over metrics. With the correction, false findings are at most 2%, and the 25% case is found in 82%. The later phases alone (41) can only show strong links, so a negative result there is weak evidence.
 
+## Step 3 result: main test
+Rank correlation between the task's own score change and its graph's change, both minus the other tasks; 110 solid cuts, 160 phases. p from all 120 task swaps; "corrected" is over the seven metrics.
+
+| Metric | All phases | p | p corrected | Before 8,000 (132) | After 8,000 (28) |
+|---|---|---|---|---|---|
+| Active nodes | -0.12 | 0.44 | 0.86 | -0.18 | 0.18 |
+| Number of edges | -0.19 | 0.07 | 0.45 | -0.33 (p 0.02, corrected 0.07) | 0.54 (p 0.008, corrected 0.02) |
+| Mean betweenness | -0.09 | 0.52 | 0.97 | -0.08 | -0.17 |
+| PageRank unevenness | 0.14 | 0.12 | 0.75 | 0.16 | 0.04 |
+| Median in-strength | -0.06 | 0.53 | 1.00 | -0.10 | 0.16 |
+| Closeness-in unevenness | -0.10 | 0.26 | 0.92 | -0.19 | 0.24 |
+| Hub turnover | -0.06 | 0.60 | 1.00 | -0.08 | 0.25 |
+| *Check: margin score* | 0.78 | 0.008 | | 0.82 | 0.55 |
+
+- **No metric passes over all phases,** and the same holds with all 127 cuts. The check with a known answer is found, so the test works on these data.
+- **Number of edges after step 8,000** passes the correction and does not depend on any single model. But it rests on 28 phases, and it is specific to threshold 0.9: 0.19 at 0.7, 0.39 at 0.8, 0.31 at 0.85, 0.02 at 0.95, none significant. With margin as the score it is 0.27 (p 0.08). Not robust, so not a finding.
+- **Number of edges before step 8,000** goes the other way (-0.33). It is negative at 0.7 to 0.95 but significant only at 0.9, and absent in SVA and gendered pronoun. At most a hint.
+- **What this does not say:** metrics may still change with training in general; the test removes that on purpose. A weak link (10% of a metric's variance) would be missed in about a quarter of cases before correction and more than half after it. After step 8,000 only strong links could be seen.
+- The follow-up on edges was decided after seeing the result. Files: `artifacts/phases-first-20261229/step3/` in the main checkout.
+
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
 
@@ -118,6 +138,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, step 3:** main test on the real graphs, with a follow-up on the number of edges.
 - **29 December 2026, step 1b:** robustness of the phases.
 - **29 December 2026, treatment of cuts and step 2 design:** transition zones, merged cuts, control test. Log `logs/phases-feasibility/20261229T120627-5698779ce4/`.
 - **29 December 2026, rule version 5:** the curve decides the number of phases; support for each cut; results in `settings.csv`, `phases.csv` and `cuts.json`; page of uncertain cuts. Log `logs/phases-feasibility/20261229T114631-79de0cbbdb/`.
