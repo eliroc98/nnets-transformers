@@ -30,7 +30,7 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 - [x] **3b. Similarity of graphs within and across phases.** Asked for by the user on 29 December 2026, before the hub analysis.
 - [ ] **4. Hubs:** turnover, composition by component type, and which components stay hubs.
 - [ ] **5. Robustness of the graph results:** very short phases, then other thresholds, replacements and scores.
-- [ ] **6. Paper:** rewrite the research questions and report held-out R² beside adjusted R². `paper/main.tex` also still describes the old RBF penalty and log offset.
+- [ ] **6. Paper** (moved before step 4 by the user, 29 December 2026; see [paper-plan.md](paper-plan.md)): rewrite the research questions and report held-out R² beside adjusted R². `paper/main.tex` also still describes the old RBF penalty and log offset.
 
 **A metric describes training** if its change is consistent across settings and beats both the null and the controls.
 
