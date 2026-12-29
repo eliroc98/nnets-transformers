@@ -4,7 +4,7 @@ from dash import Dash, Input, Output, dcc, html
 
 from .rule import phases
 
-COLORS = {"flat": "#b9bcc8", "rising": "#d9480f", "settled": "#1d2bd8", "none": "#e9eaf0"}
+COLORS = {"flat": "#b9bcc8", "rising": "#d9480f", "stable": "#1d2bd8", "none": "#e9eaf0"}
 TASKS = {"induction": "Induction", "ioi": "IOI", "greater_than": "Greater-than", "sva": "SVA",
          "gendered_pronoun": "Gendered pronoun"}
 FONT = dict(family="Inter, system-ui, sans-serif", size=13, color="#14110f")
@@ -27,7 +27,7 @@ def cuts(p, last):
         return [("none", 0, last)]
     if not p["lengths"]:
         return [("flat", 0, p["start"]), ("rising", p["start"], last)]
-    parts = [("flat", 0, p["start"]), ("rising", p["start"], p["settled"]), ("settled", p["settled"], last)]
+    parts = [("flat", 0, p["start"]), ("rising", p["start"], p["stable"]), ("stable", p["stable"], last)]
     return [part for part in parts if part[2] > part[1]]
 
 
@@ -50,7 +50,7 @@ def curve(setting):
     p, x, figure = phases(frame.step, frame.score), [position(s) for s in frame.step], go.Figure()
     for name, a, b in cuts(p, len(x) - 1):
         figure.add_vrect(x0=x[a], x1=x[b], fillcolor=COLORS[name], opacity=.13, line_width=0)
-    figure.add_hline(y=p["threshold"], line=dict(color="#5c5f6b", dash="dot", width=1), annotation_text="threshold",
+    figure.add_hline(y=p["threshold"], line=dict(color="#5c5f6b", dash="dot", width=1), annotation_text="flat beginning, upper limit",
                      annotation_position="bottom right")
     figure.add_scatter(x=x, y=frame.score, name="P(correct)", line=dict(color="#14110f", width=2), customdata=frame.step,
                        hovertemplate="step %{customdata:,}<br>%{y:.3f}<extra></extra>")
@@ -67,8 +67,8 @@ def build(settings):
                                  style=dict(marginRight=18))
     app.layout = html.Main([
         html.H1("When does each model learn the task?", style=dict(fontSize=32, margin="0 0 8px")),
-        html.P("A task starts to be learned when P(correct) stays significantly above its flat beginning for 5 checkpoints. "
-               "It has settled at 90% of the way to its final level. No graph metric is used."),
+        html.P("Learning starts when P(correct) rises significantly above its flat beginning; dips are allowed. It ends when "
+               "the score no longer changes significantly. No graph metric is used."),
         html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220))],
                  style=dict(display="flex", gap=12, flexWrap="wrap", margin="12px 0")),
         html.Div([key(n) for n in COLORS]), dcc.Graph(id="overview", config=dict(displayModeBar=False)),
@@ -92,6 +92,6 @@ def build(settings):
             note += (f" Starts at step {int(s['frame'].step[p['start']]):,}; the median rises from {p['baseline']:.3f} to "
                      f"{p['median_after']:.3f} (threshold {p['threshold']:.3f}).")
         if p["lengths"]:
-            note += " Checkpoints: {} flat, {} rising, {} settled.".format(*p["lengths"])
+            note += " Checkpoints: {} flat, {} rising, {} stable.".format(*p["lengths"])
         return figure, f"{TASKS.get(task, task)}, {s['model']}", note
     return app

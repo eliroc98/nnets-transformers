@@ -2,52 +2,67 @@ import unittest
 
 import numpy as np
 
-from nnets_transformer.phases.rule import flat_limit, phases, sustained
+from nnets_transformer.phases.rule import phases, trend
 
-STEPS = np.r_[0, 2 ** np.arange(10), np.arange(1, 90) * 1000]
-NOISE = np.random.default_rng(0).normal(0, .004, len(STEPS))
+STEPS = np.r_[0, 2 ** np.arange(10), np.arange(1, 144) * 1000]
+N = len(STEPS)
 
 
-def ramp(start, end, first, last):
-    return np.interp(np.arange(len(STEPS)), [first, last], [start, end]) + NOISE
+def noise(seed, sd=.01):
+    e = np.random.default_rng(seed).normal(0, sd, N)
+    e[:11] *= .1  # real scores hardly move near initialization
+    return e
+
+
+def rise(length, height=.4, first=20):
+    return .5 + np.interp(np.arange(N), [first - 1, first - 1 + length], [0, height])
 
 
 class Rule(unittest.TestCase):
-    def test_ramp(self):
-        p = phases(STEPS, ramp(.5, 1., 20, 40))
-        self.assertEqual((p["kind"], p["strong"], p["start"]), ("learned", True, 21))
-        self.assertAlmostEqual(p["settled"], 38, delta=1)
-        self.assertEqual(sum(p["lengths"]), len(STEPS))
+    def test_slow_rise(self):
+        for seed in range(5):
+            p = phases(STEPS, rise(30) + noise(seed))
+            self.assertEqual((p["kind"], p["strong"]), ("learned", True))
+            self.assertTrue(11 <= p["start"] <= 24, p["start"])
+            self.assertTrue(40 <= p["stable"] <= 60, p["stable"])
+            self.assertEqual(sum(p["lengths"]), N)
 
-    def test_flat_or_falling_never_starts(self):
-        for y in (.5 + NOISE, ramp(.5, .2, 20, 40)):
-            self.assertEqual((phases(STEPS, y)["kind"], phases(STEPS, y)["start"]), ("no start", None))
+    def test_jump_is_not_stable_before_it_happens(self):
+        for seed in range(5):
+            p = phases(STEPS, rise(1) + noise(seed))
+            self.assertEqual(p["kind"], "learned")
+            self.assertTrue(20 <= p["stable"] <= 26, p["stable"])
+
+    def test_dips_during_the_rise_are_allowed(self):
+        y = rise(30) + noise(1)
+        y[[28, 29, 36]] -= .15
+        p = phases(STEPS, y)
+        self.assertEqual(p["kind"], "learned")
+        self.assertGreater(p["stable"], 36)
 
     def test_dip_before_learning_is_not_a_start(self):
-        y = ramp(.5, 1., 30, 40)
-        y[12:20] -= .2
-        self.assertGreaterEqual(phases(STEPS, y)["start"], 30)
+        y = rise(10, first=40) + noise(2)
+        y[12:36] -= .2
+        self.assertGreaterEqual(phases(STEPS, y)["start"], 36)
 
-    def test_short_spike_is_not_a_start(self):
-        y = .5 + NOISE
-        y[30:34] = .9
-        self.assertIsNone(phases(STEPS, y)["start"])
+    def test_falling_never_starts_and_noisier_flat_rarely_does(self):
+        self.assertEqual(phases(STEPS, rise(30, -.3) + noise(3))["kind"], "no start")
+        starts = [phases(STEPS, .5 + noise(s, .03))["start"] is not None for s in range(100)]
+        self.assertLess(np.mean(starts), .2)
 
-    def test_rise_that_is_lost(self):
-        y = .5 + NOISE
-        y[20:30] = .9
-        p = phases(STEPS, y)
-        self.assertEqual((p["kind"], p["start"], p["lengths"]), ("not kept", 20, None))
+    def test_lost_rise_is_not_kept(self):
+        y = rise(10) + noise(4)
+        y[100:] = .45 + noise(4)[100:]
+        self.assertEqual(phases(STEPS, y)["kind"], "not kept")
 
-    def test_constant_beginning_needs_a_minimum_rise(self):
-        y = np.r_[np.zeros(11), np.full(40, .001), np.full(len(STEPS) - 51, .4)]
-        self.assertEqual(phases(STEPS, y)["start"], 51)
-        self.assertEqual(phases(STEPS, y, min_rise=0.)["start"], 11)
-        self.assertEqual(flat_limit(np.zeros(5)), (0., .01))
+    def test_constant_beginning_needs_no_minimum(self):
+        y = np.r_[np.zeros(20), np.linspace(.01, .5, 30), np.full(N - 50, .5)] + np.r_[np.zeros(20), noise(5)[20:]]
+        self.assertEqual(phases(STEPS, y)["kind"], "learned")
 
-    def test_sustained(self):
-        self.assertEqual(sustained(np.array([1, 0, 1, 1, 1], bool), 3), 2)
-        self.assertIsNone(sustained(np.array([1, 0, 1, 1], bool), 3))
+    def test_trend(self):
+        self.assertGreater(trend(np.arange(10.)), 3)
+        self.assertEqual(trend(np.ones(10)), 0)
+        self.assertLess(trend(np.arange(10.), 4.), trend(np.arange(10.)))
 
 
 if __name__ == "__main__":
