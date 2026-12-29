@@ -12,7 +12,7 @@ from nnets_transformer.phases.chance import METRICS, allowed, measure
 from nnets_transformer.phases.graph import KINDS
 from nnets_transformer.phases.changes import changes
 from nnets_transformer.phases.graph_page import summary
-from nnets_transformer.phases.between_page import drivers, flat, majority, progression, wording
+from nnets_transformer.phases.between_page import common, counted, drivers, flat, majority, progression, transitions, wording
 from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
 from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, size_free, spread, wasserstein
@@ -152,6 +152,17 @@ class Graph(unittest.TestCase):
         jump = [dict(r, extra=.1 + (.2 if r["group"] == "num_edges" else 0) if (r["a"], r["b"]) in steps[1][:2] else (5 if r["group"] == "active_nodes" else .1)) for r in rows]
         top = [drivers(pd.DataFrame(jump), 1, "apart", {}, flat(values), s).data[0].y[0] for s in (steps, ({}, steps[1]))]
         self.assertEqual(top, [wording("num_edges"), wording("active_nodes")])  # rare jumps decide only if there is no usual step
+
+    def test_changes_are_counted_per_step(self):
+        phases = pd.DataFrame(dict(task="t", model=[f"m{i // 2}" for i in range(8)], phase=[1, 2] * 4, kind=["Start", "Plateau"] * 4))
+        rows = [dict(task="t", model=f"m{i}", phase=2, metric=m, level=v, p_level=.01, spread=0., p_spread=np.nan if i else .5, drift=0., p_drift=np.nan)
+                for m, ways in dict(edges_per_node=[1, 1, 1, -1], node_fraction=[0, 0, 0, 0]).items() for i, v in enumerate(ways)]
+        moves = transitions(pd.DataFrame(rows), phases)
+        self.assertEqual(counted(moves, "level").loc[("Start", "Plateau", "edges_per_node")].tolist(), [3, 1, 4])
+        self.assertEqual(counted(moves, "spread").of.tolist(), [1, 1])  # phases that are too short do not count
+        figure, left = common(moves, "level", False, {("Start", "Plateau"): 12}, {}, {})
+        self.assertEqual((left, figure.data[0].text[1][0], figure.data[0].z[1][0]), (1, "↑3 ↓1", .5))
+        self.assertEqual(common(moves, "drift", True, {}, {}, {}), (None, 0))
 
     def test_clear_changes(self):
         rng = np.random.default_rng(0)

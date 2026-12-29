@@ -11,6 +11,7 @@ from dash import Input, Output, dcc, html
 from plotly.subplots import make_subplots
 
 from .between import TRANSITION, principal
+from .changes import FORM, named
 from .graph import GROUPS, KINDS, block
 from .graph_page import label
 
@@ -19,6 +20,9 @@ MARKED = [0, 512, 1000, 3000, 10000, 143000]  # steps named on the average path
 APART = [[0, "#f6f7fa"], [.3, "#d8d0f0"], [.65, "#8f78cf"], [1, "#3f2391"]]  # purple: different
 USUAL = 10  # times that one kind directly follows another to be a usual step; the counts fall from 14 to 7
 SHOW = dict(apart="The 15 that separate the phases most", alike="The 15 that stay most alike", moving="The 15 that stay most alike without being flat", all="All metrics")
+TURN = [[0, "#1f5fa8"], [.25, "#86b0dc"], [.5, "#f6f7fa"], [.75, "#efb27a"], [1, "#c4600c"]]  # blue: down, orange: up
+KIND_OF_CHANGE = dict(level="Level: the metric is higher or lower", spread="Fluctuation: it jumps around more or less", drift="Drift: it starts to rise or fall steadily")
+COMMON = .25  # share of the cases of a usual step that must show a change for its metric to be listed
 TOGETHER = dict(none="No aggregation: one size, one task", sizes="All sizes together, one task", tasks="All tasks together, one size", both="All sizes and tasks together")
 MISSING = "No results yet. Run the graph command first."
 
@@ -185,6 +189,75 @@ def shares(table, pairs):
                        *(html.Tr([cell(html.Td, v) for v in row]) for row in rows)], style=dict(margin="6px 0")) if rows else None
 
 
+def transitions(changes, phases):
+    """The clear changes with the two kinds of phase, `a` then `b`, that each transition joins."""
+    d = phases.drop_duplicates(["task", "model", "phase"]).sort_values("phase")
+    d = d.assign(a=d.groupby(["task", "model"]).kind.shift(1)).rename(columns=dict(kind="b"))
+    return changes.merge(d[["task", "model", "phase", "a", "b"]], on=["task", "model", "phase"], validate="many_to_one")
+
+
+def counted(moves, form):
+    """Per step and metric: the cases with a clear change up and down, and those long enough to be tested (`of`)."""
+    d = moves.assign(up=moves[form] > 0, down=moves[form] < 0, of=moves[f"p_{form}"].notna())
+    return d.groupby(["a", "b", "metric"])[["up", "down", "of"]].sum()
+
+
+def common(moves, form, everything, follows, tasks, font):
+    """How many settings show each clear change at each step from one phase to the next. (figure or None, number of metrics left out)."""
+    count = counted(moves, form)
+    steps = sorted({v[:2] for v in count.index[count.of > 0]}, key=lambda v: (-follows.get(v, 0), KINDS.index(v[0]), KINDS.index(v[1])))
+    if not steps:
+        return None, 0
+    usual = [v for v in steps if follows.get(v, 0) >= USUAL]
+    wide = {k: count[k].unstack(["a", "b"])[steps] for k in ("up", "down", "of")}
+    most, of = np.maximum(wide["up"], wide["down"])[usual or steps], wide["of"][usual or steps]
+    most = most.where(most >= min(2, of.to_numpy().max()), 0)  # one case is not common, unless every step has only one
+    top = (most / of.where(of > 0)).max(axis=1).fillna(0)
+    listed = top.index if everything else top.index[top >= COMMON]
+    if not len(listed):
+        return None, len(top)
+    lower = lambda v: v[0].lower() + v[1:]
+    ways = lambda n: [named(n, w)[0] if form == "level" else FORM[form, w][0] for w in (1, -1)]
+    both = lambda n: "↑ {}, ↓ {}".format(*map(lower, ways(n)))
+    lines = []  # (metric or None for a heading, text)
+    for g in GROUPS[1:]:
+        inside = sorted((n for n in listed if block(n) == g), key=lambda n: -top[n])
+        if inside:
+            own = form == "level" and g == "Topology"  # these names differ from metric to metric
+            lines += [(None, f"<b>{g}</b>" + ("" if own else f" ({both(inside[0])})")), *((n, wording(n) + (f": {both(n)}" if own else "")) for n in inside)]
+    panels = [v for v in (("Usual steps", usual), ("Rare steps", [v for v in steps if v not in usual])) if v[1]]
+    figure = make_subplots(1, len(panels), horizontal_spacing=.015, shared_yaxes=True, column_widths=[len(v) for _, v in panels], column_titles=[f"<b>{v}</b>" for v, _ in panels])
+    cases = {v: d for v, d in moves[moves[form] != 0].groupby(["a", "b", "metric"])}
+    tested = {v: d for v, d in moves[moves[f"p_{form}"].notna()].drop_duplicates(["task", "model", "phase"]).groupby(["a", "b"])}
+    for col, (_, chosen) in enumerate(panels, 1):
+        z, text, words = (np.full((len(lines), len(chosen)), v, dtype=object) for v in (np.nan, "", ""))
+        for i, (n, line) in enumerate(lines):
+            for j, v in enumerate(chosen):
+                if n is None or not wide["of"].loc[n, v]:
+                    continue
+                up, down, of = (int(wide[k].loc[n, v]) for k in ("up", "down", "of"))
+                z[i, j] = (up - down) / of
+                marks = sorted((m for m in ((up, "↑"), (down, "↓")) if m[0]), reverse=True)
+                text[i, j] = " ".join(f"{w}{k}" for k, w in marks) or "·"
+                say = [f"<b>{wording(n)}</b><br>{v[0]} → {lower(v[1])}, {of} case{'s' * (of > 1)} tested"]
+                for way, k in ((1, up), (-1, down)):
+                    if k:
+                        found = cases[(*v, n)]
+                        found = found[np.sign(found[form]) == way]
+                        parts = lambda by, name: ", ".join(f"{name(x)} {c}/{tested[v][by].eq(x).sum()}" for x, c in found[by].value_counts(sort=False).items())
+                        say += [f"<b>{ways(n)[0 if way > 0 else 1]}: {k} of {of}</b> ({named(n, way)[1] if form == 'level' else FORM[form, way][2]})",
+                                "by task: " + parts("task", lambda x: tasks.get(x, x)), "by size: " + parts("model", lambda x: x.removeprefix("pythia-"))]
+                words[i, j] = "<br>".join(say) if up or down else say[0] + "<br>no clear change"
+        names = [f"{a} →<br>{b}<br>{len(tested[a, b])}×" for a, b in chosen]
+        figure.add_heatmap(z=z.astype(float), x=names, y=list(range(len(lines))), zmin=-1, zmax=1, colorscale=TURN, showscale=False, xgap=2, ygap=2, text=text, texttemplate="%{text}",
+                           textfont_size=12, customdata=words, hoverongaps=False, hovertemplate="%{customdata}<extra></extra>", row=1, col=col)
+    figure.update_yaxes(autorange="reversed", showgrid=False, zeroline=False, tickvals=list(range(len(lines))), ticktext=[v for _, v in lines])
+    figure.update_xaxes(showgrid=False, zeroline=False, tickangle=0, tickfont_size=11, side="top", type="category")
+    figure.for_each_annotation(lambda v: v.update(yshift=50), selector=dict(yref="paper"))
+    figure.update_layout(height=125 + 26 * len(lines), font=font, plot_bgcolor="white", margin=dict(l=400, r=10, t=95, b=10))
+    return figure, len(top) - len(listed)
+
+
 def means(points, share):
     """How much of each component differs between phases, sizes and tasks."""
     cell = lambda tag, v: tag(v, style=dict(textAlign="left", padding="4px 24px 4px 0"))
@@ -238,7 +311,15 @@ def build(folder, tasks, colors, font, models=()):
                 soft("Darker always means more different. Left: how much a metric differs inside one kind of phase, between the settings compared (or between the two halves of a phase in a single setting); 0 is identical, 1 is as different as two phases picked at random. "
                      "Middle and right: how much more it differs between two kinds of phase; 0 means they cannot be told apart. The steps are ordered by how often one phase directly follows the other in the 50 settings (45× means 45 times); the last ones are rare, or never happen directly. "
                      "Averaged over all metrics, a column gives the number for all metrics in section 2 (left: the outlined diagonal; middle and right: the bottom row). The 15 metrics are chosen from the usual steps only. "
-                     "↑ means higher after the step, ↓ lower. Some metrics look alike everywhere only because they are flat, such as the share of a component type that is almost never a hub. The third choice leaves out those with one single value in more than half of the checkpoints shown.")]
+                     "↑ means higher after the step, ↓ lower. Some metrics look alike everywhere only because they are flat, such as the share of a component type that is almost never a hub. The third choice leaves out those with one single value in more than half of the checkpoints shown."),
+                h2("4. What usually changes at each step?"),
+                html.P("Section 3 compares settings with each other. Here each setting is compared with itself, from one phase to the next, and the cells count in how many cases the change is clear."),
+                dcc.RadioItems([dict(label=v, value=k) for k, v in KIND_OF_CHANGE.items()], "level", id="b-form", inline=True, labelStyle=dict(marginRight=22), inputStyle=dict(marginRight=6)),
+                dcc.RadioItems([dict(label="Common changes only", value="common"), dict(label="All metrics", value="all")], "common", id="b-rows", inline=True, style=dict(marginTop=6), labelStyle=dict(marginRight=22), inputStyle=dict(marginRight=6)),
+                html.Div(id="b-common"),
+                soft("Orange and ↑: up; blue and ↓: down; darker means a larger share of the cases, and a pale cell with two numbers means that settings disagree. The number under each step is how often it could be tested here: a level needs 3 checkpoints in both phases, fluctuation 5 and drift 8, so the short fast rises often drop out of the last two. "
+                     f"Common: at least {COMMON:.0%} of the cases of one usual step, and at least 2 cases if there are several settings. Hover to see which tasks and sizes show the change. "
+                     "A clear change is large and passes a test corrected for the number of questions asked in its setting; long phases make changes easier to detect, so compare counts within a column rather than across columns. One or two cases can be chance. The counts do not show that the score's phases cause the change: the graph also drifts throughout training.")]
 
     @lru_cache(1)
     def read(changed):
@@ -265,6 +346,21 @@ def build(folder, tasks, colors, font, models=()):
         steps = progression(pd.read_parquet(folder / "graph_phases.parquet", columns=["task", "model", "phase", "kind"]))
         figure = drivers(table, random[GROUPS[0]], show, font, flat(values[at]), steps)
         return [html.P(html.B(title(over, model, task))), chart(figure) if figure else "Every phase but one is too short to compare within itself.", shares(table, steps[1])]
+
+    @lru_cache(1)
+    def moved(changed):
+        phases = pd.read_parquet(folder / "graph_phases.parquet", columns=["task", "model", "phase", "kind"])
+        return transitions(pd.read_parquet(folder / "graph_changes.parquet"), phases), progression(phases)[0]
+
+    def at_each_step(over, model, task, form, rows):
+        if not (folder / "graph_changes.parquet").exists():
+            return MISSING
+        moves, follows = moved((folder / "graph_changes.parquet").stat().st_mtime)
+        moves = moves[((moves.model == model) | (over in ("sizes", "both"))) & ((moves.task == task) | (over in ("tasks", "both")))]
+        figure, left = common(moves, form, rows == "all", follows, tasks, font)
+        if figure is None:
+            return [html.P(html.B(title(over, model, task))), "No common change here." if left else "No phases here are long enough to test this."]
+        return [html.P([html.B(title(over, model, task) + ". "), f"{left} metrics without a common change are not listed." if left else "All metrics are listed."]), chart(figure)]
 
     def pairs(over, model, task):
         table, random = chosen(over, model, task)
@@ -295,6 +391,7 @@ def build(folder, tasks, colors, font, models=()):
         app.callback(Output("b-single", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(one)
         app.callback(Output("b-grid", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(pairs)
         app.callback(Output("b-drivers", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"), Input("b-show", "value"))(by_metric)
+        app.callback(Output("b-common", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"), Input("b-form", "value"), Input("b-rows", "value"))(at_each_step)
         app.callback(Output("b-model-box", "style"), Output("b-task-box", "style"), Input("b-over", "value"))(menus)
 
     layout = html.Div([html.H1("How similar are graphs within a phase, and across phases?", style=dict(fontSize=32, margin="20px 0 8px")), html.Div(id="b-content")])
