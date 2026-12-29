@@ -1,7 +1,6 @@
-"""Page: how alike are graphs within one kind of phase and across kinds. Reads graph_between, graph_map and graph_similarity."""
+"""Page: how alike are graphs within one kind of phase and across kinds. Reads graph_between, graph_checkpoints and graph_series."""
 from functools import lru_cache
 from itertools import combinations
-import json
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +15,6 @@ from .graph_page import label
 
 INK, SOFT, GREY = "#14110f", "#5c5f6b", "#c3c6d0"
 MARKED = [0, 512, 1000, 3000, 10000, 143000]  # steps named on the average path
-SYMBOLS = dict(zip(KINDS, ["circle", "diamond", "triangle-up", "square", "x"]))
 SCALE = [[0, "#c92a0c"], [.35, "#ee8a66"], [.7, "#fbdccf"], [1, "#f6f7fa"]]  # red: alike
 TOGETHER = dict(none="No aggregation: one size, one task", sizes="All sizes together, one task", tasks="All tasks together, one size", both="All sizes and tasks together")
 MISSING = "No results yet. Run the graph command first."
@@ -85,26 +83,6 @@ def grids(table, font):
     return figure
 
 
-def maps(points, share, colors, tasks, font):
-    """Every pair of the first four components, all kinds together; bigger dots are bigger models."""
-    pairs = list(combinations(range(1, 5), 2))
-    figure = make_subplots(2, 3, horizontal_spacing=.05, vertical_spacing=.1)
-    order = sorted(points.model.unique(), key=lambda m: float(m[7:-1]) * (1000 if m[-1] == "b" else 1))
-    size = points.model.map({m: 5 + 1.1 * i for i, m in enumerate(order)})
-    for n, (i, j) in enumerate(pairs):
-        place = dict(row=n // 3 + 1, col=n % 3 + 1)
-        for kind in KINDS:
-            at = points.kind == kind
-            d = points[at]
-            figure.add_scatter(x=d[f"c{i}"], y=d[f"c{j}"], name=kind, legendgroup=kind, showlegend=n == 0, mode="markers", opacity=.8,
-                               marker=dict(size=size[at], color=colors[kind], symbol=SYMBOLS[kind], line=dict(color="white", width=1)),
-                               text=[f"{tasks.get(t, t)}, {m}<br>steps {v}" for t, m, v in zip(d.task, d.model, d.steps)], hovertemplate="%{text}<extra>" + kind + "</extra>", **place)
-        box(figure, i, j, share, **place)
-    figure.update_layout(height=860, font=font, plot_bgcolor="white", margin=dict(l=40, r=10, t=40, b=40),
-                         legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", itemsizing="constant"))
-    return figure
-
-
 def means(points, share):
     """How much of each component differs between phases, sizes and tasks."""
     cell = lambda tag, v: tag(v, style=dict(textAlign="left", padding="4px 24px 4px 0"))
@@ -135,17 +113,10 @@ def build(folder, tasks, colors, font, models=()):
     def content(tab):
         if tab != "between":
             return None
-        files = [folder / f for f in ("graph_between.parquet", "graph_map.parquet", "graph_similarity.json", "graph_checkpoints.parquet")]
+        files = [folder / f for f in ("graph_between.parquet", "graph_checkpoints.parquet", "graph_series.parquet")]
         if not all(f.exists() for f in files):
             return MISSING
-        saved = json.loads(files[2].read_text())
-        share = saved["map"]
-        return [h2("1. The map: do graphs of the same phase sit together?"),
-                html.P("Each dot is the graph of one setting in one kind of phase, described by all metrics. Dots close together are alike, and bigger dots are bigger models. Every panel shows two of the first four components. Select a phase in the legend to hide it; double-click to see it alone."),
-                chart(maps(pd.read_parquet(files[1]), share, colors, tasks, font)),
-                means(pd.read_parquet(files[1]), share),
-                soft(f"The four components show {sum(share):.0%} of the variation together. Use the grids below for exact comparisons."),
-                h2("2. Every checkpoint on its own: groups, or a path?"),
+        return [h2("1. Every checkpoint on its own: groups, or a path?"),
                 html.P("Each dot is one checkpoint of one setting. The components come from the graph metrics alone, with every checkpoint counted equally; the phase only sets the colour. "
                        "Choose whether to aggregate over sizes or tasks: the components are computed again from the settings shown. The black line is the path through training, averaged over those settings, with a few steps marked."),
                 html.Div([html.B("Aggregation"), dcc.RadioItems([dict(label=v, value=k) for k, v in TOGETHER.items()], "none", id="b-over", inline=True, labelStyle=dict(marginRight=22), inputStyle=dict(marginRight=6))], style=dict(margin="12px 0")),
@@ -153,8 +124,8 @@ def build(folder, tasks, colors, font, models=()):
                           html.Label(["Task", dcc.Dropdown([dict(label=v, value=k) for k, v in tasks.items()], "ioi", id="b-task", clearable=False, style=dict(width=220))], id="b-task-box")],
                          style=dict(display="flex", gap=16, flexWrap="wrap", margin="12px 0")),
                 html.Div(id="b-single"),
-                soft("A principal component analysis; its components change with the selection and differ from those in the map above. Any gradual drift draws an arch on components 1 and 2, so a bend alone does not mean a turning point. Checkpoints before step 1,000 are much closer together in training, which lowers hub turnover there."),
-                h2("3. The numbers: within and across phases"),
+                soft("A principal component analysis; its components change with the selection. Any gradual drift draws an arch on components 1 and 2, so a bend alone does not mean a turning point. Checkpoints before step 1,000 are much closer together in training, which lowers hub turnover there."),
+                h2("2. The numbers: within and across phases"),
                 html.P("Different tasks of the same model size are compared, because size changes the graph most. Redder is more alike."),
                 chart(grids(pd.read_parquet(files[0]), font)),
                 soft("Top: mean Wasserstein distance. The outlined diagonal is the same kind of phase in different tasks. 1 is one standard deviation of a metric over all settings and phases. "

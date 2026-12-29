@@ -178,6 +178,7 @@ Mean Wasserstein distance over all 64 metrics between different tasks of the sam
   - The direction is shared: 24 of 64 metrics have the same sign on component 1 in at least 98% of settings. Growing: number of edges, strength, closeness-out, mean betweenness, MLP among betweenness hubs, head outputs among in-strength and closeness-in hubs. rotary keys among closeness-out hubs. Shrinking: median PageRank, rotary keys among in-strength, PageRank and closeness-in hubs, keys among in-strength and closeness-in hubs, values among betweenness hubs, turnover of closeness-in, in-strength and betweenness hubs, the embedding among closeness-out and out-strength hubs.
   - After step 5,000 the graph keeps drifting slowly (rank correlation of the first component with the step: 0.94).
   - Gradual drift alone draws an arch on components 1 and 2, so the bend is not evidence of a turning point.
+- The map with one dot per setting and kind of phase was removed from the page at the user's request (29 December 2026); its data are still written to `graph_map.parquet`.
 - **Aggregated by size or by task** (the user chooses on the page; components computed again from the pooled checkpoints; medians):
   - All tasks together, one size (10 analyses): the phase explains 84% of component 1 (74 to 90%) and the task 3% (2 to 7%). The task shows more on component 2 (26%, range 7 to 47%), which holds 12% of the variation.
   - All sizes together, one task (5 analyses): size explains 58% of component 1 and the phase 40%; on component 2, 37% and 61%.
@@ -297,7 +298,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **How are the phases found, and can we trust them?** The score against the number of cuts for one setting, every check of every cut, the robustness over all settings, and the comparison with other methods (asked for by the user).
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
-- [x] **How similar are graphs within a phase, and across phases?** Every pair of the first four components of the map, all kinds together (user's choice), the same for every single checkpoint with the path through training (the user chooses: no aggregation, all sizes together, all tasks together, or both), and kind × kind grids of distances per metric category.
+- [x] **How similar are graphs within a phase, and across phases?** Every single checkpoint on every pair of the first four components, with the path through training (the user chooses: no aggregation, all sizes together, all tasks together, or both), and kind × kind grids of distances per metric category.
 - [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
