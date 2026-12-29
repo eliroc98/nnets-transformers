@@ -1,6 +1,6 @@
 # Phases-first plan
 
-Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: steps 1, 1b and 2 done. Step 3: main test run with seven metrics and again with all 64 usable dashboard coefficients, no metric passes; description of the phases and dashboard page still to do.** Keep this file updated: tick a step when it is finished and add its result below.
+Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: steps 1, 1b, 2 and 3 done; step 4 (which components are hubs) is next.** Keep this file updated: tick a step when it is finished and add its result below.
 
 ## Question
 Can the graph topology and hub metrics describe training? A clear "no" is also a finding.
@@ -26,7 +26,7 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 - [x] **1. Feasibility:** checkpoints per phase in the 50 settings.
 - [x] **1b. Robustness of the phases,** before any graph metric is used. Asked for by the user on 29 December 2026; moved forward from step 5.
 - [x] **2. Fix the test in advance:** seven metrics, task-swap null and controls. Agreed on 29 December 2026.
-- [ ] **3. Describe the phases** (main test done, description to do)**:** level, trend and volatility of each metric, with size, direction and consistency.
+- [x] **3. Describe the phases:** distribution of all 64 metrics in every phase, compared between phases, sizes and tasks; plus the test of task-specific links.
 - [ ] **4. Hubs:** turnover, composition by component type, and which components stay hubs.
 - [ ] **5. Robustness of the graph results:** very short phases, then other thresholds, replacements and scores.
 - [ ] **6. Paper:** rewrite the research questions and report held-out R² beside adjusted R². `paper/main.tex` also still describes the old RBF penalty and log offset.
@@ -133,12 +133,24 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Check on 64 made-up metrics** (40 runs): with 5 of them linked at 10%, 25% or 50% of their variance, each is found in 32%, 78% or 99% after correction, and the whole-set test finds the link in 90%, 100% and 100%. With none linked, the whole-set test gave 4 false alarms in 40.
 - So even weak links spread over a few metrics would probably have shown up in the whole-set test. Files: `step3/all_metrics*`.
 
+### Distributions in each phase, across sizes and tasks
+**The point of the investigation** (user, 29 December 2026): how the graph changes in each phase, and whether sizes and tasks change alike. This is why all metrics are kept.
+
+**Method** (`src/nnets_transformer/phases/graph.py`): level (median), overlap (-1 to 1, how often later values are higher) and spread around the trend (phases of at least 10 checkpoints). Phases with fewer than 5 checkpoints are not compared. Settings have 2 to 5 phases, so they are lined up on the phase in which the score rises most: the phase before it against the phase after it (36 settings), and the phase after it against the last one (17). The rise itself is often too short to describe.
+
+- **Across the main rise the graph changes a lot, and alike:** 31 of 64 metrics move the same way in at least 80% of settings, 21 in at least 90%. More edges, higher strength and betweenness. Among hubs, MLPs gain; rotary queries and keys and the embedding lose.
+- **Size matters more than task:** the changes of two settings correlate 0.86 with the same size, 0.74 with the same task, 0.72 with neither. Both beat shuffled labels (p 0.0005), but task adds almost nothing. After the rise: 0.59, 0.41 and 0.39 (task p 0.09).
+- **Where sizes differ:** median in-strength and closeness-in fall in the three smallest models and mostly rise from 410M. In 6.9B and 12B, head outputs gain less, or lose, among betweenness and PageRank hubs.
+- **After the main rise,** 10 metrics still move alike in at least 80% of settings: edges, mean strengths and closeness keep growing.
+- **Are the cuts special for the graph?** Compared with the same windows moved slightly earlier and later: 0.52 for level and overlap (0.5 expected from drift). So no sign that the graph jumps at the cuts, but only 7 cuts, at steps 15,000 to 60,000, have room for this. The early ones, where most changes happen, cannot be checked. A first version with random places was dropped: it favoured early cuts.
+- **Limits:** the phase before the main rise is mostly close to initialization, so its change also contains "trained against untrained". Hub turnover before step 1,000 is not comparable with later, because checkpoints are closer together.
+
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
 
 - [x] **Which phases does each score curve have?** Phases of every model, the fitted lines and the support of each cut.
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
-- [ ] **What does the graph do in each phase?** After step 3.
+- [x] **What does the graph do in each phase?** One setting, one metric in every size and task, and all metrics.
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
 
@@ -148,11 +160,13 @@ From this worktree. `MAIN` is the main checkout, which holds the exports, result
 ```bash
 MAIN=../nnets-transformers; export PYTHONPATH=src
 $MAIN/.venv-dashboard/bin/python -m nnets_transformer.phases feasibility --exports $MAIN/exports/full --output $MAIN/artifacts/phases-first-20261229 --log-root $MAIN/logs
+$MAIN/.venv-dashboard/bin/python -m nnets_transformer.phases graph --exports $MAIN/exports/full --output $MAIN/artifacts/phases-first-20261229 --log-root $MAIN/logs
 $MAIN/.venv-dashboard/bin/python -m nnets_transformer.phases serve --exports $MAIN/exports/full --log-root $MAIN/logs   # http://127.0.0.1:8060
-$MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_controls -v
+$MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_controls tests.test_phase_graph -v
 ```
 
 ## Log
+- **29 December 2026, step 3 finished:** distributions per phase and their page. Log `logs/phases-graph/20261229T124631-fd72cad114/`.
 - **29 December 2026, step 3 repeated** with all dashboard coefficients except the two densities.
 - **29 December 2026, step 3:** main test on the real graphs, with a follow-up on the number of edges.
 - **29 December 2026, step 1b:** robustness of the phases.
