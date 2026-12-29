@@ -76,7 +76,7 @@ def curve(setting, p):
 
 
 def build(settings, cuts):
-    app = Dash(__name__, title="Training phases")
+    app = Dash(__name__, title="Training phases", suppress_callback_exceptions=True)
     tasks = list(dict.fromkeys(s["task"] for s in settings))
     setting = {(s["task"], s["model"]): s for s in settings}
 
@@ -117,7 +117,7 @@ def build(settings, cuts):
                "exact step is uncertain. Cuts that may not exist are left out; see the other tab.", style=dict(color="#5c5f6b"))])
     third, fourth, register = graph_page.build(settings, Path(cuts).parent, TASKS, position, FONT)
     fifth, register_splits = splits_page.build(settings, Path(cuts).parent, TASKS, position, AXIS, FONT)
-    sixth, register_between = between_page.build(Path(cuts).parent, TASKS, graph_page.COLORS, FONT)
+    sixth, register_between = between_page.build(Path(cuts).parent, TASKS, graph_page.COLORS, FONT, list(dict.fromkeys(s["model"] for s in settings)))
     app.layout = html.Main([dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
                                       dcc.Tab(fifth, label="How the splits are found", value="splits"),
                                       dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain"),

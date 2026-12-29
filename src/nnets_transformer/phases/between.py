@@ -46,21 +46,28 @@ def components(points, count=4):
     return axes[:, first] * np.sqrt(np.maximum(size[first], 0)), [float(v) for v in size[first] / size[size > 0].sum()]
 
 
+def principal(values, count=4):
+    """(coordinates of the rows on the first principal components, share of the variation each shows, weights of the columns).
+    Every column gets unit variance; constant ones have weight 0."""
+    size = values.std(0)
+    use = size > 1e-12
+    left, scale, right = np.linalg.svd((values[:, use] - values[:, use].mean(0)) / size[use], full_matrices=False)
+    weights = np.zeros((count, values.shape[1]))
+    weights[:, use] = right[:count]
+    return (left * scale)[:, :count], [float(v) for v in (scale ** 2 / (scale ** 2).sum())[:count]], weights
+
+
 def checkpoints(metrics, names, found, labels, steps, count=4):
     """(one row per checkpoint with its principal components, share of the variation each shows). Every checkpoint counts equally
     and every metric has unit variance; the kind of phase is only attached afterwards."""
-    values = np.concatenate(list(metrics.values()))
-    size = values.std(0)
-    use = size > 1e-12
-    left, weight, _ = np.linalg.svd((values[:, use] - values[:, use].mean(0)) / size[use], full_matrices=False)
+    place, share, _ = principal(np.concatenate(list(metrics.values())), count)
     rows = []
     for (task, model), x in metrics.items():
         kind = np.full(len(x), TRANSITION, dtype=object)
         for (a, b), name in zip(found[task, model], labels[task, model]):
             kind[own(a, b, len(x) - 1)] = name
         rows.append(pd.DataFrame(dict(task=task, model=model, step=steps[task, model], kind=kind)))
-    place = (left * weight)[:, :count]
-    return pd.concat(rows, ignore_index=True).assign(**{f"c{i + 1}": v for i, v in enumerate(place.T)}), [float(v) for v in (weight ** 2 / (weight ** 2).sum())[:count]]
+    return pd.concat(rows, ignore_index=True).assign(**{f"c{i + 1}": v for i, v in enumerate(place.T)}), share
 
 
 def tables(metrics, names, found, labels, steps, unit, swaps=60, draws=500, seed=0):
