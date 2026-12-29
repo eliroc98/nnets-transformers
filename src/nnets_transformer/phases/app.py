@@ -115,12 +115,13 @@ def build(settings, cuts):
         html.H2(id="title", style=dict(fontSize=22)), html.Div(id="note"), dcc.Graph(id="curve", config=dict(displayModeBar=False)),
         html.P("Select a bar to see that model. Vertical lines are firm cuts. A transition zone is where the pace clearly changes but the "
                "exact step is uncertain. Cuts that may not exist are left out; see the other tab.", style=dict(color="#5c5f6b"))])
-    third, register = graph_page.build(settings, Path(cuts).parent, TASKS, position, AXIS, FONT)
+    third, fourth, register = graph_page.build(settings, Path(cuts).parent, TASKS, position, FONT)
     app.layout = html.Main([dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
                                       dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain"),
-                                      dcc.Tab(third, label="The graph in each phase", value="graph")],
+                                      dcc.Tab(third, label="The graph in each phase", value="graph"),
+                                      dcc.Tab(fourth, label="Similarity between settings", value="similarity")],
                                      id="tab", value="phases", persistence=True)],
-        style=dict(maxWidth=1100, margin="auto", padding=24, fontFamily=FONT["family"], color=FONT["color"]))
+        style=dict(maxWidth=1400, margin="auto", padding=24, fontFamily=FONT["family"], color=FONT["color"]))
 
     @app.callback(Output("overview", "figure"), Input("task", "value"))
     def _overview(task):

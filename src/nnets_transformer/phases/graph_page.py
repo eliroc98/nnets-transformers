@@ -1,156 +1,229 @@
-"""Page 3: the graph in every phase, for one setting, for one metric in all sizes and tasks, and for all metrics."""
+"""Pages 3 and 4: the distribution of every graph metric in every phase, and how alike they are between settings."""
 from functools import lru_cache
 import json
 from pathlib import Path
 
-from dash import Input, Output, dcc, html, no_update
+from dash import Input, Output, dcc, html
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from .graph import block
+from .graph import GROUPS, block, correlation, profiles
 
-SCALE = [[0, "#1d2bd8"], [.5, "#eceef3"], [1, "#d9480f"]]
-SHADES = ["#b9bcc8", "#d9480f", "#f5b041", "#1d2bd8", "#0b7a75"]
+PHASES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"]
+SCALE = [[0, "#2370cd"], [.5, "#f3f3f3"], [1, "#c4161c"]]
+INK, SOFT, LEFT, ROW = "#14110f", "#5c5f6b", 200, 92
 WHO = dict(betweenness="Betweenness", closeness_in="Closeness-in", closeness_out="Closeness-out", in_strength="In-strength",
            out_strength="Out-strength", pagerank="PageRank")
 PART = {"attn.k": "keys", "attn.q": "queries", "attn.v": "values", "attn.z": "head outputs", "attn.rot_k": "rotary keys",
         "attn.rot_q": "rotary queries", "hook_embed": "embedding", "mlp.post": "MLP"}
-BLOCKS = ["Topology", "Hub turnover", "Hub composition"]
 MISSING = "No results yet. Run the graph command first."
+
+
+def section(name):
+    """Heading under which a metric is drawn."""
+    return f"Hub composition: {WHO[name[10:].split('/')[0]]} hubs" if name.startswith("hub comp: ") else block(name)
 
 
 def label(name):
     if name.startswith("hub churn: "):
-        return f"Turnover of {WHO[name[11:]].lower() if name[11:] != 'pagerank' else 'PageRank'} hubs"
+        return WHO[name[11:]] + " hubs"
     if name.startswith("hub comp: "):
-        who, part = name[10:].split("/")
-        return f"{WHO[who]} hubs: share of {PART.get(part, part)}"
+        return "Share of " + PART.get(name.split("/")[1], name.split("/")[1])
     if " (" in name:
         who, how = name[:-1].split(" (")
         return f"{WHO[who]}, {how}"
     return dict(active_nodes="Active nodes", num_edges="Number of edges").get(name, name)
 
 
-def build(settings, folder, tasks, position, axis, font):
-    """(layout, register callbacks)"""
+def number(v):
+    return f"{v:,.0f}" if abs(v) >= 100 else f"{v:.3g}"
+
+
+def density(x, grid):
+    """Gaussian density with its highest point at 1; the bandwidth has a floor so that a constant metric is a thin spike."""
+    iqr = np.subtract(*np.quantile(x, [.75, .25])) / 1.34
+    width = max(.9 * min(x.std(), iqr or x.std()) * len(x) ** -.2, .012)
+    d = np.exp(-.5 * ((grid[:, None] - x) / width) ** 2).sum(1)
+    return d / d.max()
+
+
+def build(settings, folder, tasks, position, font):
+    """(layout of page 3, layout of page 4, register callbacks)"""
     folder = Path(folder)
     order_task, order_size = (list(dict.fromkeys(s[k] for s in settings)) for k in ("task", "model"))
+    title = lambda t: tasks.get(t, t)
 
-    @lru_cache(4)
+    @lru_cache(2)
     def read(changed):
         series = {k: d.reset_index(drop=True) for k, d in pd.read_parquet(folder / "graph_series.parquet").groupby(["task", "model"])}
-        phases = {k: d for k, d in pd.read_parquet(folder / "graph_phases.parquet").groupby(["task", "model"])}
-        return series, phases, pd.read_parquet(folder / "graph_changes.parquet"), json.loads((folder / "graph_alike.json").read_text())
+        return series, pd.read_parquet(folder / "graph_phases.parquet"), json.loads((folder / "graph_similarity.json").read_text())
 
     def saved():
-        last = folder / "graph_alike.json"
+        last = folder / "graph_similarity.json"  # written last
         return read(last.stat().st_mtime) if last.exists() else None
 
-    names = [n for n in (pd.read_parquet(folder / "graph_series.parquet").columns if saved() else []) if n not in ("step", "score", "task", "model")]
-    names = sorted(names, key=lambda n: BLOCKS.index(block(n)))
-    dropdown = lambda options, value, name, width: dcc.Dropdown(options, value, id=name, clearable=False, style=dict(width=width))
-    graph = lambda name: dcc.Graph(id=name, config=dict(displayModeBar=False))
-    title = lambda text: html.H2(text, style=dict(fontSize=22, marginTop=28))
-    layout = html.Div([
-        html.H1("What does the graph do in each phase?", style=dict(fontSize=32, margin="20px 0 8px")),
-        html.P("Phases come from P(correct) alone. The graph metrics are then compared between them."),
-        html.Div([dropdown([dict(label=label(n), value=n) for n in names], "num_edges" if names else None, "g-metric", 380),
-                  dropdown({t: tasks.get(t, t) for t in order_task}, "ioi", "g-task", 200),
-                  dropdown(order_size, "pythia-1b", "g-model", 160)], style=dict(display="flex", gap=12, flexWrap="wrap", margin="12px 0")),
-        title("One setting"), html.P(id="g-note"), graph("g-one"),
-        title("The same metric in every size and task"),
-        html.P("1: every value of the later phase is higher. -1: every value is lower. 0: the two distributions overlap evenly. Blank: "
-               "the setting has no such pair of phases with at least 5 checkpoints each."), graph("g-grid"),
-        title("All metrics"), html.Div(id="g-alike"),
-        dcc.RadioItems({"model": " group by size", "task": " group by task"}, "model", id="g-order", inline=True, labelStyle=dict(marginRight=18)),
-        graph("g-all"), html.P("Orange: higher after the main rise. Blue: lower. Select a cell to see it above.", style=dict(color="#5c5f6b"))])
+    def parts(table, task, model):
+        d = table[(table.task == task) & (table.model == model)].drop_duplicates("phase").sort_values("phase")
+        return list(d.itertuples())
 
-    def one(metric, task, model):
-        series, phases, _, _ = saved()
-        d, p = series[task, model], phases[task, model]
-        p = p[p.metric == metric].sort_values("phase")
-        figure = make_subplots(1, 2, column_widths=[.62, .38], horizontal_spacing=.08, subplot_titles=["Over training", "Distribution in each phase"])
-        x = [position(v) for v in d.step]
-        figure.add_scatter(x=x, y=d[metric], line=dict(color="#14110f", width=1.5), customdata=d.step, row=1, col=1,
-                           hovertemplate="step %{customdata:,}<br>%{y:.4g}<extra></extra>")
-        for r in p.itertuples():
-            tone = SHADES[(r.phase - 1) % len(SHADES)]
-            figure.add_vrect(x0=position(r.first_step), x1=position(r.end_step), fillcolor=tone, opacity=.16, line_width=0, row=1, col=1)
-            y = d[metric].iloc[r.first:r.end + (r.end == len(d) - 1)]
-            figure.add_box(y=y, name=f"{r.first_step:,} to<br>{r.end_step:,}", boxpoints="all", pointpos=0, jitter=.5, fillcolor="rgba(0,0,0,0)",
-                           marker=dict(color=tone, size=4, opacity=.55), line=dict(color=tone, width=2), row=1, col=2)
-        figure.update_xaxes(axis, row=1, col=1)
-        figure.update_yaxes(gridcolor="#eceef3", zeroline=False)
-        figure.update_layout(height=380, showlegend=False, font=font, plot_bgcolor="white", margin=dict(l=60, r=20, t=40, b=60))
-        gaps = " Checkpoints before step 1,000 are much closer together, so turnover there is not comparable with later phases." if "churn" in metric else ""
-        return figure, f"{label(metric)}: {tasks.get(task, task)}, {model}. {len(p)} phases; medians " + ", ".join(f"{v:.3g}" for v in p["median"]) + "." + gaps
+    def values(d, r):
+        return d.iloc[r.first:r.end + (r.end == len(d) - 1)]
 
-    def grid(metric):
-        changes = saved()[2]
-        whens = list(dict.fromkeys(changes.when))
-        figure = make_subplots(1, 2, horizontal_spacing=.04, shared_yaxes=True,
-                               subplot_titles=["Before and after the main rise", "After the main rise and end of training"])
-        for i, when in enumerate(whens, 1):
-            d = changes[(changes.when == when) & (changes.metric == metric)]
-            t = d.pivot(index="task", columns="model", values="overlap").reindex(index=order_task, columns=order_size)
-            figure.add_heatmap(z=t.to_numpy(), x=[m[7:] for m in order_size], y=[tasks.get(k, k) for k in order_task], texttemplate="%{z:.1f}",
-                               zmin=-1, zmax=1, colorscale=SCALE, showscale=False, xgap=2, ygap=2, row=1, col=i,
-                               hovertemplate="%{y}, %{x}<br>%{z:.2f}<extra></extra>", hoverongaps=False)
-        figure.update_yaxes(autorange="reversed")
-        figure.update_layout(height=290, font=font, plot_bgcolor="white", margin=dict(l=130, r=20, t=40, b=40))
+    def columns(height, top):
+        figure = make_subplots(1, len(order_task), horizontal_spacing=.012, shared_yaxes=True)
+        figure.update_layout(height=height, showlegend=False, font=font, plot_bgcolor="white", margin=dict(l=LEFT, r=10, t=top, b=28))
         return figure
 
-    def every(order):
-        changes = saved()[2]
-        d = changes[changes.when == "across the main rise"]
-        t = d.pivot(index="metric", columns=["task", "model"], values="overlap")
-        middle = t.median(axis=1)
-        rows = [n for b in BLOCKS for n in sorted((n for n in names if block(n) == b), key=lambda n: -middle[n])]
-        place = (lambda c: (order_size.index(c[1]), order_task.index(c[0]))) if order == "model" else (lambda c: (order_task.index(c[0]), order_size.index(c[1])))
-        columns = sorted(t.columns, key=place)
-        outer = [c[1][7:] if order == "model" else tasks.get(c[0], c[0]) for c in columns]
-        inner = [tasks.get(c[0], c[0]) if order == "model" else c[1][7:] for c in columns]
-        figure = go.Figure(go.Heatmap(z=t.loc[rows, columns].to_numpy(), x=list(range(len(columns))), y=[label(n) for n in rows], zmin=-1, zmax=1,
-                                      colorscale=SCALE, showscale=False, xgap=1, ygap=1, customdata=[[[n, *c] for c in columns] for n in rows],
-                                      hovertemplate="%{y}<br>%{customdata[1]}, %{customdata[2]}<br>%{z:.2f}<extra></extra>"))
-        for k in range(1, len(columns)):
-            if outer[k] != outer[k - 1]:
-                figure.add_vline(x=k - .5, line=dict(color="#14110f", width=1.5))
-        starts = [k for k in range(len(columns)) if not k or outer[k] != outer[k - 1]]
-        for a, b in zip(starts, [*starts[1:], len(columns)]):
-            figure.add_annotation(x=(a + b - 1) / 2, y=1, yref="paper", yanchor="bottom", text=f"<b>{outer[a]}</b>", showarrow=False)
-        seen = 0
-        for b in BLOCKS[:-1]:
-            seen += sum(block(n) == b for n in rows)
-            figure.add_hline(y=seen - .5, line=dict(color="#14110f", width=1.5))
-        figure.update_xaxes(tickvals=list(range(len(columns))), ticktext=inner, tickangle=-60, tickfont=dict(size=10))
-        figure.update_yaxes(autorange="reversed", tickfont=dict(size=11), dtick=1)
-        figure.update_layout(height=190 + 17 * len(rows), font=font, plot_bgcolor="white", margin=dict(l=290, r=20, t=30, b=150))
+    def scores(model):
+        series, table, _ = saved()
+        figure = columns(200, 28)
+        for c, task in enumerate(order_task, 1):
+            d = series[task, model]
+            for r in parts(table, task, model):
+                a, b = position(r.first_step), position(r.end_step)
+                figure.add_vrect(x0=a, x1=b, fillcolor=PHASES[r.phase - 1], opacity=.3, line_width=0, row=1, col=c)
+                figure.add_annotation(x=(a + b) / 2, y=1.07, text=f"<b>{r.phase}</b>", showarrow=False, row=1, col=c)
+            figure.add_scatter(x=[position(v) for v in d.step], y=d.score, line=dict(color=INK, width=1.5), customdata=d.step,
+                               hovertemplate="step %{customdata:,}<br>P(correct) %{y:.3f}<extra></extra>", row=1, col=c)
+            n = "" if c == 1 else str(c)
+            figure.add_annotation(x=.5, xref=f"x{n} domain", y=1, yref="paper", yanchor="bottom", yshift=6, text=f"<b>{title(task)}</b>", showarrow=False)
+        ticks = [0, 32, 1000, 10000, 100000]
+        figure.update_xaxes(tickvals=[position(t) for t in ticks], ticktext=["0", "32", "1k", "10k", "100k"], range=[-.6, position(143000) + .6], showgrid=False, zeroline=False)
+        figure.update_yaxes(range=[-.03, 1.16], tickvals=[0, .5, 1], gridcolor="#eceef3", zeroline=False)
+        figure.update_yaxes(title="P(correct)", col=1)
         return figure
 
-    def similar():
-        rows = [html.Tr([html.Th(t, style=dict(textAlign="left", padding="4px 16px 4px 0")) for t in
-                         ("How alike are the changes of two settings?", "Same size", "Same task", "Neither")])]
-        for when, v in saved()[3].items():
-            rows.append(html.Tr([html.Td(f"{when.capitalize()} ({v['settings']} settings)", style=dict(padding="4px 16px 4px 0")),
-                                 *(html.Td(f"{v[k]:.2f}") for k in ("same_size", "same_task", "neither"))]))
-        return [html.Table(rows, style=dict(margin="8px 0")), html.P("Rank correlation between their changes over all metrics: 1 is identical, 0 is unrelated.")]
+    def ridges(model, names):
+        series, table, _ = saved()
+        cell = {t: parts(table, t, model) for t in order_task}
+        most, grid = max(len(v) for v in cell.values()), np.linspace(0, 1, 90)
+        step, scale = .8 / most, {}
+        for n in names:
+            x = [np.quantile(values(series[t, model][n], r), [.02, .98]) for t in order_task for r in cell[t]]
+            low, high = min(v[0] for v in x), max(v[1] for v in x)
+            scale[n] = (low, high if high > low else low + 1)
+        figure, dots = columns(ROW * len(names) + 36, 8), []
+        for c, task in enumerate(order_task, 1):
+            d = series[task, model]
+            for r in cell[task]:
+                tone, px, py, mx, my, text, open_ = PHASES[r.phase - 1], [], [], [], [], [], []
+                for row, n in enumerate(names):
+                    base, raw = -(row + .2 + step * r.phase - step * .15), values(d[n], r).to_numpy(float)
+                    x = (raw - scale[n][0]) / (scale[n][1] - scale[n][0])
+                    if len(x) < 5:
+                        mx += list(np.clip(x, 0, 1)); my += [base] * len(x)
+                        text += [f"{label(n)}, phase {r.phase}<br>step {s:,}: {v:.4g}" for s, v in zip(values(d.step, r), raw)]
+                        open_ += ["circle-open"] * len(x)
+                        continue
+                    y = density(x, grid)
+                    keep = np.flatnonzero(y > .004)
+                    if len(keep):
+                        g, h = grid[keep[0]:keep[-1] + 1], y[keep[0]:keep[-1] + 1]
+                        px += [g[0], *g, g[-1], g[0], None]
+                        py += [base, *(base + h * step * 1.45), base, base, None]
+                    q = np.quantile(raw, [.05, .5, .95])
+                    mx.append(float(np.clip(np.median(x), 0, 1))); my.append(base); open_.append("circle")
+                    text.append(f"{label(n)}, phase {r.phase}<br>steps {r.first_step:,} to {r.end_step:,}, {len(x)} checkpoints"
+                                f"<br>median {q[1]:.4g}, 90% of values {q[0]:.4g} to {q[2]:.4g}")
+                figure.add_scatter(x=px, y=py, fill="toself", mode="lines", line=dict(color="white", width=1), fillcolor=tone, opacity=.85,
+                                   hoverinfo="skip", row=1, col=c)
+                dots.append((c, go.Scatter(x=mx, y=my, mode="markers", text=text, hovertemplate="%{text}<extra></extra>", marker=dict(
+                    color=tone, size=7, symbol=open_, line=dict(color=[tone if v == "circle-open" else "white" for v in open_], width=[2 if v == "circle-open" else 1 for v in open_])))))
+        for c, trace in dots:  # above every ridge
+            figure.add_trace(trace, row=1, col=c)
+        for row, n in enumerate(names):
+            low, high = scale[n]
+            figure.add_annotation(x=0, xref="paper", xanchor="right", xshift=-12, y=-(row + .5), yref="y", align="right", showarrow=False,
+                                  text=f"{label(n)}<br><span style='font-size:11px;color:{SOFT}'>{number(low)} to {number(high)}</span>")
+            if row:
+                figure.add_hline(y=-row - .02, line=dict(color="#dfe1e8", width=1))
+        figure.update_xaxes(range=[-.03, 1.03], showticklabels=False, showgrid=False, zeroline=False, showline=False)
+        figure.update_yaxes(range=[-len(names), 0], showticklabels=False, showgrid=False, zeroline=False)
+        return figure
+
+    chart = lambda f, **k: dcc.Graph(figure=f, config=dict(displayModeBar=False), **k)
+    key = lambda i: html.Span([html.I(style=dict(background=PHASES[i], display="inline-block", width=22, height=12, marginRight=6)),
+                               f"phase {i + 1}"], style=dict(marginRight=16))
+
+    def ridge_page(model):
+        if not saved():
+            return MISSING
+        metrics = [n for n in next(iter(saved()[0].values())).columns if n not in ("step", "score", "task", "model")]
+        groups = {}
+        for n in sorted(metrics, key=lambda n: GROUPS.index(block(n))):
+            groups.setdefault(section(n), []).append(n)
+        return [html.Div(chart(scores(model)), style=dict(position="sticky", top=0, zIndex=5, background="white", borderBottom="1px solid #dfe1e8")),
+                *(html.Section([html.H2(name, style=dict(fontSize=20, margin="26px 0 4px")), chart(ridges(model, names))]) for name, names in groups.items())]
+
+    def similarity(group, order):
+        if not saved():
+            return MISSING
+        _, table, summary = saved()
+        rows = summary[group]
+        cells = lambda tag, items: html.Tr([tag(v, style=dict(textAlign="left", padding="4px 22px 4px 0")) for v in items])
+        chance = lambda p: "p < 0.001" if p < .001 else f"p = {p:.3f}"
+        found = html.Table([cells(html.Th, ["Mean similarity", "Settings", "Same size", "Same task", "Neither"]), *(
+            cells(html.Td, [f"Phase {k}", v["settings"], f"{v['same_size']:.2f} ({chance(v['p_size'])})", f"{v['same_task']:.2f} ({chance(v['p_task'])})",
+                            f"{v['neither']:.2f}"]) for k, v in rows.items())], style=dict(margin="10px 0"))
+        outer, inner = ("model", "task") if order == "model" else ("task", "model")
+        rank = dict(model=order_size.index, task=order_task.index)
+        name = dict(model=lambda v: v[7:], task=title)
+        info = table.drop_duplicates(["task", "model", "phase"]).set_index(["phase", "task", "model"])
+        maps = []
+        for k, v in profiles(table, group).items():
+            if str(k) not in rows:
+                continue
+            v = v.iloc[sorted(range(len(v)), key=lambda i: tuple(rank[w](v.index[i][v.index.names.index(w)]) for w in (outer, inner)))]
+            who = [dict(zip(v.index.names, i)) for i in v.index]
+            text = []
+            for w in who:
+                r = info.loc[(k, w["task"], w["model"])]
+                text.append(f"{title(w['task'])}, {w['model'][7:]}: steps {r.first_step:,} to {r.end_step:,}, {r.checkpoints} checkpoints")
+            z, n = correlation(v), len(v)
+            np.fill_diagonal(z, np.nan)
+            figure = go.Figure(go.Heatmap(z=z, x=list(range(n)), y=list(range(n)), zmin=-1, zmax=1, colorscale=SCALE, hoverongaps=False,
+                                          customdata=[[f"{a}<br>{b}" for b in text] for a in text], showscale=False,
+                                          hovertemplate="%{customdata}<br><b>%{z:.2f}</b><extra></extra>"))
+            starts = [i for i in range(n) if not i or who[i][outer] != who[i - 1][outer]]
+            for i in starts[1:]:
+                figure.add_vline(x=i - .5, line=dict(color=INK, width=1)); figure.add_hline(y=i - .5, line=dict(color=INK, width=1))
+            middle = [(a + b - 1) / 2 for a, b in zip(starts, [*starts[1:], n])]
+            names = [name[outer](who[i][outer]) for i in starts]
+            figure.update_xaxes(tickvals=middle, ticktext=names, tickangle=-45, showgrid=False, zeroline=False)
+            figure.update_yaxes(tickvals=middle, ticktext=names, autorange="reversed", showgrid=False, zeroline=False)
+            figure.update_layout(height=620, font=font, plot_bgcolor="white", margin=dict(l=125, r=10, t=44, b=100),
+                                 title=dict(text=f"<b>Phase {k}</b>, {n} settings", x=0, xref="paper", font=dict(size=16)))
+            maps.append(chart(figure))
+        bar = html.Div(["-1, opposite", html.I(style=dict(background="linear-gradient(90deg, " + ", ".join(c for _, c in SCALE) + ")", display="inline-block",
+                                                       width=220, height=12, margin="0 10px")), "1, identical"], style=dict(margin="14px 0"))
+        return [found, bar, html.Div(maps, style=dict(display="grid", gridTemplateColumns="repeat(auto-fit, minmax(560px, 1fr))", gap=16))]
+
+    heading = lambda text: html.H1(text, style=dict(fontSize=32, margin="20px 0 8px"))
+    line = dict(display="flex", gap=24, flexWrap="wrap", alignItems="center", margin="12px 0")
+    ridge_layout = html.Div([
+        heading("What does the graph look like in each phase?"),
+        html.P("One column per task, one row per metric. Each ridge is the distribution of the metric over the checkpoints of one phase; "
+               "phases come from P(correct) alone and are numbered in order."),
+        html.Div([dcc.Dropdown(order_size, "pythia-1b", id="g-model", clearable=False, style=dict(width=180)),
+                  html.Div([key(i) for i in range(len(PHASES))])], style=line),
+        html.P("The five tasks share one scale per metric, shown under its name; it covers the middle 96% of each phase. Every ridge has the same height. "
+               "Left is low, right is high, and a filled dot marks the median. Phases with fewer than 5 checkpoints show one open circle per checkpoint and no ridge. "
+               "Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
+               style=dict(color=SOFT)), html.Div(id="g-ridges")])
+    similar_layout = html.Div([
+        heading("Is the same phase alike across sizes and tasks?"),
+        html.P("Each cell compares two settings in the same phase number, using the distributions of all metrics. Red: the metrics are high and low in "
+               "the same places. White: unrelated. Blue: opposite."),
+        html.Div([dcc.RadioItems({g: " " + g for g in GROUPS}, GROUPS[0], id="g-group", inline=True, labelStyle=dict(marginRight=16)),
+                  dcc.RadioItems({"model": " order by size", "task": " order by task"}, "model", id="g-order", inline=True,
+                                 labelStyle=dict(marginRight=16))], style=line),
+        html.Div(id="g-similarity"),
+        html.P("Similarity is the rank correlation of five quantiles of each metric, each measured against its average over all phases and settings. The same "
+               "phase number can be a rise in one setting and a plateau in another; hover a cell to see the steps.", style=dict(color=SOFT))])
 
     def register(app):
-        @app.callback(Output("g-one", "figure"), Output("g-note", "children"), Input("g-metric", "value"), Input("g-task", "value"), Input("g-model", "value"))
-        def _one(metric, task, model):
-            return one(metric, task, model) if saved() and metric else (go.Figure(), MISSING)
-
-        @app.callback(Output("g-grid", "figure"), Input("g-metric", "value"))
-        def _grid(metric):
-            return grid(metric) if saved() and metric else go.Figure()
-
-        @app.callback(Output("g-all", "figure"), Output("g-alike", "children"), Input("g-order", "value"))
-        def _every(order):
-            return (every(order), similar()) if saved() and names else (go.Figure(), MISSING)
-
-        @app.callback(Output("g-metric", "value"), Output("g-task", "value"), Output("g-model", "value"), Input("g-all", "clickData"), prevent_initial_call=True)
-        def _pick(click):
-            return tuple(click["points"][0]["customdata"]) if click else (no_update,) * 3
-    return layout, register
+        app.callback(Output("g-ridges", "children"), Input("g-model", "value"))(ridge_page)
+        app.callback(Output("g-similarity", "children"), Input("g-group", "value"), Input("g-order", "value"))(similarity)
+    return ridge_layout, similar_layout, register

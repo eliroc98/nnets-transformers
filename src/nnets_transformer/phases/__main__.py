@@ -54,8 +54,8 @@ def main(argv=None):
         job.stage(args.command)
         if args.command == "graph":
             from .graph import results
-            changes = results(settings, Path(args.exports).parents[1] / "artifacts", args.output)
-            print(f"{len(changes)} rows of changes written to {args.output}")
+            rows = results(settings, Path(args.exports).parents[1] / "artifacts", args.output)
+            print(f"{len(rows)} distributions written to {args.output}")
             return
         from .feasibility import tables
         output = Path(args.output)

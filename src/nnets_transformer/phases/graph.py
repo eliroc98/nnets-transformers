@@ -158,31 +158,44 @@ def alike(profiles, tasks, sizes, draws=2000, seed=0):
     return out
 
 
+QUANTILES = ["q05", "q25", "median", "q75", "q95"]
+GROUPS = ["All metrics", "Topology", "Hub turnover", "Hub composition"]
+
+
+def profiles(table, group="All metrics"):
+    """{phase number: settings x (metric, quantile)}. Every column is centred and scaled over all phases of all settings, so
+    0 is an average phase and two distributions do not look alike merely because low quantiles are below high ones."""
+    d = table if group == "All metrics" else table[table.metric.map(block) == group]
+    wide = d.pivot(index=["phase", "task", "model"], columns="metric", values=QUANTILES)
+    sd = wide.std(ddof=0)
+    wide = ((wide - wide.mean()) / sd).loc[:, sd > 1e-12]
+    return {int(k): v.droplevel("phase") for k, v in wide.groupby(level="phase")}
+
+
+def correlation(profile):
+    """Rank correlation between the settings (rows) of one phase."""
+    return np.corrcoef(np.apply_along_axis(rankdata, 1, np.asarray(profile)))
+
+
 def results(settings, artifacts, folder):
-    """Write graph_series, graph_phases, graph_changes (parquet) and graph_alike.json, which the dashboard page reads."""
+    """Write graph_series and graph_phases (parquet) and graph_similarity.json, which the dashboard pages read."""
     metrics, names = load(artifacts, settings)
-    phases, series, rows, changes = solid_phases(folder, settings), [], [], []
+    phases, series, rows, folder = solid_phases(folder, settings), [], [], Path(folder)
     for s in settings:
         key = s["task"], s["model"]
-        x, steps, score = metrics[key].to_numpy(float), s["frame"].step.to_numpy(), s["frame"].score.to_numpy()
-        series.append(metrics[key].assign(step=steps, score=score, task=key[0], model=key[1]).reset_index(drop=True))
+        x, steps = metrics[key].to_numpy(float), s["frame"].step.to_numpy()
+        series.append(metrics[key].assign(step=steps, score=s["frame"].score.to_numpy(), task=key[0], model=key[1]).reset_index(drop=True))
         for r in distributions(x, phases[key]):
-            rows.append(pd.DataFrame(dict(metric=names, **{k: r[k] for k in ("q05", "q25", "median", "q75", "q95", "spread")})).assign(
+            rows.append(pd.DataFrame(dict(metric=names, **{k: r[k] for k in (*QUANTILES, "spread")})).assign(
                 task=key[0], model=key[1], phase=r["phase"], first=r["first"], end=r["end"], first_step=int(steps[r["first"]]),
                 end_step=int(steps[r["end"]]), checkpoints=r["checkpoints"]))
-        unit = np.where(x.std(0) > 1e-12, x.std(0), np.inf)
-        for when, (a, b) in aligned(score, phases[key]).items():
-            c = compare(x, a, b, unit)
-            if c:
-                changes.append(pd.DataFrame(dict(metric=names, **c)).assign(
-                    task=key[0], model=key[1], when=when, before=f"{steps[a[0]]:,} to {steps[a[1]]:,}", after=f"{steps[b[0]]:,} to {steps[b[1]]:,}"))
-    changes, folder, similar = pd.concat(changes), Path(folder), {}
-    for when, d in changes.groupby("when", sort=False):
-        table = d.pivot(index=["task", "model"], columns="metric", values="overlap")[names]
-        similar[when] = dict(settings=len(table), **{k: float(v) for k, v in alike(
-            table.loc[:, table.std() > 0].to_numpy(), table.index.get_level_values(0), table.index.get_level_values(1)).items()})
+    rows, similar = pd.concat(rows, ignore_index=True), {}
+    for group in GROUPS:
+        for phase, v in profiles(rows, group).items():
+            if len(v) > 5:
+                similar.setdefault(group, {})[phase] = dict(settings=len(v), **{k: float(x) for k, x in alike(
+                    v.to_numpy(), v.index.get_level_values("task"), v.index.get_level_values("model")).items()})
     pd.concat(series).to_parquet(folder / "graph_series.parquet", index=False)
-    pd.concat(rows).to_parquet(folder / "graph_phases.parquet", index=False)
-    changes.to_parquet(folder / "graph_changes.parquet", index=False)
-    (folder / "graph_alike.json").write_text(json.dumps(similar, indent=1))
-    return changes
+    rows.to_parquet(folder / "graph_phases.parquet", index=False)
+    (folder / "graph_similarity.json").write_text(json.dumps(similar, indent=1))
+    return rows
