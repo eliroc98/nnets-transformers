@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from nnets_transformer.phases.between import tables
+from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
 from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, spread, wasserstein
 
@@ -93,6 +93,16 @@ class Graph(unittest.TestCase):
         self.assertAlmostEqual(d.swapped["Start", "Plateau"], d.extra["Start", "Plateau"], delta=.1)
         self.assertEqual((len(places), d.pairs["Start", "Start"], d.pairs["Start", "Plateau"]), (27, 9, 18))
         self.assertTrue(np.isnan(d.distance["Fall", "Fall"]))
+
+    def test_checkpoints_ignore_the_phase(self):
+        rng = np.random.default_rng(0)
+        metrics = {(t, "m"): np.c_[rng.normal(size=(30, 2)), np.ones(30)] for t in "ab"}
+        steps, runs = dict.fromkeys(metrics, np.arange(30)), []
+        for phases, labels in (([(0, 10), (15, 29)], ["Start", "Plateau"]), ([(0, 29)], ["Fall"])):
+            runs.append(checkpoints(metrics, ["x", "y", "z"], dict.fromkeys(metrics, phases), dict.fromkeys(metrics, labels), steps, count=2))
+        np.testing.assert_allclose(runs[0][0][["c1", "c2"]], runs[1][0][["c1", "c2"]])
+        self.assertEqual(runs[0][0].kind.value_counts().to_dict(), {"Plateau": 30, "Start": 20, "Transition": 10})
+        self.assertAlmostEqual(sum(runs[0][1]), 1)
 
     def test_wasserstein(self):
         from scipy.stats import wasserstein_distance

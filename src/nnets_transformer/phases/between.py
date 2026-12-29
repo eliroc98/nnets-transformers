@@ -5,7 +5,9 @@ between two kinds is their distance minus the average distance inside each: 0 me
 import numpy as np
 import pandas as pd
 
-from .graph import GROUPS, KINDS, block, pooled, shape
+from .graph import GROUPS, KINDS, block, own, pooled, shape
+
+TRANSITION = "Transition"
 
 
 def distances(shapes, inside):
@@ -30,8 +32,8 @@ def grid(pairs, group):
 
 
 def extra(mean):
-    own = np.diag(mean)
-    return mean - (own[:, None] + own[None]) / 2
+    inside = np.diag(mean)
+    return mean - (inside[:, None] + inside[None]) / 2
 
 
 def components(points, count=4):
@@ -42,6 +44,23 @@ def components(points, count=4):
     size, axes = np.linalg.eigh(-.5 * middle @ apart ** 2 @ middle)
     first = np.arange(len(size))[::-1][:count]
     return axes[:, first] * np.sqrt(np.maximum(size[first], 0)), [float(v) for v in size[first] / size[size > 0].sum()]
+
+
+def checkpoints(metrics, names, found, labels, steps, count=4):
+    """(one row per checkpoint with its principal components, share of the variation each shows). Every checkpoint counts equally
+    and every metric has unit variance; the kind of phase is only attached afterwards."""
+    values = np.concatenate(list(metrics.values()))
+    size = values.std(0)
+    use = size > 1e-12
+    left, weight, _ = np.linalg.svd((values[:, use] - values[:, use].mean(0)) / size[use], full_matrices=False)
+    rows = []
+    for (task, model), x in metrics.items():
+        kind = np.full(len(x), TRANSITION, dtype=object)
+        for (a, b), name in zip(found[task, model], labels[task, model]):
+            kind[own(a, b, len(x) - 1)] = name
+        rows.append(pd.DataFrame(dict(task=task, model=model, step=steps[task, model], kind=kind)))
+    place = (left * weight)[:, :count]
+    return pd.concat(rows, ignore_index=True).assign(**{f"c{i + 1}": v for i, v in enumerate(place.T)}), [float(v) for v in (weight ** 2 / (weight ** 2).sum())[:count]]
 
 
 def tables(metrics, names, found, labels, steps, unit, swaps=60, draws=500, seed=0):
@@ -57,8 +76,8 @@ def tables(metrics, names, found, labels, steps, unit, swaps=60, draws=500, seed
         return [(task, kind, shape(v)[::4], at) for kind, v, at in pooled(values, found[key], labels[key])]
 
     every = {(m, t, u): cut(t, u, m) for m in models for t in tasks[m] for u in tasks[m]}
-    own = {m: [v for t in tasks[m] for v in every[m, t, t]] for m in models}
-    pairs = distances({m: [v[:3] for v in items] for m, items in own.items()}, inside)
+    real = {m: [v for t in tasks[m] for v in every[m, t, t]] for m in models}
+    pairs = distances({m: [v[:3] for v in items] for m, items in real.items()}, inside)
     null = []
     for _ in range(swaps):
         given = {}
@@ -80,7 +99,7 @@ def tables(metrics, names, found, labels, steps, unit, swaps=60, draws=500, seed
         apart = extra(mean)
         rows += [dict(group=g, a=KINDS[a], b=KINDS[b], distance=mean[a, b], extra=apart[a, b], low=low[i, a, b], high=high[i, a, b],
                       swapped=swapped[i, a, b], pairs=int(count.get((min(a, b), max(a, b)), 0))) for a in range(len(KINDS)) for b in range(len(KINDS))]
-    points = [(m, *v) for m in models for v in own[m]]
+    points = [(m, *v) for m in models for v in real[m]]
     place, share = components(np.array([p[3] for p in points]))
     where = [", ".join(f"{steps[t, m][a]:,} to {steps[t, m][b]:,}" for a, b in at) for m, t, _, _, at in points]
     return pd.DataFrame(rows), pd.DataFrame(dict(kind=[p[2] for p in points], task=[p[1] for p in points], model=[p[0] for p in points],

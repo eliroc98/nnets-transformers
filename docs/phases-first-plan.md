@@ -171,6 +171,9 @@ Mean Wasserstein distance over all 64 metrics between different tasks of the sam
 | 3 | 8% | 61% / 6% / 2% | the fast rise: hub turnover |
 | 4 | 4% | 2% / 21% / 2% | nothing clear |
 
+- The phase, score, step, size and task are not features of the map. The phase only decides which checkpoints are pooled into a dot.
+- **Single checkpoints** (principal component analysis of all 7,600, no phase used; asked for by the user): **a path, not separate groups.** Start checkpoints lie apart, fast-rise checkpoints spread along the way to the later ones, and slow rise, plateau and fall overlap. Components 1 to 4 show 21%, 16%, 7% and 5%; the phase explains 32%, 51%, 9% and 3% of them, size 58%, 38%, 42% and 47%, the task 1% to 6%. So the fast rise is a passage along a bent path, not a state of its own.
+- **The graph moves before the score** (exploratory): on the line from the first 5 to the last 20 checkpoints, the median setting has covered 40% at step 512 and 62% at step 1,000, when the score has covered 0% and 8%. At the first fast-rise checkpoint: graph 50% (47% without hub turnover), score 1%; the graph is ahead in 43 of 46 settings. To be checked: other scores (margin), thresholds, and whether this is specific to a task (the tasks of a model share it).
 - Hub turnover at the start is not comparable with later: those checkpoints are much closer together.
 - Code: `between.py`, `between_page.py`; checks in `step3b/`.
 
@@ -285,7 +288,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **How are the phases found, and can we trust them?** The score against the number of cuts for one setting, every check of every cut, the robustness over all settings, and the comparison with other methods (asked for by the user).
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
-- [x] **How similar are graphs within a phase, and across phases?** Every pair of the first four components of the map, all kinds together (user's choice), and kind × kind grids of distances per metric category.
+- [x] **How similar are graphs within a phase, and across phases?** Every pair of the first four components of the map, all kinds together (user's choice), the same for every single checkpoint with the average path, and kind × kind grids of distances per metric category.
 - [x] **Is the same phase alike across sizes and tasks?** One figure: Wasserstein distance against size gap, for the same and for different tasks, by kind of phase and metric category (it replaced the heatmaps, user, 29 December 2026).
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
@@ -303,6 +306,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 
 ## Log
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
+- **29 December 2026, step 3b, checkpoint map.** Log `logs/phases-graph/20261229T172635-b330089a36/`.
 - **29 December 2026, step 3b:** similarity within and across phases, new page. Log `logs/phases-graph/20261229T170721-e2cc5f10f8/`.
 - **29 December 2026, rule version 8, page on the splits and full rerun.**
 - **29 December 2026, rule version 7, held-out measure, PELT comparison and full rerun:** logs `logs/phases-feasibility/20261229T152033-370ee85759/` and `logs/phases-graph/20261229T152237-726e260ee5/`.

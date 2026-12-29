@@ -9,12 +9,45 @@ import plotly.graph_objects as go
 from dash import Input, Output, dcc, html
 from plotly.subplots import make_subplots
 
+from .between import TRANSITION
 from .graph import GROUPS, KINDS
 
-INK, SOFT = "#14110f", "#5c5f6b"
+INK, SOFT, GREY = "#14110f", "#5c5f6b", "#c3c6d0"
+MARKED = [0, 512, 1000, 3000, 10000, 143000]  # steps named on the average path
 SYMBOLS = dict(zip(KINDS, ["circle", "diamond", "triangle-up", "square", "x"]))
 SCALE = [[0, "#c92a0c"], [.35, "#ee8a66"], [.7, "#fbdccf"], [1, "#f6f7fa"]]  # red: alike
 MISSING = "No results yet. Run the graph command first."
+
+
+def box(figure, i, j, share, **place):
+    look = dict(showticklabels=False, showgrid=False, zeroline=True, zerolinecolor="#eceef3", showline=True, linecolor="#dfe1e8", mirror=True, title_standoff=6)
+    figure.update_xaxes(title=f"component {i} ({share[i - 1]:.0%})", **look, **place)
+    figure.update_yaxes(title=f"component {j} ({share[j - 1]:.0%})", **look, **place)
+
+
+def single_maps(points, share, colors, tasks, font):
+    """Every checkpoint of every setting, on every pair of the first four components, and the average path through training."""
+    figure = make_subplots(2, 3, horizontal_spacing=.05, vertical_spacing=.1)
+    points = points.sample(frac=1, random_state=0)  # so that no setting is always on top
+    settings = points.groupby("step").size()
+    path = points.groupby("step")[[f"c{i}" for i in range(1, 5)]].mean().loc[settings[settings == settings.max()].index]  # steps that every setting has
+    marked = [v for v in MARKED if v in path.index]
+    name = lambda v: f"{v // 1000}k" if v >= 1000 else str(v)
+    for n, (i, j) in enumerate(combinations(range(1, 5), 2)):
+        place, x, y = dict(row=n // 3 + 1, col=n % 3 + 1), f"c{i}", f"c{j}"
+        for kind in [TRANSITION, *reversed(KINDS)]:
+            d = points[points.kind == kind]
+            figure.add_scattergl(x=d[x].round(2), y=d[y].round(2), name=kind, legendgroup=kind, showlegend=n == 0, legendrank=[*KINDS, TRANSITION].index(kind), mode="markers", opacity=.5,
+                                 marker=dict(size=5 if kind in ("Start", "Fast rise") else 4, color=colors.get(kind, GREY)),
+                                 text=[f"{tasks.get(t, t)}, {m}, step {v:,}" for t, m, v in zip(d.task, d.model, d.step)], hovertemplate="%{text}<extra>" + kind + "</extra>", **place)
+        figure.add_scatter(x=path[x], y=path[y], name="average path", legendgroup="path", showlegend=n == 0, legendrank=9, mode="lines", line=dict(color=INK, width=2), hoverinfo="skip", **place)
+        figure.add_scatter(x=path.loc[marked, x], y=path.loc[marked, y], mode="markers", marker=dict(size=8, color=INK, line=dict(color="white", width=1.5)), showlegend=False, legendgroup="path",
+                           text=[f"average at step {v:,}" for v in marked], hovertemplate="%{text}<extra></extra>", **place)
+        for v in marked:
+            figure.add_annotation(x=path.loc[v, x], y=path.loc[v, y], text=f"<b>{name(v)}</b>", showarrow=False, yshift=13, font=dict(size=11, color=INK), bgcolor="rgba(255,255,255,.75)", borderpad=1, **place)
+        box(figure, i, j, share, **place)
+    figure.update_layout(height=860, font=font, plot_bgcolor="white", margin=dict(l=40, r=10, t=40, b=40), legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", itemsizing="constant"))
+    return figure
 
 
 def grids(table, font):
@@ -59,10 +92,7 @@ def maps(points, share, colors, tasks, font):
             figure.add_scatter(x=d[f"c{i}"], y=d[f"c{j}"], name=kind, legendgroup=kind, showlegend=n == 0, mode="markers", opacity=.8,
                                marker=dict(size=size[at], color=colors[kind], symbol=SYMBOLS[kind], line=dict(color="white", width=1)),
                                text=[f"{tasks.get(t, t)}, {m}<br>steps {v}" for t, m, v in zip(d.task, d.model, d.steps)], hovertemplate="%{text}<extra>" + kind + "</extra>", **place)
-        figure.update_xaxes(title=f"component {i} ({share[i - 1]:.0%})", **place)
-        figure.update_yaxes(title=f"component {j} ({share[j - 1]:.0%})", **place)
-    figure.update_xaxes(showticklabels=False, showgrid=False, zeroline=True, zerolinecolor="#eceef3", showline=True, linecolor="#dfe1e8", mirror=True, title_standoff=6)
-    figure.update_yaxes(showticklabels=False, showgrid=False, zeroline=True, zerolinecolor="#eceef3", showline=True, linecolor="#dfe1e8", mirror=True, title_standoff=6)
+        box(figure, i, j, share, **place)
     figure.update_layout(height=860, font=font, plot_bgcolor="white", margin=dict(l=40, r=10, t=40, b=40),
                          legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", itemsizing="constant"))
     return figure
@@ -86,16 +116,22 @@ def build(folder, tasks, colors, font):
     def content(tab):
         if tab != "between":
             return None
-        files = [folder / f for f in ("graph_between.parquet", "graph_map.parquet", "graph_similarity.json")]
+        files = [folder / f for f in ("graph_between.parquet", "graph_map.parquet", "graph_similarity.json", "graph_checkpoints.parquet")]
         if not all(f.exists() for f in files):
             return MISSING
-        share = json.loads(files[2].read_text())["map"]
+        saved, single = json.loads(files[2].read_text()), pd.read_parquet(files[3])
+        share = saved["map"]
         return [h2("1. The map: do graphs of the same phase sit together?"),
                 html.P("Each dot is the graph of one setting in one kind of phase, described by all metrics. Dots close together are alike, and bigger dots are bigger models. Every panel shows two of the first four components. Select a phase in the legend to hide it; double-click to see it alone."),
                 chart(maps(pd.read_parquet(files[1]), share, colors, tasks, font)),
                 means(pd.read_parquet(files[1]), share),
                 soft(f"The four components show {sum(share):.0%} of the variation together. Use the grids below for exact comparisons."),
-                h2("2. The numbers: within and across phases"),
+                h2("2. Every checkpoint on its own: groups, or a path?"),
+                html.P("Each dot is one checkpoint of one setting. The components come from the graph metrics alone, with every checkpoint counted equally; the phase only sets the colour. "
+                       "The black line is the average over all settings, with a few training steps marked."),
+                chart(single_maps(single, saved["checkpoints"], colors, tasks, font)), means(single, saved["checkpoints"]),
+                soft("A principal component analysis, so its components are not the same as in the map above. Checkpoints before step 1,000 are much closer together in training, which lowers hub turnover there."),
+                h2("3. The numbers: within and across phases"),
                 html.P("Different tasks of the same model size are compared, because size changes the graph most. Redder is more alike."),
                 chart(grids(pd.read_parquet(files[0]), font)),
                 soft("Top: mean Wasserstein distance. The outlined diagonal is the same kind of phase in different tasks. 1 is one standard deviation of a metric over all settings and phases. "
