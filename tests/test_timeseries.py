@@ -125,8 +125,31 @@ class ChangePoints(unittest.TestCase):
         self.assertTrue(28 <= bkps[0] <= 32)
 
 
+    def test_cuts_do_not_depend_on_the_units(self):
+        rng = np.random.default_rng(0)
+        signal = np.concatenate([rng.normal(level, .3, 50) for level in (0, 2, 5)])
+        for scale in (1e-4, 1, 1e4):
+            for options in ({"model": "rbf"}, {"model": "l2"}, {"model": "rbf", "log_transform": True}):
+                bkps = ts.change_points(signal * scale, **options)
+                self.assertEqual(bkps, ts.change_points(signal, **options))
+                self.assertTrue(any(abs(b - 100) <= 2 for b in bkps), (scale, options, bkps))
+        self.assertEqual(ts.change_points(signal * 1e4), [50, 100, 150])
+
+    def test_log_finds_multiplicative_phases(self):
+        rng = np.random.default_rng(0)
+        signal = np.exp(np.concatenate([rng.normal(level, .1, 50) for level in (1, 3, 5)]))
+        self.assertEqual(ts.change_points(signal, log_transform=True), [50, 100, 150])
+
+
 @unittest.skipUnless(__import__("importlib").util.find_spec("hmmlearn"), "hmmlearn not installed")
 class HmmRegimes(unittest.TestCase):
+    def test_regimes_do_not_depend_on_the_units(self):
+        rng = np.random.default_rng(0)
+        signal = np.cumsum(np.concatenate([rng.normal(0, .05, 75), rng.normal(0, 1, 75)]))
+        path = np.array(ts.regime_path(signal * 1e-4, n_states=2))
+        self.assertGreater(abs(path[:75].mean() - path[75:].mean()), .9)
+        self.assertEqual(ts.regime_path(signal * 1e4, n_states=2), path.tolist())
+
     def test_returns_state_path_and_posteriors(self):
         rng = np.random.default_rng(3)
         signal = np.concatenate([rng.normal(0, 0.1, 40), rng.normal(0, 2.0, 40)])
@@ -156,6 +179,11 @@ class JointChangePoints(unittest.TestCase):
                 for _ in range(10)]
         bkps = ts.joint_change_points(np.column_stack(cols), model="rbf")
         self.assertTrue(any(55 <= b <= 65 for b in bkps[:-1]), bkps)
+
+    def test_constant_columns_do_not_shred_noise(self):
+        noise = np.random.default_rng(0).normal(size=150)
+        matrix = np.column_stack([noise] + [np.zeros(150)] * 9)
+        self.assertEqual(ts.joint_change_points(matrix, model="rbf"), [150])
 
     def test_l2_penalty_scales_with_dimension_so_noise_is_not_shredded(self):
         # Additive cost grows with d; the d-scaled penalty must keep pure noise from over-segmenting.

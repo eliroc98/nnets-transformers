@@ -227,15 +227,18 @@ def main():
         mism, checked = 0, 0
         for row in frame.head(5).itertuples():
             tid = rq._representative_trajectory(repo, row.export_id, repl)
+            # None when the table is missing or was built with an older regime definition.
             lookup = rq.hmm_regime_lookup(repo, row.export_id, tid, threshold, 3)
             steps, signals = rq.all_signals(repo, row.export_id, tid, threshold)
             for name in ("behavioral score", "num_edges"):
                 if lookup and name in lookup and name in signals:
                     stored = [lookup[name].get(int(s)) for s in steps]
-                    live = ts.regime_path(np.nan_to_num(np.asarray(signals[name], float)), n_states=3)
+                    live = rq.phase_labels(signals[name], "hmm", 3)
                     checked += 1
                     mism += (stored != live)
         print(f"    checked {checked} (setting,signal) pairs · mismatches {mism}")
+        if not checked:
+            warn("stored HMM regimes are outdated; the dashboard fits live until build_features.py is rerun")
         if mism:
             warn(f"HMM precompute disagrees with live fit in {mism}/{checked} spot checks")
 

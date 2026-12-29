@@ -178,23 +178,92 @@ def standardized_ols(y, columns, method="difference"):
             "rank": len(kept), "kept": [names[j] for j in kept], "status": status}
 
 
+# Kernel cost models pool all columns into one Gram matrix, so their cost magnitude does NOT grow
+# with the number of columns; additive costs (l1/l2/normal/…) sum per-column residuals and so do.
+_POOLED_COST_MODELS = {"rbf", "cosine"}
+
+
+def _standardize_columns(x):
+    """Z-score every column of a complete (NaN-free) matrix; constant columns become zeros."""
+    return np.column_stack([_standardize(x[:, j]) for j in range(x.shape[1])])
+
+
+def _pelt(x, model, penalty, min_size):
+    """Segment ends of a complete matrix by PELT. For the rbf cost, ruptures' compiled KernelCPD gives
+    the same cuts as Pelt about 100 times faster (0.3 instead of 40 ms for a training run)."""
+    import ruptures
+
+    if model == "rbf":
+        found = ruptures.KernelCPD(kernel="rbf", min_size=min_size, jump=1).fit(x).predict(pen=penalty)
+    else:
+        found = ruptures.Pelt(model=model, min_size=min_size, jump=1).fit(x).predict(pen=penalty)
+    return [int(end) for end in found]
+
+
+def _log_growth(x):
+    """Log of each column's height above its minimum, as a fraction of its range.
+
+    The offset is relative (1% of the range), so the result does not depend on the units and the
+    lowest checkpoint does not turn into an extreme outlier, as it does with a tiny absolute offset."""
+    low = np.nanmin(x, axis=0)
+    span = np.nanmax(x, axis=0) - low
+    return np.log((x - low) / np.where(span > 0, span, 1.0) + 0.01)
+
+
 def change_points(series, model="rbf", penalty=None, n_bkps=None, log_transform=False, min_size=3):
     """Segment a trajectory into phases (ruptures).
 
     With n_bkps set, uses Binseg for an exact count; otherwise Pelt with a BIC-like penalty.
     Pre-log the series when it grows multiplicatively so exponential rise is not chopped into
     several false linear segments. Returns segment end indices (the last equals len(series)).
+
+    A kernel cost (rbf) does not depend on the units of the series, so its penalty must not either:
+    the series is standardized first and the penalty is log(n). Scaling the penalty by the raw variance
+    gave no cuts for large-valued signals (edges) and dozens for small-valued ones (PageRank). The l2
+    cost and its penalty both scale with the variance, so they need no standardizing.
     """
     import ruptures
 
     x = _asarray(series)
     if log_transform:
-        x = np.log(x - np.nanmin(x) + 1e-6)
+        x = _log_growth(x)
     signal = x.reshape(-1, 1)
+    if model in _POOLED_COST_MODELS:
+        signal = _standardize_columns(signal)
     if n_bkps is not None:
         return ruptures.Binseg(model=model, min_size=min_size, jump=1).fit(signal).predict(n_bkps=n_bkps)
-    pen = penalty if penalty is not None else float(np.log(len(x)) * np.nanvar(x) + 1e-9)
-    return ruptures.Pelt(model=model, min_size=min_size, jump=1).fit(signal).predict(pen=pen)
+    variance = 1.0 if model in _POOLED_COST_MODELS else np.nanvar(x)
+    pen = penalty if penalty is not None else float(np.log(len(x)) * variance + 1e-9)
+    return _pelt(signal, model, pen, min_size)
+
+
+# Version of the regime definition, stored with precomputed paths so that outdated ones are not read.
+# 2: prewhitened series standardized before fitting; undefined checkpoints left out; best of several starts.
+HMM_VERSION = 2
+HMM_STARTS = 5
+
+
+def _fit_hmm(x, n_states, n_iter, seed):
+    """Gaussian HMM with the highest likelihood out of HMM_STARTS starting points.
+
+    Fitting only finds a local optimum: on the measured signals one start in two was clearly worse than
+    the best of ten. Deterministic given the seed. Raises the last error when no start can be fitted."""
+    from hmmlearn import hmm
+
+    best, top, error = None, -np.inf, None
+    for start in range(seed, seed + HMM_STARTS):
+        try:
+            model = hmm.GaussianHMM(n_components=n_states, covariance_type="diag",
+                                    n_iter=n_iter, random_state=start).fit(x)
+            score = model.score(x)
+        except ValueError as exc:
+            error = exc
+            continue
+        if score > top + 1e-6:
+            best, top = model, score
+    if best is None:
+        raise error or ValueError("No HMM could be fitted")
+    return best
 
 
 def hmm_regimes(series, n_states=3, method="difference", n_iter=100, seed=0):
@@ -202,15 +271,16 @@ def hmm_regimes(series, n_states=3, method="difference", n_iter=100, seed=0):
 
     Fitting on first-differences lets a single 'calm' or 'turbulent' state recur rather than
     forcing strictly ordered phases. Returns the per-step state path, posteriors and state means.
-    """
-    from hmmlearn import hmm
 
-    x = prewhiten(series, method).reshape(-1, 1)
-    model = hmm.GaussianHMM(n_components=n_states, covariance_type="diag",
-                            n_iter=n_iter, random_state=seed)
-    model.fit(x)
+    The prewhitened series is standardized for the fit: hmmlearn's variance floor and prior are
+    absolute (about 1e-3 to 1e-2), so a small-valued signal (PageRank, betweenness) would otherwise
+    collapse into a single state. The returned means are in the units of the prewhitened series.
+    """
+    raw = prewhiten(series, method).reshape(-1, 1)
+    x = _standardize_columns(raw)
+    model = _fit_hmm(x, n_states, n_iter, seed)
     return {"states": model.predict(x), "posteriors": model.predict_proba(x),
-            "means": model.means_.ravel(), "method": method}
+            "means": model.means_.ravel() * raw.std() + raw.mean(), "method": method}
 
 
 def regime_path(series, n_states=3, method="difference", n_iter=100, seed=0):
@@ -230,50 +300,45 @@ def _as_matrix(matrix):
     return x.reshape(-1, 1) if x.ndim == 1 else x
 
 
-# Kernel cost models pool all columns into one Gram matrix, so their cost magnitude does NOT grow
-# with the number of columns; additive costs (l1/l2/normal/…) sum per-column residuals and so do.
-_POOLED_COST_MODELS = {"rbf", "cosine"}
-
-
 def joint_change_points(matrix, model="rbf", n_bkps=None, log_transform=False, min_size=3):
     """Segment a multivariate trajectory (n_steps × n_series) into *shared* phases (ruptures).
 
     Unlike change_points (one column), this fits a single segmentation over all columns at once, so a
     breakpoint is a step where the series shift together. With n_bkps set, uses Binseg for an exact
-    count; otherwise Pelt with a penalty of (factor)·log(n)·(mean column variance). The factor must
-    match how the cost model scales with dimensionality: additive costs (l2, l1, normal, …) sum the
-    per-column residuals, so their cost grows with d and the penalty is multiplied by d; kernel costs
-    (rbf, cosine) pool all columns into one Gram matrix whose magnitude is independent of d, so their
-    penalty keeps factor 1 — multiplying rbf by d would suppress every real break at realistic sizes.
+    count; otherwise Pelt with a penalty that matches how the cost model scales. Additive costs (l2,
+    l1, normal, …) sum the per-column residuals, so their penalty is log(n)·d·(mean column variance).
+    Kernel costs (rbf, cosine) pool all columns into one Gram matrix whose magnitude depends on
+    neither d nor the units, so the columns are standardized and the penalty is log(n): multiplying it
+    by d would suppress every real break, and averaging the variance over constant columns shrinks it
+    until noise is cut into pieces.
     Pre-log each column when it grows multiplicatively. Returns segment end indices (last == n_steps)."""
     import ruptures
 
     x = _as_matrix(matrix)
     if log_transform:
-        x = np.log(x - np.nanmin(x, axis=0) + 1e-6)
+        x = _log_growth(x)
+    pooled = model in _POOLED_COST_MODELS
+    if pooled:
+        x = _standardize_columns(x)
     n, d = x.shape
     if n_bkps is not None:
         return ruptures.Binseg(model=model, min_size=min_size, jump=1).fit(x).predict(n_bkps=n_bkps)
-    factor = 1 if model in _POOLED_COST_MODELS else d
-    pen = float(factor * np.log(n) * np.nanmean(np.nanvar(x, axis=0)) + 1e-9)
-    return ruptures.Pelt(model=model, min_size=min_size, jump=1).fit(x).predict(pen=pen)
+    scale = 1.0 if pooled else d * np.nanmean(np.nanvar(x, axis=0))
+    pen = float(np.log(n) * scale + 1e-9)
+    return _pelt(x, model, pen, min_size)
 
 
 def joint_regime_path(matrix, n_states=3, method="difference", n_iter=100, seed=0):
     """Per-step *shared* HMM regime label for a multivariate trajectory (n_steps × n_series).
 
-    Multivariate analogue of regime_path: prewhitens each column, fits one Gaussian HMM (diagonal
+    Multivariate analogue of regime_path: prewhitens and standardizes each column, fits one Gaussian HMM (diagonal
     covariance) over all columns jointly, and returns one state per step aligned to the input length
     (prewhitening drops one point, so the first label is duplicated). Deterministic given the seed."""
-    from hmmlearn import hmm
-
     x = _as_matrix(matrix)
     n = x.shape[0]
     if n < 3:
         return [0] * n
-    whitened = np.column_stack([prewhiten(x[:, j], method) for j in range(x.shape[1])])
-    model = hmm.GaussianHMM(n_components=n_states, covariance_type="diag",
-                            n_iter=n_iter, random_state=seed)
-    model.fit(whitened)
+    whitened = _standardize_columns(np.column_stack([prewhiten(x[:, j], method) for j in range(x.shape[1])]))
+    model = _fit_hmm(whitened, n_states, n_iter, seed)
     states = [int(s) for s in model.predict(whitened)]
     return ([states[0]] + states)[:n] if len(states) == n - 1 else states[:n]

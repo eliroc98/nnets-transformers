@@ -97,6 +97,28 @@ class NoSubstitutionTest(unittest.TestCase):
         self.assertEqual(rq.phase_labels([nan] * 6), [None] * 6)
         self.assertIsNone(rq.joint_phase_labels([[nan, 1.], *[[0., 0.]] * 8])[0])
 
+    def test_universal_cut_counts_duplicates_once_and_spans_gaps(self):
+        import numpy as np
+        rng = np.random.default_rng(0)
+        edges = np.concatenate([np.zeros(30), np.ones(30)]) * 100 + rng.normal(size=60)
+        churn = edges / 1e4
+        churn[[0, 10]] = np.nan  # undefined at the start and inside the first phase
+        signals = {"num_edges": edges, "density": edges / 500, "hub churn: pagerank": churn}
+        with mock.patch.object(rq, "all_signals", return_value=(list(range(60)), signals)):
+            out = rq.universal_phases(None, "e", "t", .7)
+        self.assertEqual(out["n_fit"], 2)  # density is edges over a constant
+        self.assertEqual([(p["start_index"], p["end_index"]) for p in out["phases"]], [(1, 29), (30, 59)])
+        self.assertEqual([(c["index"], c["n"], c["total"]) for c in out["consensus"]], [(30, 2, 2)])
+
+    def test_outdated_stored_regimes_are_not_read(self):
+        row = {"signal": ["num_edges"], "steps": [[0, 1]], "states": [[0, 1]]}
+        repo = mock.Mock()
+        repo.available.return_value = True
+        repo.select.return_value = pd.DataFrame(row)
+        self.assertIsNone(rq.hmm_regime_lookup(repo, "e", "t", .7, 2))
+        repo.select.return_value = pd.DataFrame({**row, "version": [rq.ts.HMM_VERSION]})
+        self.assertEqual(rq.hmm_regime_lookup(repo, "e", "t", .7, 2), {"num_edges": {0: 0, 1: 1}})
+
     def test_absent_signal_gives_no_phase_plot(self):
         with mock.patch.object(rq, "all_signals", return_value=([0, 1], {"density": [1., 2.]})):
             self.assertIsNone(rq.phase_detail(None, "e", "t", .5, "behavioral score"))

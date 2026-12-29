@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .longitudinal import role_dynamics_grid, gini, topk_share, hub_composition, ELBOW_QUANTILE
-from .timeseries import regime_path
+from .timeseries import HMM_VERSION, regime_path
 from nnets_transformer.metrics.orientation import orientation
 
 GRAPH_LEVEL = ["num_edges", "density", "active_nodes", "num_nodes",
@@ -116,7 +116,7 @@ def _hmm_fit_one(task):
         labels = [0] * len(clean)
     return {"trajectory_id": tid, "threshold": float(threshold), "signal": name,
             "n_states": int(n_states), "steps": list(map(int, steps)),
-            "states": list(map(int, labels))}
+            "states": list(map(int, labels)), "version": HMM_VERSION}
 
 
 def hmm_regime_features(trajectory_features, metric_features, states=PHASE_HMM_STATES, jobs=1):
@@ -132,9 +132,13 @@ def hmm_regime_features(trajectory_features, metric_features, states=PHASE_HMM_S
     tasks = []
     for (tid, threshold), (steps, signals) in phase_signal_series(trajectory_features, metric_features).items():
         for name, values in signals.items():
-            clean = np.nan_to_num(np.asarray(values, dtype=float))
+            values = np.asarray(values, dtype=float)
+            defined = np.isfinite(values)  # undefined checkpoints get no regime, as in the live fit
+            if defined.sum() < 4:
+                continue
+            kept = [step for step, ok in zip(steps, defined) if ok]
             for n_states in states:
-                tasks.append((tid, threshold, name, clean, n_states, steps))
+                tasks.append((tid, threshold, name, values[defined], n_states, kept))
     if jobs and jobs > 1 and len(tasks) > 1:
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
@@ -144,7 +148,7 @@ def hmm_regime_features(trajectory_features, metric_features, states=PHASE_HMM_S
             rows = list(pool.map(_hmm_fit_one, tasks, chunksize=max(1, len(tasks) // (jobs * 4) or 1)))
     else:
         rows = [_hmm_fit_one(task) for task in tasks]
-    return pd.DataFrame(rows, columns=["trajectory_id", "threshold", "signal", "n_states", "steps", "states"])
+    return pd.DataFrame(rows, columns=["trajectory_id", "threshold", "signal", "n_states", "steps", "states", "version"])
 
 
 def feature_tables(tables, quantiles=HUB_QUANTILES):

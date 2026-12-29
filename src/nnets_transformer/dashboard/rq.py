@@ -1665,13 +1665,13 @@ def all_signals(repository, export_id, trajectory_id, threshold, score="margin",
 
 def hmm_regime_lookup(repository, export_id, trajectory_id, threshold, n_states):
     """Precomputed HMM regime paths for a setting: {signal: {step: state}}, or None if the table
-    isn't built yet (callers then fall back to fitting live). HMM is the only expensive detector,
+    isn't built yet or holds regimes of an older definition (ts.HMM_VERSION); callers then fit live. HMM is the only expensive detector,
     so it is materialised offline by build_features; the others stay cheap enough to run on render."""
     if not repository.available(export_id, "hmm_regimes"):
         return None
     df = repository.select(export_id, "hmm_regimes", trajectory_id,
                            threshold=threshold, n_states=int(n_states))
-    if df.empty:
+    if df.empty or "version" not in df or (df.version != ts.HMM_VERSION).any():
         return None
     return {row.signal: dict(zip(list(row.steps), list(row.states))) for row in df.itertuples()}
 
@@ -1737,9 +1737,11 @@ def universal_phases(repository, export_id, trajectory_id, threshold, method="pe
     arrays = {name: np.asarray(signals[name], dtype=float) for name in names}
 
     # Only non-constant signals with enough defined points drive the joint fit; all signals are still
-    # reported in the trend matrix. z-score each column over its own defined steps.
+    # reported in the trend matrix. A signal equal to another up to a constant factor (the densities
+    # and edges) counts once, in the fit and in the consensus. z-score over each one's defined steps.
     usable = [name for name in names
-              if np.isfinite(arrays[name]).sum() >= 4 and np.nanstd(arrays[name]) > 1e-9]
+              if np.isfinite(arrays[name]).sum() >= 4 and not ts.is_constant(arrays[name], "none")]
+    usable = [name for name in usable if DUPLICATE_METRICS.get(name) not in usable]
     if not usable:
         return None
     matrix = np.full((n, len(usable)), np.nan)
@@ -1753,9 +1755,11 @@ def universal_phases(repository, export_id, trajectory_id, threshold, method="pe
         if labels[i] is None:
             i += 1
             continue
-        j = i
-        while j + 1 < n and labels[j + 1] == labels[i]:
-            j += 1
+        j = ahead = i  # undefined steps inside a phase do not end it
+        while ahead + 1 < n and labels[ahead + 1] in (labels[i], None):
+            ahead += 1
+            if labels[ahead] is not None:
+                j = ahead
         phases.append({"id": labels[i], "start_index": i, "end_index": j,
                        "start_step": steps[i], "end_step": steps[j]})
         i = j + 1
@@ -1764,7 +1768,7 @@ def universal_phases(repository, export_id, trajectory_id, threshold, method="pe
     for name in names:
         col, defined = arrays[name], np.isfinite(arrays[name])
         z = np.full(n, np.nan)
-        if defined.sum() >= 2 and col[defined].std() > 1e-9:
+        if defined.sum() >= 2 and not ts.is_constant(col, "none"):
             z[defined] = (col[defined] - col[defined].mean()) / col[defined].std()
         trends = []
         for phase in phases:
@@ -1778,8 +1782,8 @@ def universal_phases(repository, export_id, trajectory_id, threshold, method="pe
         own = {}
         for name in usable:
             ul = phase_labels(arrays[name], method, int(k))
-            own[name] = {idx for idx in range(1, n)
-                         if ul[idx] is not None and ul[idx - 1] is not None and ul[idx] != ul[idx - 1]}
+            at = [idx for idx in range(n) if ul[idx] is not None]  # a cut may follow an undefined step
+            own[name] = {idx for before, idx in zip(at, at[1:]) if ul[idx] != ul[before]}
         for phase in phases[1:]:
             idx = phase["start_index"]
             agree = sum(1 for name in usable if any(abs(b - idx) <= 1 for b in own[name]))
@@ -1791,7 +1795,14 @@ def universal_phases(repository, export_id, trajectory_id, threshold, method="pe
             "reference": {"label": ref, "values": [float(v) if np.isfinite(v) else None for v in arrays[ref]]}}
 
 
-def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3, score="margin"):
+def grid_signals(repository, threshold, replacement, score="margin"):
+    """The RQ3 signals of every setting, [(export row, trajectory id, (steps, signals))]: the input of
+    both phase grids, so that the settings are read once."""
+    return _each_setting(repository, replacement,
+                         lambda export_id, tid: all_signals(repository, export_id, tid, threshold, score))
+
+
+def grid_phases(repository, threshold, replacement, method="pelt_rbf", k=3, score="margin", settings=None):
     """RQ3 aligned-phase grid: per-step phase labels for every signal × model size, grouped by task.
 
     One heatmap per task (rows = model×signal, columns = training step). HMM is just another method
