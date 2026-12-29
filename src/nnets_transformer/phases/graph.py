@@ -13,7 +13,7 @@ import pandas as pd
 from scipy.stats import rankdata
 
 from . import data
-from .rule import stretches
+from .rule import describe, stretches
 
 CENTRALITIES = ["betweenness", "closeness_in", "closeness_out", "in_strength", "out_strength", "pagerank"]
 LEFT_OUT = {"density", "admissible_density", "betweenness (median)", "pagerank (mean)"}  # duplicates; never vary
@@ -162,14 +162,38 @@ QUANTILES = ["q05", "q25", "median", "q75", "q95"]
 GROUPS = ["All metrics", "Topology", "Hub turnover", "Hub composition"]
 
 
+KINDS = ["Start", "Fast rise", "Slow rise", "Plateau", "Fall"]
+FAST = .068  # share of the fitted score range gained per checkpoint: middle of the widest gap between all rising phases
+
+
+def kinds(score, phases, fast=FAST):
+    """What the score does in each phase. "Start" is everything before the fast rise or, without one, a flat first phase."""
+    parts, line = describe(score, sorted({b for _, b in phases[:-1]} | {a for a, _ in phases[1:]}))
+    size, out = max(np.ptp(line), 1e-12), []
+    for a, b in phases:
+        way = max(parts, key=lambda q: min(q["end"], b) - max(q["first"], a))["direction"]
+        rate = (line[b] - line[a]) / (b - a) / size
+        out.append({"flat": "Plateau", "falling": "Fall"}.get(way) or ("Fast rise" if rate > fast else "Slow rise"))
+    first = out.index("Fast rise") if "Fast rise" in out else int(out[0] == "Plateau")
+    return ["Start"] * first + out[first:]
+
+
+def pooled(values, phases, labels):
+    """One row per kind: quantiles over all checkpoints of the phases of that kind."""
+    for kind in KINDS:
+        at = [p for p, k in zip(phases, labels) if k == kind]
+        if at:
+            x = np.concatenate([values[own(a, b, len(values) - 1)] for a, b in at])
+            yield kind, len(x), np.quantile(x, [.05, .25, .5, .75, .95], axis=0)
+
+
 def profiles(table, group="All metrics"):
-    """{phase number: settings x (metric, quantile)}. Every column is centred and scaled over all phases of all settings, so
-    0 is an average phase and two distributions do not look alike merely because low quantiles are below high ones."""
+    """{kind of phase: settings x (metric, quantile)}. Every column is centred and scaled over all rows, so 0 is an average phase and two distributions do not look alike merely because low quantiles are below high ones."""
     d = table if group == "All metrics" else table[table.metric.map(block) == group]
-    wide = d.pivot(index=["phase", "task", "model"], columns="metric", values=QUANTILES)
+    wide = d.pivot(index=["kind", "task", "model"], columns="metric", values=QUANTILES)
     sd = wide.std(ddof=0)
     wide = ((wide - wide.mean()) / sd).loc[:, sd > 1e-12]
-    return {int(k): v.droplevel("phase") for k, v in wide.groupby(level="phase")}
+    return {k: wide.xs(k, level="kind") for k in KINDS if k in wide.index.get_level_values("kind")}
 
 
 def correlation(profile):
@@ -178,24 +202,30 @@ def correlation(profile):
 
 
 def results(settings, artifacts, folder):
-    """Write graph_series and graph_phases (parquet) and graph_similarity.json, which the dashboard pages read."""
+    """Write graph_series, graph_phases and graph_kinds (parquet) and graph_similarity.json, which the dashboard pages read."""
     metrics, names = load(artifacts, settings)
-    phases, series, rows, folder = solid_phases(folder, settings), [], [], Path(folder)
+    phases, series, rows, kinded, folder = solid_phases(folder, settings), [], [], [], Path(folder)
     for s in settings:
         key = s["task"], s["model"]
         x, steps = metrics[key].to_numpy(float), s["frame"].step.to_numpy()
         series.append(metrics[key].assign(step=steps, score=s["frame"].score.to_numpy(), task=key[0], model=key[1]).reset_index(drop=True))
+        labels = kinds(s["frame"].score.to_numpy(), phases[key])
         for r in distributions(x, phases[key]):
             rows.append(pd.DataFrame(dict(metric=names, **{k: r[k] for k in (*QUANTILES, "spread")})).assign(
                 task=key[0], model=key[1], phase=r["phase"], first=r["first"], end=r["end"], first_step=int(steps[r["first"]]),
-                end_step=int(steps[r["end"]]), checkpoints=r["checkpoints"]))
+                end_step=int(steps[r["end"]]), checkpoints=r["checkpoints"], kind=labels[r["phase"] - 1]))
+        for kind, n, q in pooled(x, phases[key], labels):
+            when = ", ".join(f"{steps[a]:,} to {steps[b]:,}" for (a, b), k in zip(phases[key], labels) if k == kind)
+            kinded.append(pd.DataFrame(dict(metric=names, **dict(zip(QUANTILES, q)))).assign(task=key[0], model=key[1], kind=kind, checkpoints=n, steps=when))
+    kinded = pd.concat(kinded, ignore_index=True)
     rows, similar = pd.concat(rows, ignore_index=True), {}
     for group in GROUPS:
-        for phase, v in profiles(rows, group).items():
+        for kind, v in profiles(kinded, group).items():
             if len(v) > 5:
-                similar.setdefault(group, {})[phase] = dict(settings=len(v), **{k: float(x) for k, x in alike(
+                similar.setdefault(group, {})[kind] = dict(settings=len(v), **{k: float(x) for k, x in alike(
                     v.to_numpy(), v.index.get_level_values("task"), v.index.get_level_values("model")).items()})
     pd.concat(series).to_parquet(folder / "graph_series.parquet", index=False)
     rows.to_parquet(folder / "graph_phases.parquet", index=False)
+    kinded.to_parquet(folder / "graph_kinds.parquet", index=False)
     (folder / "graph_similarity.json").write_text(json.dumps(similar, indent=1))
     return rows

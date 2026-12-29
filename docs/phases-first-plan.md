@@ -145,23 +145,25 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Are the cuts special for the graph?** Compared with the same windows moved slightly earlier and later: 0.52 for level and overlap (0.5 expected from drift). So no sign that the graph jumps at the cuts, but only 7 cuts, at steps 15,000 to 60,000, have room for this. The early ones, where most changes happen, cannot be checked. A first version with random places was dropped: it favoured early cuts.
 - **Limits:** the phase before the main rise is mostly close to initialization, so its change also contains "trained against untrained". Hub turnover before step 1,000 is not comparable with later, because checkpoints are closer together.
 
-### Every phase, not only the main rise (user, 29 December 2026)
-The before/after main rise views were replaced on the dashboard; the results above stay as a record. Phases are now compared by their number.
+### Every phase, matched by what the score does in it (user, 29 December 2026)
+The before/after main rise views were replaced on the dashboard; the results above stay as a record. Matching by phase number was tried first and dropped: in 7 small-model settings phase 1 lasts to step 10,000 or beyond.
 
-**Similarity:** the 5%, 25%, 50%, 75% and 95% quantiles of the 64 metrics, each centred and scaled over all 160 phases (otherwise low quantiles below high ones would make everything look alike), then rank correlation between two settings.
+**Kinds** (`graph.kinds`, from the score only): *start* (everything before the fast rise or, without one, a flat first phase), *fast rise*, *slow rise*, *plateau* (flat), *fall*. Fast means more than 6.8% of the setting's fitted score range per checkpoint, the middle of the widest gap between all rising phases. With it, 40 settings have exactly one fast rise and 10 have none; phases before it change the score by at most 14% of its range. Phases of the same kind in one setting are pooled.
 
-| Phase | Settings | Same size | Same task | Neither |
+**Similarity:** the 5%, 25%, 50%, 75% and 95% quantiles of the 64 metrics, each centred and scaled over all rows (otherwise low quantiles below high ones would make everything look alike), then rank correlation between two settings.
+
+| Kind | Settings | Same size | Same task | Neither |
 |---|---|---|---|---|
-| 1 | 50 | 0.70 | 0.42 | 0.40 |
-| 2 | 48 | 0.39 | 0.18 | 0.07 |
-| 3 | 42 | 0.63 | 0.35 | 0.31 |
-| 4 | 19 | 0.76 | 0.41 | 0.37 |
+| Start | 43 | 0.78 | 0.49 (p 0.08) | 0.48 |
+| Fast rise | 40 | 0.40 | 0.30 (p < 0.001) | 0.16 |
+| Slow rise | 40 | 0.62 | 0.26 (p 0.06) | 0.25 |
+| Plateau | 13 | 0.80 | 0.44 (p 0.07) | 0.37 |
+| Fall | 14 | 0.47 | 0.25 (p 0.30) | 0.16 |
 
-- Same size is above chance in every phase (p < 0.001). Same task is too, but small, and not in phase 4 (p 0.51). Topology depends most on size (0.74 to 0.90 against 0.01 to 0.26 with neither).
-- Similarity falls steadily as sizes get further apart. In phase 1, 6.9B and 12B form a group of their own, mainly because of which components are hubs.
-- Phase 2 is the least alike, but in 35 of 48 settings it has only 3 or 4 checkpoints. With at least 5 (13 settings): 0.47, 0.46 and 0.29.
-- **Phase numbers do not always mean the same thing.** In 7 settings of 14M, 31M and 70M phase 1 lasts to step 10,000 or beyond. Without them phase 1 gives 0.80, 0.53 and 0.51: same conclusion.
-- Phase 5 exists in one setting only, so it has no heatmap.
+- **Size** counts in every kind (p at most 0.002), most of all for topology (0.64 to 0.94).
+- **Task** counts clearly only in the fast rise. It is not only timing: adjusting for size and for when the rise happens, it is still +0.08 (p 0.001); among different sizes with rises at nearly the same steps, 0.38 with the same task against 0.27 (`step3/fast_rise_timing.py`). Found by looking, and 35 of the 40 fast rises have only 3 or 4 checkpoints, so treat it as a lead to confirm at other thresholds and replacements.
+- **Slow rise, plateau and fall are alike to each other** (0.23 to 0.34) and opposite to the start (-0.27 to -0.38): the graph follows how far training is more than what the score does.
+- **The cut for "fast"** at 1.6%, 4% or 10% gives the same picture. The slow rise is the most sensitive: same task has p 0.005 to 0.05 there, but the difference stays at 0.02 or less.
 
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
@@ -169,7 +171,7 @@ Written from scratch in `src/nnets_transformer/phases/`; it shares only the read
 - [x] **Which phases does each score curve have?** Phases of every model, the fitted lines and the support of each cut.
 - [x] **Which cuts are uncertain?** Each weaker cut, the fit with and without it, and its position in every refit (from `cuts.json`).
 - [x] **What does the graph look like in each phase?** For one size: a column per task, the score with its phases on top, then a ridge plot of every metric in every phase, by category.
-- [x] **Is the same phase alike across sizes and tasks?** One heatmap per phase number, settings against settings.
+- [x] **Is the same phase alike across sizes and tasks?** One heatmap per kind of phase, settings against settings.
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
 
@@ -185,6 +187,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, phases matched by what the score does:** log `logs/phases-graph/20261229T143509-55a29c7d7e/`.
 - **29 December 2026, ridge and similarity pages:** log `logs/phases-graph/20261229T142834-b610c71bbb/`.
 - **29 December 2026, step 3 finished:** distributions per phase and their page. Log `logs/phases-graph/20261229T124631-fd72cad114/`.
 - **29 December 2026, step 3 repeated** with all dashboard coefficients except the two densities.

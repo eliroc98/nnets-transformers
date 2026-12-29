@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from nnets_transformer.phases.graph import QUANTILES, against_nearby, aligned, alike, compare, correlation, distributions, overlap, profiles, spread
+from nnets_transformer.phases.graph import QUANTILES, against_nearby, aligned, alike, compare, correlation, distributions, kinds, overlap, profiles, spread
 
 
 class Graph(unittest.TestCase):
@@ -29,6 +29,13 @@ class Graph(unittest.TestCase):
         self.assertEqual(out["across the main rise"], ((0, 10), (15, 30)))
         self.assertEqual(out["after it, to the end"], ((15, 30), (30, 39)))
 
+    def test_kinds(self):
+        noise = np.random.default_rng(0).normal(size=80) * .002
+        score = np.r_[np.linspace(0, .03, 10), np.linspace(.1, .8, 5), np.linspace(.8, 1, 35), np.full(30, 1.)] + noise
+        self.assertEqual(kinds(score, [(0, 9), (9, 14), (14, 49), (49, 79)]), ["Start", "Fast rise", "Slow rise", "Plateau"])
+        self.assertEqual(kinds(1 - score, [(0, 9), (9, 14), (14, 49), (49, 79)])[1:], ["Fall", "Fall", "Plateau"])
+        self.assertEqual(kinds(noise, [(0, 40), (40, 79)]), ["Start", "Plateau"])
+
     def test_slowing_drift_is_not_special_but_a_step_is(self):
         t, rng = np.arange(150), np.random.default_rng(0)
         drift = np.log1p(t)[:, None] * 5 + rng.normal(size=(150, 60))
@@ -49,13 +56,13 @@ class Graph(unittest.TestCase):
 
         def mean(shared):
             rows = []
-            for phase in (1, 2):
+            for phase in ("Start", "Plateau"):
                 for model in range(12):
-                    level = rng.normal(size=40) + shared * (3 if phase == 1 else -3)
+                    level = rng.normal(size=40) + shared * (3 if phase == "Start" else -3)
                     for m in range(40):
                         q = np.quantile(level[m] + rng.normal(size=60), [.05, .25, .5, .75, .95])
-                        rows.append(dict(metric=f"m{m}", task="a", model=model, phase=phase, **dict(zip(QUANTILES, q))))
-            return correlation(profiles(pd.DataFrame(rows))[1])[np.triu_indices(12, 1)].mean()
+                        rows.append(dict(metric=f"m{m}", task="a", model=model, kind=phase, **dict(zip(QUANTILES, q))))
+            return correlation(profiles(pd.DataFrame(rows))["Start"])[np.triu_indices(12, 1)].mean()
 
         self.assertLess(abs(mean(np.zeros(40))), .15)  # unrelated settings
         self.assertGreater(mean(np.where(np.arange(40) % 2, 1, -1)), .6)  # metrics move alike
