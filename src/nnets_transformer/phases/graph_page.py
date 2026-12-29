@@ -13,7 +13,7 @@ from .graph import GROUPS, KINDS, block, correlation, profiles
 
 COLORS = dict(zip(KINDS, ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"]))
 SCALE = [[0, "#2370cd"], [.5, "#f3f3f3"], [1, "#c4161c"]]
-INK, SOFT, LEFT, ROW = "#14110f", "#5c5f6b", 200, 92
+INK, SOFT, ZONE, LEFT, ROW = "#14110f", "#5c5f6b", "#d5d7de", 200, 92
 WHO = dict(betweenness="Betweenness", closeness_in="Closeness-in", closeness_out="Closeness-out", in_strength="In-strength",
            out_strength="Out-strength", pagerank="PageRank")
 PART = {"attn.k": "keys", "attn.q": "queries", "attn.v": "values", "attn.z": "head outputs", "attn.rot_k": "rotary keys",
@@ -81,12 +81,17 @@ def build(settings, folder, tasks, position, font):
         figure = columns(200, 28)
         for c, task in enumerate(order_task, 1):
             d = series[task, model]
-            for r in parts(table, task, model):
-                a, b = position(r.first_step), position(r.end_step)
-                figure.add_vrect(x0=a, x1=b, fillcolor=COLORS[r.kind], opacity=.3, line_width=0, row=1, col=c)
-                figure.add_annotation(x=(a + b) / 2, y=1.07, text=f"<b>{r.phase}</b>", showarrow=False, row=1, col=c)
-            figure.add_scatter(x=[position(v) for v in d.step], y=d.score, line=dict(color=INK, width=1.5), customdata=d.step,
-                               hovertemplate="step %{customdata:,}<br>P(correct) %{y:.3f}<extra></extra>", row=1, col=c)
+            found = parts(table, task, model)
+            bands = [(r.first_step, r.end_step, COLORS[r.kind], .3, str(r.phase), f"phase {r.phase}, {r.kind.lower()}") for r in found]
+            bands += [(p.end_step, q.first_step, ZONE, .8, "?", "transition, exact cut uncertain") for p, q in zip(found, found[1:]) if q.first > p.end]
+            says = [next(w for a, b, *_, w in reversed(sorted(bands)) if a <= v <= b) for v in d.step]
+            # the curve comes first: plotly leaves out rectangles of a panel that is still empty
+            figure.add_scatter(x=[position(v) for v in d.step], y=d.score, line=dict(color=INK, width=1.5), customdata=list(zip(d.step, says)),
+                               hovertemplate="step %{customdata[0]:,}<br>P(correct) %{y:.3f}<br>%{customdata[1]}<extra></extra>", row=1, col=c)
+            for a, b, fill, strength, name, _ in bands:
+                a, b = position(a), position(b)
+                figure.add_vrect(x0=a, x1=b, fillcolor=fill, opacity=strength, line_width=0, layer="below", row=1, col=c)
+                figure.add_annotation(x=(a + b) / 2, y=1.07, text=f"<b>{name}</b>", showarrow=False, row=1, col=c)
             n = "" if c == 1 else str(c)
             figure.add_annotation(x=.5, xref=f"x{n} domain", y=1, yref="paper", yanchor="bottom", yshift=6, text=f"<b>{title(task)}</b>", showarrow=False)
         ticks = [0, 32, 1000, 10000, 100000]
@@ -144,7 +149,7 @@ def build(settings, folder, tasks, position, font):
         return figure
 
     chart = lambda f, **k: dcc.Graph(figure=f, config=dict(displayModeBar=False), **k)
-    key = lambda k: html.Span([html.I(style=dict(background=COLORS[k], display="inline-block", width=22, height=12, marginRight=6)), k], style=dict(marginRight=16))
+    key = lambda k: html.Span([html.I(style=dict(background=COLORS.get(k, ZONE), display="inline-block", width=22, height=12, marginRight=6)), k], style=dict(marginRight=16))
 
     def ridge_page(model):
         if not saved():
@@ -206,8 +211,8 @@ def build(settings, folder, tasks, position, font):
         html.P("One column per task, one row per metric. Each ridge is the distribution of the metric over the checkpoints of one phase; "
                "phases come from P(correct) alone and are numbered in order. The colour says what the score does in them."),
         html.Div([dcc.Dropdown(order_size, "pythia-1b", id="g-model", clearable=False, style=dict(width=180)),
-                  html.Div([key(k) for k in KINDS])], style=line),
-        html.P("Start: everything before the fast rise or, without one, a flat first phase. Fast rise: more than 7% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall.", style=dict(color=SOFT)),
+                  html.Div([key(k) for k in [*KINDS, "Transition"]])], style=line),
+        html.P("Start: everything before the fast rise or, without one, a flat first phase. Fast rise: more than 7% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge.", style=dict(color=SOFT)),
         html.P("The five tasks share one scale per metric, shown under its name; it covers the middle 96% of each phase. Every ridge has the same height. "
                "Left is low, right is high, and a filled dot marks the median. Phases with fewer than 5 checkpoints show one open circle per checkpoint and no ridge. "
                "Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",
