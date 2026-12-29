@@ -19,7 +19,7 @@ Agreed with the user on 29 December 2026: three new research questions, written 
   - To report as limits: the lead over levels is small (95% interval includes 0 with the 5% price) and levels win on induction; on simulated curves free lines recover the shape better (error 0.4 against 1.0 noise units); without the noise level, connected lines with one noise predict the hidden scores best; the current price puts a false cut in 12% of flat simulated curves (5% price: 3.3 to 4.1 log n; same cuts in 44 of 50 settings).
   - Own noise per phase matters more than the shape: it wins for each of the three shapes on both scores.
   - One correction during the work: the first simulated no-change curves contained small jumps and gave prices that were too high. Fixed before the main comparison.
-  - [ ] Rewrite the method, results and tables of RQ1 with this comparison.
+  - [x] Rewrite the method, results and tables of RQ1 with this comparison (accuracy removed, raw score now called task score).
 - [ ] Scores: P(correct) and the task score. The task score is the one of Tigges et al. 2024 (logit difference for IOI and pronouns, probability difference for greater-than and SVA; checked in their paper) and our log-probability for induction. Do not call it logit margin. No accuracy (induction has none). For greater-than and SVA, P(correct) = (1 + score) / 2, so the phases are the same.
 - [ ] Review by the user.
 
@@ -33,7 +33,14 @@ Agreed with the user on 29 December 2026: three new research questions, written 
 - [ ] Run the network measures on all the data of the first dashboard: 6 activation replacements (the 2 matched-donor ones do not exist for induction) and 21 thresholds. Comparing with random graphs took about 75 s for one configuration, and about 2 minutes for four others together.
   Done on 29 December for all replacements and thresholds: `run_networks.sh`, output in `networks/`. Matched donors have usable networks at only 7 of 21 thresholds, the resampled donor at 19. In a first test, matched-donor noising left IOI almost without edges below threshold 0.95.
 - [ ] Nothing is fixed in advance (user): the configuration shown in the text is chosen from a radar. Proposed axes for choosing, quality only: usable networks, stability at neighbouring thresholds, agreement with the other configurations. Differences between phases, tasks and sizes are shown but not used to choose, because they are the results.
-- [ ] Averaging is all or nothing (user): average over configurations only if no common change reverses direction between usable ones; otherwise separate analyses. No partial averages.
+  - **Radar computed (29 December):** `networks/radar.py` (shifts of every metric), `networks/choose.py` (axes and rule), `networks/draw.py` (figure), definitions fixed in `radar.py` before the results. A usable network connects at least half of the components and has under 90% of the possible edges; a usable configuration has at least 90% of those in every task.
+  - 27 of 126 configurations are usable: zero replacement .05 to .95, global mean .70 to .95, position mean and resampled donor only .95, matched donors none.
+  - Zero replacement at .85 is best overall (0.85, then .90 with 0.84), with phases from either score. Added after the first look, because it is fairer to the global mean: agreement at the same threshold only. Same winner (zero .85 and .90 at 0.86); global mean .85 is next after zero .80 with P(correct), and third with the task score. The configuration used so far, global mean .90, has 0.77 there.
+  - [ ] User to confirm the configuration for the text; then rerun the graph pages with it.
+  - Averaging fails the rule: 3 of 61 common changes reverse with P(correct), 7 of 70 with the task score. Clearest: from slow rise to plateau, edges increase in 11 usable configurations and decrease with zero replacement at .25 and .30. So: separate analyses. At .95 the replacements agree only partly on how metrics shift (correlation .39 to .59 over all metrics; .23 to .62 for topology).
+  - The two scores never give opposite common changes (333 compared, 181 common with both; correlation of median shifts .96).
+  - Metrics relative to random networks use 5 random networks here and 10 in the dashboard; shifts correlate .997, all other metrics are identical.
+- [x] Averaging is all or nothing (user): average over configurations only if no common change reverses direction between usable ones; otherwise separate analyses. No partial averages.
 - [ ] The comparison across experimental settings is reported in both cases.
 
 ## RQ3. How do networks differ between phases?
