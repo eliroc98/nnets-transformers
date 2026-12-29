@@ -1,30 +1,40 @@
-"""Flat / rising / stable phases of one score curve. Uses the score only, never a graph metric.
+"""Phases of one score curve, found from the curve alone: no fixed number, order, direction or names.
 
-Start of learning: the first checkpoint above the flat beginning from which the score, followed from the beginning of
-training to WINDOW checkpoints ahead, is significantly rising. Dips are allowed.
-End of learning: the first checkpoint that looks like the ones after it, with no significant trend over the next 10, 20
-or 40 checkpoints.
-Learned: the median score from the start on, and the final score, are above the flat beginning."""
+Connected straight lines are fitted to the whole curve, one line per phase, over checkpoints. A cut is a bend between two
+lines. Any number of bends is tried, and each must improve the fit by more than EVIDENCE. Only then is each phase
+described (rising, falling or flat, and how fast) and the setting labelled as learned or not."""
 import numpy as np
 from scipy.stats import norm, t as student
 
-RULE_VERSION = 3
-FLAT = 256                # checkpoints up to this step are the flat beginning
-WINDOW = 15               # checkpoints ahead in the test for the start
-ALPHA = .01               # one-sided level for the start
-STABLE = (10, 20, 40)     # checkpoints ahead in the tests for the end
-STABLE_ALPHA = .05        # two-sided level for the end
-TAIL = 60                 # last checkpoints, used to measure how similar neighbouring checkpoints are
-LAST = 10                 # last checkpoints, used for the final score
-STRONG = .1               # rise reported as a strong one
-MIN_CHECKPOINTS = 5       # shortest phase that can be described
+RULE_VERSION = 5
+EVIDENCE = 15.   # needed per bend, as twice the log-likelihood ratio; set on simulated curves (about 1% invent a bend)
+SHORTEST = 3     # checkpoints between two bends
+MOST = 12        # largest number of bends tried
+TAIL = 60        # last checkpoints, used to measure how similar neighbouring checkpoints are
+FLAT = 256       # "learned" compares the score with the checkpoints up to this step
+LAST = 10        # last checkpoints, used for the final score
+STRONG = .1      # rise reported as a strong one
 
 
-def limits(values, alpha):
-    """Two-sided (1 - alpha) prediction limits for one more value like these."""
+def upper_limit(values, alpha=.01):
+    """Highest value expected (one-sided) for one more checkpoint like these."""
     n = len(values)
-    half = student.ppf(1 - alpha / 2, n - 1) * np.std(values, ddof=1) * np.sqrt(1 + 1 / n)
-    return float(np.mean(values) - half), float(np.mean(values) + half)
+    return float(np.mean(values) + student.ppf(1 - alpha, n - 1) * np.std(values, ddof=1) * np.sqrt(1 + 1 / n))
+
+
+def without_dips(score, side=3, limit=4.):
+    """Replace isolated checkpoints far from the median of their neighbours (Hampel filter). Jumps and sharp peaks are
+    kept: a checkpoint that continues the line through the `side` checkpoints before or after it is never replaced."""
+    n, extend = len(score), np.linalg.pinv(np.column_stack([np.ones(side), np.arange(side, 0, -1.)]))[0]
+    middle = np.array([np.median(score[max(0, i - side):i + side + 1]) for i in range(n)])
+    away = np.abs(score - middle)
+    usual = np.array([1.4826 * np.median(away[max(0, i - 10):i + 11]) for i in range(n)])
+    for i in range(n):
+        if i >= side:
+            away[i] = min(away[i], abs(score[i] - extend @ score[i - side:i]))
+        if i < n - side:
+            away[i] = min(away[i], abs(score[i] - extend @ score[i + 1:i + side + 1][::-1]))
+    return np.where(away > limit * np.maximum(usual, 1e-12), middle, score)
 
 
 def inflation(score):
@@ -38,58 +48,128 @@ def inflation(score):
     return float((1 + r) / (1 - r))
 
 
-def trend(values, factor=1.):
-    """Mann-Kendall z: positive when later values tend to be higher, whatever the shape of the rise."""
-    n = len(values)
-    i, j = np.triu_indices(n, 1)
-    total = np.sign(values[j] - values[i]).sum()
-    ties = np.unique(values, return_counts=True)[1]
-    variance = (n * (n - 1) * (2 * n + 5) - (ties * (ties - 1) * (2 * ties + 5)).sum()) / 18 * factor
-    return float((total - np.sign(total)) / np.sqrt(variance)) if variance > 0 else 0.
+class Lines:
+    """Least-squares connected lines through `score`, for a growing number of bends."""
+
+    def __init__(self, score, shortest=SHORTEST, most=MOST, time=None):
+        n = len(score)
+        time = np.arange(n, dtype=float) if time is None else np.asarray(time, float)
+        time = (time - time[0]) / (time[-1] - time[0])
+        self.score, self.shortest, self.most, index = score - score.mean(), shortest, most, np.arange(n)
+        self.line, self.hinges = np.column_stack([np.ones(n), time]), np.maximum(time[:, None] - time[None], 0)
+        self.index, self.apart = index, index[None] - index[:, None] >= shortest
+        self.size = np.maximum((self.hinges ** 2).sum(0), 1e-12)
+
+    def add(self, bends, count):
+        """(bends, squared error) after adding the best `count` (0, 1 or 2) bends to `bends`."""
+        q = np.linalg.qr(np.column_stack([self.line, self.hinges[:, bends]]))[0]
+        rest = self.score - q @ (q.T @ self.score)
+        error = float(rest @ rest)
+        if count == 0:
+            return list(bends), error
+        free = (self.index >= self.shortest) & (self.index <= len(rest) - 1 - self.shortest)
+        for b in bends:
+            free &= np.abs(self.index - b) >= self.shortest
+        left = self.hinges - q @ (q.T @ self.hinges)
+        fit, size = left.T @ rest, (left ** 2).sum(0)
+        free &= size > 1e-10 * self.size
+        size = np.where(free, size, 1.)
+        if count == 1:
+            gain = np.where(free, fit ** 2 / size, -1)
+            new = [int(gain.argmax())]
+        else:
+            cross = left.T @ left
+            det = size[:, None] * size[None] - cross ** 2
+            ok = free[:, None] & free[None] & self.apart & (det > 1e-8 * size[:, None] * size[None])
+            top = fit[:, None] ** 2 * size[None] - 2 * fit[:, None] * fit[None] * cross + fit[None] ** 2 * size[:, None]
+            gain = np.where(ok, top / np.where(ok, det, 1), -1)
+            new = [int(k) for k in np.unravel_index(gain.argmax(), gain.shape)]
+        best = float(gain.max())
+        return (sorted([*bends, *new]), error - best) if best >= 0 else (list(bends), np.inf)
+
+    def settle(self, bends, error):
+        """Move one bend at a time while that improves the fit."""
+        while True:
+            before = error
+            for b in list(bends):
+                if b in bends:
+                    moved, new = self.add([k for k in bends if k != b], 1)
+                    if new < error * (1 - 1e-9):
+                        bends, error = moved, new
+            if error >= before * (1 - 1e-9):
+                return bends, error
+
+    def path(self):
+        """[(bends, squared error)] for 0, 1, 2, ... bends."""
+        out = [self.add([], 0)]
+        while len(out) <= self.most:
+            options = [self.add(out[-1][0], 1)] + ([self.add(out[-2][0], 2)] if len(out) > 1 else [])
+            best = min(options, key=lambda o: o[1])
+            if not np.isfinite(best[1]):
+                break
+            out.append(self.settle(*best))
+        return out
 
 
-def find_start(score, flat, threshold, window=WINDOW, alpha=ALPHA):
-    """Index of the start of learning after `flat` early checkpoints, or None."""
-    factor, needed = inflation(score), norm.ppf(1 - alpha)
-    for i in range(flat, len(score) - window + 1):
-        above = score[i] > threshold and np.median(score[i:i + MIN_CHECKPOINTS]) > threshold
-        if above and trend(score[:i + window], factor) > needed:
-            return i
-    return None
+def find_bends(score, evidence=EVIDENCE, shortest=SHORTEST, dips=False, time=None):
+    """Checkpoint indices of the bends, as many as the curve supports. `dips` keeps isolated outliers in the fit."""
+    score = np.asarray(score, float)
+    if np.ptp(score) == 0:
+        return []
+    y = score if dips else without_dips(score)
+    scale = len(y) / inflation(y)
+    floor = 1e-12 * float(((y - y.mean()) ** 2).sum()) + 1e-300
+    cost = lambda o: scale * np.log(max(o[1], floor)) + evidence * len(o[0])
+    return min(Lines(y, shortest, time=time).path(), key=cost)[0]
 
 
-def find_end(score, start, windows=STABLE, alpha=STABLE_ALPHA):
-    """Index of the first stable checkpoint from `start` on, or None."""
-    factor, needed = inflation(score), norm.ppf(1 - alpha / 2)
-    for i in range(start, len(score) - max(windows) + 1):
-        low, high = limits(score[i + 1:i + 1 + sorted(windows)[len(windows) // 2]], ALPHA)
-        if low <= score[i] <= high and all(abs(trend(score[i:i + w], factor)) < needed for w in windows):
-            return i
-    return None
+def support(score, bends, draws=40, keep=.9, near=2, **options):
+    """Share of refits on a random 90% of the checkpoints that put a bend within `near` checkpoints of each bend."""
+    score, rng, hits = np.asarray(score, float), np.random.default_rng(0), np.zeros(len(bends))
+    for _ in range(draws if bends else 0):
+        kept = np.sort(rng.choice(len(score), int(keep * len(score)), replace=False))
+        found = kept[find_bends(score[kept], **options)]
+        hits += [bool(len(found)) and np.abs(found - b).min() <= near for b in bends]
+    return (hits / draws).tolist()
 
 
-def phases(steps, score, flat=FLAT, window=WINDOW, alpha=ALPHA, windows=STABLE, stable_alpha=STABLE_ALPHA):
-    """{kind, baseline, threshold, median_after, rise, strong, start, stable, lengths}.
+def describe(score, bends, alpha=.05):
+    """One dict per phase: first and end checkpoint, direction, fitted gain, gain per checkpoint; and the fitted curve."""
+    y, n = without_dips(np.asarray(score, float)), len(score)
+    time, edges = np.arange(n, dtype=float), [0, *bends, n - 1]
+    design = np.column_stack([np.ones(n), *(np.clip(time - a, 0, b - a) for a, b in zip(edges, edges[1:]))])
+    weights = np.linalg.lstsq(design, y, rcond=None)[0]
+    line = design @ weights
+    noise = ((y - line) ** 2).sum() / (n - design.shape[1]) * inflation(y)
+    errors = np.sqrt(np.maximum(np.diag(np.linalg.inv(design.T @ design)) * noise, 0))
+    out = []
+    for a, b, slope, error in zip(edges, edges[1:], weights[1:], errors[1:]):
+        clear = abs(slope) > norm.ppf(1 - alpha / 2) * error and abs(slope) > 1e-12
+        out.append(dict(first=a, end=b, direction=("rising" if slope > 0 else "falling") if clear else "flat",
+                        gain=float(slope * (b - a)), rate=float(slope), checkpoints=b - a + (b == n - 1)))
+    return out, line
 
-    kind: learned, not kept (it starts, but the later or the final score is not above the flat beginning), no start.
-    start / stable are checkpoint indices; lengths are the checkpoints flat, rising and stable."""
+
+def phases(steps, score, flat=FLAT, **options):
+    """{bends, parts, line, kind, start, baseline, threshold, median_after, rise, strong}.
+
+    bends and parts come from the curve alone. kind is a label added afterwards: learned when the median score from the
+    first rising phase on, and the final score, are above the upper limit of the checkpoints up to step `flat`;
+    not kept when they are not; no rise when no phase rises."""
     steps, score = np.asarray(steps), np.asarray(score, float)
     if not np.isfinite(score).all():
         raise ValueError("Drop undefined checkpoints first")
-    n = int((steps <= flat).sum())
-    if n < 3:
-        raise ValueError("At least three flat checkpoints are needed")
-    baseline, threshold = float(np.mean(score[:n])), limits(score[:n], 2 * alpha)[1]
-    out = dict(kind="no start", baseline=baseline, threshold=threshold, median_after=None, rise=None, strong=False,
-               start=None, stable=None, lengths=None)
-    start = find_start(score, n, threshold, window, alpha)
-    if start is None:
-        return out
-    median, final = float(np.median(score[start:])), float(np.median(score[-LAST:]))
-    learned = min(median, final) > threshold
-    out.update(start=start, median_after=median, rise=median - baseline, strong=learned and median - baseline >= STRONG,
-               kind="learned" if learned else "not kept")
-    stable = find_end(score, start, windows, stable_alpha) if learned else None
-    if stable is not None:
-        out.update(stable=stable, lengths=(start, stable - start, len(score) - stable))
+    early = score[steps <= flat]
+    if len(early) < 3:
+        raise ValueError("At least three early checkpoints are needed")
+    bends = find_bends(score, **options)
+    parts, line = describe(score, bends)
+    out = dict(bends=bends, parts=parts, line=line, kind="no rise", start=None, baseline=float(early.mean()),
+               threshold=upper_limit(early), median_after=None, rise=None, strong=False)
+    start = next((p["first"] for p in parts if p["direction"] == "rising"), None)
+    if start is not None:
+        median = float(np.median(score[start:]))
+        learned = min(median, float(np.median(score[-LAST:]))) > out["threshold"]
+        out.update(start=start, median_after=median, rise=median - out["baseline"], kind="learned" if learned else "not kept",
+                   strong=learned and median - out["baseline"] >= STRONG)
     return out

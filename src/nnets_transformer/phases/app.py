@@ -1,10 +1,13 @@
 """Second dashboard, written from scratch: one question per page. Page 1: the phases of each score curve."""
+from functools import lru_cache
+import math
+
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
-from .rule import phases
+from .rule import phases, support
 
-COLORS = {"flat": "#b9bcc8", "rising": "#d9480f", "stable": "#1d2bd8", "none": "#e9eaf0"}
+FLAT, RISING, FALLING, FASTEST = (185, 188, 200), (217, 72, 15), (29, 43, 216), .15
 TASKS = {"induction": "Induction", "ioi": "IOI", "greater_than": "Greater-than", "sva": "SVA",
          "gendered_pronoun": "Gendered pronoun"}
 FONT = dict(family="Inter, system-ui, sans-serif", size=13, color="#14110f")
@@ -12,7 +15,6 @@ FONT = dict(family="Inter, system-ui, sans-serif", size=13, color="#14110f")
 
 def position(step):
     """Checkpoint axis: powers of two evenly spaced before 1,000, then one unit per 1,000 steps (compressed)."""
-    import math
     return 0. if step == 0 else math.log2(step) + 1 if step < 1000 else 11 + 14 * math.log(step / 1000, 143)
 
 
@@ -21,64 +23,85 @@ AXIS = dict(tickvals=[position(t) for t in TICKS], ticktext=[f"{t // 1000}k" if 
             showgrid=True, gridcolor="#eceef3", zeroline=False, title="training step")
 
 
-def cuts(p, last):
-    """[(phase, first index, last index)] for drawing; one bar when the score never starts to rise."""
-    if p["start"] is None:
-        return [("none", 0, last)]
-    if not p["lengths"]:
-        return [("flat", 0, p["start"]), ("rising", p["start"], last)]
-    parts = [("flat", 0, p["start"]), ("rising", p["start"], p["stable"]), ("stable", p["stable"], last)]
-    return [part for part in parts if part[2] > part[1]]
+def color(part):
+    """Grey when flat; otherwise stronger for a faster change, on one scale for every setting (score per checkpoint)."""
+    if part["direction"] == "flat":
+        return "rgb({},{},{})".format(*FLAT)
+    share = .25 + .75 * math.sqrt(min(abs(part["rate"]) / FASTEST, 1))
+    target = RISING if part["direction"] == "rising" else FALLING
+    return "rgb({},{},{})".format(*(round(255 + (c - 255) * share) for c in target))
 
 
-def overview(settings, task):
-    rows, figure = [s for s in settings if s["task"] == task], go.Figure()
+def words(part, steps):
+    return (f"{steps[part['first']]:,} to {steps[part['end']]:,}: {part['direction']}, {part['gain']:+.3f} "
+            f"in {part['checkpoints']} checkpoints")
+
+
+def overview(rows, found):
+    figure = go.Figure()
     for s in rows:
-        steps, p = s["frame"].step.tolist(), phases(s["frame"].step, s["frame"].score)
-        for name, a, b in cuts(p, len(steps) - 1):
-            text = f"{s['model']} · {p['kind']}<br>{name if name != 'none' else 'no phases'}: {steps[a]:,} to {steps[b]:,}"
-            figure.add_bar(y=[s["model"]], x=[position(steps[b]) - position(steps[a])], base=[position(steps[a])],
-                           orientation="h", marker=dict(color=COLORS[name], line=dict(color="white", width=1)),
-                           hovertemplate=text + "<extra></extra>", showlegend=False, customdata=[s["model"]])
+        steps, p = s["frame"].step.tolist(), found(s["task"], s["model"])
+        for i, part in enumerate(p["parts"], 1):
+            a, b = position(steps[part["first"]]), position(steps[part["end"]])
+            figure.add_bar(y=[s["model"]], x=[b - a], base=[a], orientation="h", showlegend=False,
+                           marker=dict(color=color(part), line=dict(color="white", width=2)),
+                           hovertemplate=f"{s['model']} · {p['kind']}<br>phase {i}, {words(part, steps)}<extra></extra>")
     figure.update_layout(barmode="overlay", height=70 + 30 * len(rows), margin=dict(l=100, r=20, t=10, b=45), font=FONT,
                          plot_bgcolor="white", xaxis=AXIS, yaxis=dict(autorange="reversed"))
     return figure
 
 
-def curve(setting):
+def curve(setting, p, shares):
     frame = setting["frame"]
-    p, x, figure = phases(frame.step, frame.score), [position(s) for s in frame.step], go.Figure()
-    for name, a, b in cuts(p, len(x) - 1):
-        figure.add_vrect(x0=x[a], x1=x[b], fillcolor=COLORS[name], opacity=.13, line_width=0)
-    figure.add_hline(y=p["threshold"], line=dict(color="#5c5f6b", dash="dot", width=1), annotation_text="flat beginning, upper limit",
-                     annotation_position="bottom right")
-    figure.add_scatter(x=x, y=frame.score, name="P(correct)", line=dict(color="#14110f", width=2), customdata=frame.step,
+    steps, x, figure = frame.step.tolist(), [position(s) for s in frame.step], go.Figure()
+    for part in p["parts"]:
+        figure.add_vrect(x0=x[part["first"]], x1=x[part["end"]], fillcolor=color(part), opacity=.18, line_width=0)
+    for b, share in zip(p["bends"], shares):
+        figure.add_vline(x=x[b], line=dict(color="#14110f", width=1.5 if share >= .8 else 1, dash="solid" if share >= .8 else "dot"))
+        figure.add_annotation(x=x[b], y=1, yref="paper", yanchor="bottom", text=f"{share:.0%}", showarrow=False,
+                              font=dict(size=11, color="#5c5f6b"))
+    figure.add_scatter(x=x, y=frame.score, name="P(correct)", line=dict(color="#14110f", width=1.5), customdata=steps,
                        hovertemplate="step %{customdata:,}<br>%{y:.3f}<extra></extra>")
-    figure.update_layout(height=340, margin=dict(l=60, r=20, t=30, b=45), font=FONT, plot_bgcolor="white", xaxis=AXIS,
+    figure.add_scatter(x=x, y=p["line"], line=dict(color="#d9480f", width=2.5, dash="dash"), hoverinfo="skip")
+    figure.update_layout(height=360, margin=dict(l=60, r=20, t=30, b=45), font=FONT, plot_bgcolor="white", xaxis=AXIS,
                          yaxis=dict(title="P(correct)", gridcolor="#eceef3"), showlegend=False)
-    return figure, p
+    return figure
 
 
 def build(settings):
     app = Dash(__name__, title="Training phases")
     tasks = list(dict.fromkeys(s["task"] for s in settings))
-    key = lambda name: html.Span([html.I(style=dict(background=COLORS[name], display="inline-block", width=14, height=14,
-                                                    marginRight=6, verticalAlign="middle")), name if name != "none" else "no phases"],
-                                 style=dict(marginRight=18))
+    setting = {(s["task"], s["model"]): s for s in settings}
+
+    @lru_cache(None)
+    def found(task, model):
+        frame = setting[task, model]["frame"]
+        return phases(frame.step, frame.score)
+
+    @lru_cache(None)
+    def shares(task, model):
+        return support(setting[task, model]["frame"].score, found(task, model)["bends"])
+
+    ramp = lambda c: "linear-gradient(90deg, {})".format(", ".join(
+        "rgb({},{},{})".format(*(round(255 + (v - 255) * k) for v in c)) for k in (.25, 1)))
+    key = lambda text, fill: html.Span([html.I(style=dict(background=fill, display="inline-block", width=36, height=14,
+                                                          marginRight=6, verticalAlign="middle")), text], style=dict(marginRight=18))
     app.layout = html.Main([
-        html.H1("When does each model learn the task?", style=dict(fontSize=32, margin="0 0 8px")),
-        html.P("Learning starts when P(correct) rises significantly above its flat beginning; dips are allowed. It ends when "
-               "the score no longer changes significantly. No graph metric is used."),
+        html.H1("Which phases does each score curve have?", style=dict(fontSize=32, margin="0 0 8px")),
+        html.P("Each phase is a stretch where P(correct) changes at a steady rate. The curve alone decides how many there are and "
+               "where they are cut. No graph metric is used."),
         html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220))],
                  style=dict(display="flex", gap=12, flexWrap="wrap", margin="12px 0")),
-        html.Div([key(n) for n in COLORS]), dcc.Graph(id="overview", config=dict(displayModeBar=False)),
-        html.H2(id="title", style=dict(fontSize=22)), html.P(id="note"), dcc.Graph(id="curve", config=dict(displayModeBar=False)),
-        html.P("Select a bar to see that model.", style=dict(color="#5c5f6b"))],
+        html.Div([key("flat", "rgb({},{},{})".format(*FLAT)), key("rising, slow to fast", ramp(RISING)),
+                  key("falling, slow to fast", ramp(FALLING))]), dcc.Graph(id="overview", config=dict(displayModeBar=False)),
+        html.H2(id="title", style=dict(fontSize=22)), html.Div(id="note"), dcc.Graph(id="curve", config=dict(displayModeBar=False)),
+        html.P("Select a bar to see that model. Percentages: how often a cut returns when a random 10% of checkpoints is left out; "
+               "dotted cuts return in less than 80%.", style=dict(color="#5c5f6b"))],
         style=dict(maxWidth=1100, margin="auto", padding=24, fontFamily=FONT["family"], color=FONT["color"]))
 
     @app.callback(Output("overview", "figure"), Input("task", "value"))
     def _overview(task):
-        return overview(settings, task)
+        return overview([s for s in settings if s["task"] == task], found)
 
     @app.callback(Output("curve", "figure"), Output("title", "children"), Output("note", "children"),
                   Input("task", "value"), Input("overview", "clickData"))
@@ -86,12 +109,8 @@ def build(settings):
         model = click["points"][0]["y"] if click else None
         rows = [s for s in settings if s["task"] == task]
         s = next((s for s in rows if s["model"] == model), rows[-1])
-        figure, p = curve(s)
-        note = f"{p['kind'].capitalize()}."
-        if p["start"] is not None:
-            note += (f" Starts at step {int(s['frame'].step[p['start']]):,}; the median rises from {p['baseline']:.3f} to "
-                     f"{p['median_after']:.3f} (threshold {p['threshold']:.3f}).")
-        if p["lengths"]:
-            note += " Checkpoints: {} flat, {} rising, {} stable.".format(*p["lengths"])
-        return figure, f"{TASKS.get(task, task)}, {s['model']}", note
+        p, steps = found(task, s["model"]), s["frame"].step.tolist()
+        note = [html.B(f"{p['kind'].capitalize()}, {len(p['parts'])} phases."),
+                html.Ol([html.Li(words(q, steps)) for q in p["parts"]], style=dict(margin="6px 0"))]
+        return curve(s, p, shares(task, s["model"])), f"{TASKS.get(task, task)}, {s['model']}", note
     return app

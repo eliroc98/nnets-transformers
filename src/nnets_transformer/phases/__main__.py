@@ -46,11 +46,12 @@ def main(argv=None):
         job.stage("load")
         settings = data.load(args.exports)
         job.stage(args.command)
-        from .feasibility import table
+        from .feasibility import tables
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
-        table(settings).to_csv(output / "feasibility.csv", index=False)
-        print(f"{len(settings)} settings written to {output / 'feasibility.csv'}")
+        for name, table in zip(("settings", "phases"), tables(settings)):
+            table.to_csv(output / f"{name}.csv", index=False)
+            print(f"{len(table)} rows written to {output / f'{name}.csv'}")
 
 
 if __name__ == "__main__":

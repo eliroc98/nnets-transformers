@@ -2,67 +2,63 @@ import unittest
 
 import numpy as np
 
-from nnets_transformer.phases.rule import phases, trend
+from nnets_transformer.phases.rule import find_bends, phases, support, without_dips
 
 STEPS = np.r_[0, 2 ** np.arange(10), np.arange(1, 144) * 1000]
 N = len(STEPS)
 
 
-def noise(seed, sd=.01):
+def curve(at, height, seed=0, sd=.01):
     e = np.random.default_rng(seed).normal(0, sd, N)
     e[:11] *= .1  # real scores hardly move near initialization
-    return e
+    return .5 + np.interp(np.arange(N), at, height) + e
 
 
-def rise(length, height=.4, first=20):
-    return .5 + np.interp(np.arange(N), [first - 1, first - 1 + length], [0, height])
+class Phases(unittest.TestCase):
+    def check(self, at, height, near=3, **options):
+        for seed in range(4):
+            bends = find_bends(curve(at, height, seed, **options))
+            self.assertEqual(len(bends), len(at) - 2, bends)
+            self.assertTrue(all(abs(a - b) <= near for a, b in zip(bends, at[1:-1])), bends)
 
+    def test_the_number_of_phases_comes_from_the_curve(self):
+        self.check([0, N - 1], [0, 0])
+        self.check([0, N - 1], [0, .4])
+        self.check([0, 12, 17, N - 1], [0, 0, .4, .4])
+        self.check([0, 12, 20, 40, 60, N - 1], [0, 0, .4, .2, .4, .4])
 
-class Rule(unittest.TestCase):
-    def test_slow_rise(self):
-        for seed in range(5):
-            p = phases(STEPS, rise(30) + noise(seed))
-            self.assertEqual((p["kind"], p["strong"]), ("learned", True))
-            self.assertTrue(11 <= p["start"] <= 24, p["start"])
-            self.assertTrue(40 <= p["stable"] <= 60, p["stable"])
-            self.assertEqual(sum(p["lengths"]), N)
+    def test_any_order_and_direction(self):
+        y = curve([0, 40, 60, 100, N - 1], [.4, .4, .1, .1, .3], 1)
+        self.assertEqual([p["direction"] for p in phases(STEPS, y)["parts"]], ["flat", "falling", "flat", "rising"])
 
-    def test_jump_is_not_stable_before_it_happens(self):
-        for seed in range(5):
-            p = phases(STEPS, rise(1) + noise(seed))
-            self.assertEqual(p["kind"], "learned")
-            self.assertTrue(20 <= p["stable"] <= 26, p["stable"])
+    def test_parts_cover_every_checkpoint(self):
+        p = phases(STEPS, curve([0, 12, 17, N - 1], [0, 0, .4, .4]))
+        self.assertEqual(sum(q["checkpoints"] for q in p["parts"]), N)
+        self.assertEqual([q["first"] for q in p["parts"][1:]], p["bends"])
+        self.assertAlmostEqual(p["parts"][1]["gain"], .4, delta=.05)
 
-    def test_dips_during_the_rise_are_allowed(self):
-        y = rise(30) + noise(1)
-        y[[28, 29, 36]] -= .15
-        p = phases(STEPS, y)
-        self.assertEqual(p["kind"], "learned")
-        self.assertGreater(p["stable"], 36)
+    def test_isolated_dips_are_not_phases(self):
+        y = curve([0, 12, 17, N - 1], [0, 0, .4, .4], 2)
+        clean = find_bends(y)
+        y[[50, 90, 91, 120]] -= .2
+        self.assertEqual(len(find_bends(y)), len(clean))
 
-    def test_dip_before_learning_is_not_a_start(self):
-        y = rise(10, first=40) + noise(2)
-        y[12:36] -= .2
-        self.assertGreaterEqual(phases(STEPS, y)["start"], 36)
+    def test_jumps_survive_the_dip_filter(self):
+        y = np.r_[np.zeros(20), np.ones(20)] + np.random.default_rng(0).normal(0, .01, 40)
+        self.assertLess(np.abs(without_dips(y) - y).max(), .1)
 
-    def test_falling_never_starts_and_noisier_flat_rarely_does(self):
-        self.assertEqual(phases(STEPS, rise(30, -.3) + noise(3))["kind"], "no start")
-        starts = [phases(STEPS, .5 + noise(s, .03))["start"] is not None for s in range(100)]
-        self.assertLess(np.mean(starts), .2)
+    def test_support_is_high_for_a_clear_bend(self):
+        y = curve([0, 12, 17, N - 1], [0, 0, .4, .4], 3)
+        self.assertGreater(min(support(y, find_bends(y), draws=10)), .8)
 
-    def test_lost_rise_is_not_kept(self):
-        y = rise(10) + noise(4)
-        y[100:] = .45 + noise(4)[100:]
-        self.assertEqual(phases(STEPS, y)["kind"], "not kept")
+    def test_learned_is_a_label_added_afterwards(self):
+        kind = lambda *a: phases(STEPS, curve(*a))["kind"]
+        self.assertEqual(kind([0, 12, 17, N - 1], [0, 0, .4, .4]), "learned")
+        self.assertEqual(kind([0, 12, 17, 60, 70, N - 1], [0, 0, .4, .4, -.1, -.1]), "not kept")
+        self.assertEqual(kind([0, 40, 60, N - 1], [0, 0, -.3, -.3]), "no rise")
 
-    def test_constant_beginning_needs_no_minimum(self):
-        y = np.r_[np.zeros(20), np.linspace(.01, .5, 30), np.full(N - 50, .5)] + np.r_[np.zeros(20), noise(5)[20:]]
-        self.assertEqual(phases(STEPS, y)["kind"], "learned")
-
-    def test_trend(self):
-        self.assertGreater(trend(np.arange(10.)), 3)
-        self.assertEqual(trend(np.ones(10)), 0)
-        self.assertLess(trend(np.arange(10.), 4.), trend(np.arange(10.)))
+    def test_constant_score(self):
+        self.assertEqual(phases(STEPS, np.full(N, .5))["kind"], "no rise")
 
 
 if __name__ == "__main__":

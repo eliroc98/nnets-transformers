@@ -1,6 +1,6 @@
 # Phases-first plan
 
-Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: step 1 done, with rule version 3; step 2 not started.** Keep this file updated: tick a step when it is finished and add its result below.
+Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: step 1 done, with rule version 5; step 2 not started.** Keep this file updated: tick a step when it is finished and add its result below.
 
 ## Question
 Can the graph topology and hub metrics describe training? A clear "no" is also a finding.
@@ -11,13 +11,12 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 ## Fixed choices
 - **Configuration:** `mean/noising/global-valid-position-mean-v1`, threshold 0.9, P(correct); 5 tasks and 10 Pythia sizes. The six degraded 12B checkpoints stay out.
 - **Phases use the score only,** never a graph metric; otherwise metrics would differ between phases by construction.
-- **Rule** (`src/nnets_transformer/phases/rule.py`, version 3, from the user's decisions of 29 December 2026). No fixed heights or percentages:
-  - **Flat beginning:** the 10 checkpoints up to step 256.
-  - **Start of learning:** the first checkpoint above the flat beginning from which the score is significantly rising (Mann-Kendall trend test, 1% level, from the beginning of training to 15 checkpoints ahead). Dips are allowed.
-  - **End of learning:** the first checkpoint that looks like the ones after it, with no significant trend over the next 10, 20 or 40 checkpoints (5% level each).
-  - **Learned:** the median score from the start on, and the final score, are above the flat beginning.
-  - The tests allow for neighbouring checkpoints being similar, measured on the last 60 checkpoints.
-- **Strong rise:** the median rises by at least 0.1. Only a label, reported next to "learned". It was chosen after looking at the score curves, but before looking at any graph metric by phase.
+- **Phases** (`src/nnets_transformer/phases/rule.py`, version 5). No fixed number, order, direction or names, as the user asked on 29 December 2026:
+  - A phase is a stretch where the score changes at a steady rate. Connected straight lines are fitted to the whole curve, over checkpoints; a cut is a bend.
+  - Any number of bends up to 12 is tried. Each must improve the fit by 15 (twice the log-likelihood ratio, reduced for similar neighbouring checkpoints).
+  - Brief dips are ignored, and a phase lasts at least 3 checkpoints.
+  - **Support:** how often a cut returns, within 2 checkpoints, in 40 refits on a random 90% of the checkpoints. At least 80% counts as well supported.
+- **Descriptions come afterwards:** direction, gain and rate of each phase. **Learned** (the user's rule): the median score from the first rising phase on, and the final score, are above the checkpoints up to step 256 (1% level). **Strong:** that median rises by at least 0.1.
 
 ## Steps
 - [x] **1. Feasibility:** checkpoints per phase in the 50 settings.
@@ -34,30 +33,30 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 |---|---|
 | Learned, strong rise | 33 |
 | Learned, weak rise | 13 (all 10 of SVA; 14M gendered pronoun, 31M induction, 70M IOI) |
-| Starts, but does not stay above | 1 (31M greater-than) |
-| Never starts | 3 (14M and 31M IOI, 14M greater-than) |
+| Not kept | 3 (14M and 31M IOI, which fall below chance level; 31M greater-than) |
+| No rise | 1 (14M greater-than) |
 
-- **Checkpoints, median of the 46 learned:** 11 flat, 13.5 rising, 127 stable. At least 5 rising in 36 of 46 (25 of the 33 strong ones).
-- **Start:** between steps 512 and 4,000, except 70M IOI (9,000). IOI starts last in every model that learns it.
-- **Which settings are learned hardly depends on the choices:** 45 or 46 in every variant tried.
-- **The end is less certain than the start.** It is the point where change is no longer detectable, so it depends on the windows and level: a 1% level moves it by more than 5 checkpoints in 13 of 46 settings, and leaving out the 40-checkpoint window does so in 23. Slow, noisy rises are called stable too early.
-- **False starts:** about 10% on simulated scores that never rise but become noisier after the first checkpoints. Version 2 had 15% to 98% on the same kind of data.
-- **Limits:** the flat phase is nearly all unevenly spaced checkpoints close to initialization, and starts of different tasks are only a few checkpoints apart.
+- **Number of phases:** 2 in 2 settings, 3 in 15, 4 in 21, 5 in 8, 6 in 4.
+- **Support:** 102 of 147 cuts are well supported; 23 return in less than half of the refits. The early cuts are firm (median 100% for the first two), later ones less so (median 63%).
+- **Choices of the method:** the 102 well-supported cuts are found again in 98 to 102 cases when the evidence level, the shortest phase or the dip filter changes, and in 96 when training after step 100,000 is left out. The number of phases does change, in 8 to 19 of the 50 settings.
+- **The time axis matters:** fitted over training steps instead of checkpoints, 78 of the 102 return. On that axis everything before step 1,000 is nearly one point, so the earliest cuts disappear or move.
+- **Simulated curves** (0 to 4 bends, 50 per case): the number is right in 90% to 97% of cases and a cut is invented in 1% to 7%. It is worse, 80% and 15%, when noise is three times larger early in training. In noisy curves about 20% of the bends are missed.
+- **Smooth bends** are approximated by a few lines, so a cut there is a summary, not an event.
 
-Earlier versions: 1 (10% to 90% of the gain; one late dip could move the end by tens of thousands of steps) in `feasibility_rule1.csv`; 2 (5 checkpoints above the flat limit, a minimum rise of 0.01, end at 90%) in `feasibility_rule2.csv`.
+Earlier versions, in `artifacts/phases-first-20261229/` (main checkout): 1 (10% to 90% of the gain), 2 (fixed minimum rise, end at 90%), 3 (trend test for the start, stability test for the end), 4 (steep, slow, late in a fixed order). All imposed a recipe; 3 also called slow, noisy rises finished too early.
 
 ## Why controls, and proposed step 2 (not yet agreed)
-Almost everything in a network changes early in training, so a metric that differs between the flat and the stable phase may only show that the model is no longer untrained. A control is a case where that general change happens but learning of the task does not.
+Almost everything in a network changes early in training, so a metric that differs between an early and a late phase may only show that the model is no longer untrained. A control is a case where that general change happens but learning of the task does not.
 
-1. **Main control, tasks of the same model.** All tasks share the same weights at every checkpoint, but each has its own graph and its own start. In 1B, induction starts at step 512 and IOI at 3,000. In between, a metric that follows learning should already move in the induction graph and not yet in the IOI graph. One that follows training in general moves in both.
+1. **Main control, tasks of the same model.** All tasks share the same weights at every checkpoint, but each has its own graph and its own start. In 1B, induction starts to rise at step 512 and IOI at 1,000 to 2,000, reaching most of its gain by 5,000. In between, a metric that follows learning should already move in the induction graph and not yet in the IOI graph. One that follows training in general moves in both.
 2. **Most useful pairs:** IOI against the other tasks. Most other starts are too close together to tell apart.
-3. Compare flat with stable in the learned settings, and describe the rise where it has at least 5 checkpoints. Report strong and weak rises separately.
+3. Compare consecutive phases across well-supported cuts, in the learned settings, where both have at least 5 checkpoints. Report strong and weak rises separately. To revisit now that the number of phases varies.
 4. Settings that never learn are too few (4, all 31M or smaller) to be the only control.
 
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
 
-- [x] **When is each task learned?** Phases of every model, and the score curve behind them.
+- [x] **Which phases does each score curve have?** Phases of every model, the fitted lines and the support of each cut.
 - [ ] **What does the graph do in each phase?** After step 3.
 - [ ] **Do the same components stay hubs?** After step 4.
 - [ ] **Does it hold elsewhere?** After step 5.
@@ -73,6 +72,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases -v
 ```
 
 ## Log
+- **29 December 2026, rule version 5:** the curve decides the number of phases; support for each cut; results in `settings.csv` and `phases.csv`. Log `logs/phases-feasibility/20261229T113732-cafeca5d90/`.
 - **29 December 2026, rule version 3:** trend-based start, stability-based end, no minimum rise; debug mode. Log `logs/phases-feasibility/20261229T112413-955587dbde/`.
 - **29 December 2026, rule version 2:** significance-based start; feasibility repeated, dashboard and tests updated. Log `logs/phases-feasibility/20261229T111643-ca78a4c8e9/`.
 - **29 December 2026:** branch, rule version 1, tests, feasibility check and first dashboard page. Results: `artifacts/phases-first-20261229/feasibility_rule1.csv` in the main checkout; log `logs/phases-feasibility/20261229T110614-3dfe9639aa/`.
