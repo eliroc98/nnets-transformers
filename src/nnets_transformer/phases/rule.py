@@ -123,14 +123,31 @@ def find_bends(score, evidence=EVIDENCE, shortest=SHORTEST, dips=False, time=Non
     return min(Lines(y, shortest, time=time).path(), key=cost)[0]
 
 
-def support(score, bends, draws=40, keep=.9, near=2, **options):
-    """Share of refits on a random 90% of the checkpoints that put a bend within `near` checkpoints of each bend."""
-    score, rng, hits = np.asarray(score, float), np.random.default_rng(0), np.zeros(len(bends))
-    for _ in range(draws if bends else 0):
+def refits(score, draws=40, keep=.9, **options):
+    """Bends found again on random 90% subsets of the checkpoints, as indices of the full curve; one list per draw."""
+    score, rng, out = np.asarray(score, float), np.random.default_rng(0), []
+    for _ in range(draws):
         kept = np.sort(rng.choice(len(score), int(keep * len(score)), replace=False))
-        found = kept[find_bends(score[kept], **options)]
-        hits += [bool(len(found)) and np.abs(found - b).min() <= near for b in bends]
-    return (hits / draws).tolist()
+        out.append([int(kept[b]) for b in find_bends(score[kept], **options)])
+    return out
+
+
+def support(bends, again, near=2):
+    """Share of `again` (from refits) with a bend within `near` checkpoints of each bend."""
+    return [float(np.mean([any(abs(k - b) <= near for k in found) for found in again])) for b in bends]
+
+
+def fate(bends, again, near=2):
+    """For each bend, the shares of refits where it returns, where another bend takes its place between the
+    neighbouring cuts (moves), and where there is none (vanishes)."""
+    out = []
+    for i, b in enumerate(bends):
+        low = bends[i - 1] + near if i else 0
+        high = bends[i + 1] - near if i + 1 < len(bends) else np.inf
+        same = np.array([any(abs(k - b) <= near for k in found) for found in again])
+        other = np.array([any(low < k < high for k in found) for found in again]) & ~same
+        out.append(dict(returns=float(same.mean()), moves=float(other.mean()), vanishes=float((~same & ~other).mean())))
+    return out
 
 
 def describe(score, bends, alpha=.05):

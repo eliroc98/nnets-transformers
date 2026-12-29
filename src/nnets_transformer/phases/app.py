@@ -5,7 +5,8 @@ import math
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
-from .rule import phases, support
+from .rule import phases, refits, support
+from .uncertain import content
 
 FLAT, RISING, FALLING, FASTEST = (185, 188, 200), (217, 72, 15), (29, 43, 216), .15
 TASKS = {"induction": "Induction", "ioi": "IOI", "greater_than": "Greater-than", "sva": "SVA",
@@ -68,7 +69,7 @@ def curve(setting, p, shares):
     return figure
 
 
-def build(settings):
+def build(settings, cuts):
     app = Dash(__name__, title="Training phases")
     tasks = list(dict.fromkeys(s["task"] for s in settings))
     setting = {(s["task"], s["model"]): s for s in settings}
@@ -80,14 +81,14 @@ def build(settings):
 
     @lru_cache(None)
     def shares(task, model):
-        return support(setting[task, model]["frame"].score, found(task, model)["bends"])
+        return support(found(task, model)["bends"], refits(setting[task, model]["frame"].score))
 
     ramp = lambda c: "linear-gradient(90deg, {})".format(", ".join(
         "rgb({},{},{})".format(*(round(255 + (v - 255) * k) for v in c)) for k in (.25, 1)))
     key = lambda text, fill: html.Span([html.I(style=dict(background=fill, display="inline-block", width=36, height=14,
                                                           marginRight=6, verticalAlign="middle")), text], style=dict(marginRight=18))
-    app.layout = html.Main([
-        html.H1("Which phases does each score curve have?", style=dict(fontSize=32, margin="0 0 8px")),
+    first = html.Div([
+        html.H1("Which phases does each score curve have?", style=dict(fontSize=32, margin="20px 0 8px")),
         html.P("Each phase is a stretch where P(correct) changes at a steady rate. The curve alone decides how many there are and "
                "where they are cut. No graph metric is used."),
         html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220))],
@@ -96,7 +97,10 @@ def build(settings):
                   key("falling, slow to fast", ramp(FALLING))]), dcc.Graph(id="overview", config=dict(displayModeBar=False)),
         html.H2(id="title", style=dict(fontSize=22)), html.Div(id="note"), dcc.Graph(id="curve", config=dict(displayModeBar=False)),
         html.P("Select a bar to see that model. Percentages: how often a cut returns when a random 10% of checkpoints is left out; "
-               "dotted cuts return in less than 80%.", style=dict(color="#5c5f6b"))],
+               "dotted cuts return in less than 80%.", style=dict(color="#5c5f6b"))])
+    app.layout = html.Main([dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
+                                      dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain")],
+                                     id="tab", value="phases", persistence=True)],
         style=dict(maxWidth=1100, margin="auto", padding=24, fontFamily=FONT["family"], color=FONT["color"]))
 
     @app.callback(Output("overview", "figure"), Input("task", "value"))
@@ -113,4 +117,8 @@ def build(settings):
         note = [html.B(f"{p['kind'].capitalize()}, {len(p['parts'])} phases."),
                 html.Ol([html.Li(words(q, steps)) for q in p["parts"]], style=dict(margin="6px 0"))]
         return curve(s, p, shares(task, s["model"])), f"{TASKS.get(task, task)}, {s['model']}", note
+
+    @app.callback(Output("uncertain", "children"), Input("tab", "value"))
+    def _uncertain(tab):
+        return content(cuts, settings, TASKS, FONT) if tab == "uncertain" else None
     return app

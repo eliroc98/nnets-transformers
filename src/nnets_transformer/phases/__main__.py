@@ -1,20 +1,21 @@
 """python -m nnets_transformer.phases feasibility --exports DIR --output DIR
-python -m nnets_transformer.phases serve --exports DIR [--port 8060] [--no-debug]
+python -m nnets_transformer.phases serve --exports DIR [--results DIR] [--port 8060] [--no-debug]
 
 serve reloads itself, and the open page, whenever a file of this package changes."""
 import argparse
+import json
 from pathlib import Path
 import traceback
 
 from nnets_transformer.observability import Job
 
 
-def page(exports):
+def page(exports, cuts):
     """The dashboard, or a page with the error, so that a mistake in an edited file does not stop the server."""
     try:
         from . import data
         from .app import build
-        return build(data.load(exports))
+        return build(data.load(exports), cuts)
     except Exception:
         from dash import Dash, html
         message = traceback.format_exc()
@@ -35,12 +36,15 @@ def main(argv=None):
     sub.choices["serve"].add_argument("--port", type=int, default=8060)
     sub.choices["serve"].add_argument("--debug", action=argparse.BooleanOptionalAction, default=True,
                                       help="reload on code changes and show errors in the page")
+    sub.choices["serve"].add_argument("--results", help="output folder of the feasibility command")
     args = parser.parse_args(argv)
     with Job(f"phases-{args.command}", root=args.log_root, artifact_root=getattr(args, "output", None)) as job:
         if args.command == "serve":
             job.stage("serve")
+            results = args.results or Path(args.exports).parents[1] / "artifacts/phases-first-20261229"
+            cuts = Path(results) / "cuts.json"
             files = [str(f) for f in Path(__file__).parent.glob("*.py")]
-            page(args.exports).run(host="127.0.0.1", port=args.port, debug=args.debug, extra_files=files if args.debug else None)
+            page(args.exports, cuts).run(host="127.0.0.1", port=args.port, debug=args.debug, extra_files=files if args.debug else None)
             return
         from . import data
         job.stage("load")
@@ -49,7 +53,9 @@ def main(argv=None):
         from .feasibility import tables
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
-        for name, table in zip(("settings", "phases"), tables(settings)):
+        *found, cuts = tables(settings)
+        (output / "cuts.json").write_text(json.dumps(cuts))
+        for name, table in zip(("settings", "phases"), found):
             table.to_csv(output / f"{name}.csv", index=False)
             print(f"{len(table)} rows written to {output / f'{name}.csv'}")
 
