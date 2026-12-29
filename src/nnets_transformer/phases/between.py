@@ -1,7 +1,8 @@
 """How alike are graphs in the same kind of phase, and in different kinds?
 
-Model size changes the graph most, so only settings of the same size are compared (always different tasks). The extra distance
-between two kinds is their distance minus the average distance inside each: 0 means that they cannot be told apart."""
+Pairs of phases are compared within one selection of settings: one setting, all sizes of a task, all tasks of a size, or all. Pairs
+always come from different settings, except in a single setting. The extra distance between two kinds is their distance minus the
+average distance inside each: 0 means that they cannot be told apart."""
 import numpy as np
 import pandas as pd
 
@@ -10,30 +11,24 @@ from .graph import GROUPS, KINDS, block, own, pooled, shape
 TRANSITION = "Transition"
 
 
-def distances(shapes, inside):
-    """One row per pair of phases from different tasks of one size: kinds a <= b (indices) and the distance per metric group."""
-    rows = []
-    for model, items in shapes.items():
-        for i, (task, kind, one) in enumerate(items):
-            for other_task, other_kind, other in items[i + 1:]:
-                if task != other_task:
-                    apart = np.abs(one - other).mean(0)
-                    rows.append((model, *sorted((KINDS.index(kind), KINDS.index(other_kind))), *(apart[at].mean() for at in inside.values())))
-    return pd.DataFrame(rows, columns=["model", "a", "b", *inside])
+def apart(shapes, inside):
+    """(metric groups, phases, phases) distances between all phases."""
+    shapes = np.array(shapes)
+    each = np.array([np.abs(shapes - s).mean(1) for s in shapes])
+    return np.array([each[:, :, at].mean(2) for at in inside.values()])
 
 
-def grid(pairs, group):
-    """Kinds x kinds mean distance (nan where there is no pair)."""
-    total, count = np.zeros((2, len(KINDS), len(KINDS)))
-    np.add.at(total, (pairs.a, pairs.b), pairs[group])
-    np.add.at(count, (pairs.a, pairs.b), 1)
-    mean = np.divide(total, count, out=np.full_like(total, np.nan), where=count > 0)
-    return np.where(np.isnan(mean), mean.T, mean)
+def grid(distance, kinds, use, weight=None):
+    """(groups, kinds, kinds) mean distance over the pairs in `use`, nan where there is none, and the sum of their weights."""
+    member = (np.asarray(kinds)[:, None] == np.arange(len(KINDS))) * (1. if weight is None else weight[:, None])
+    count = member.T @ use @ member
+    total = member.T @ (distance * use) @ member
+    return np.divide(total, count, out=np.full_like(total, np.nan), where=count > 0), count
 
 
 def extra(mean):
-    inside = np.diag(mean)
-    return mean - (inside[:, None] + inside[None]) / 2
+    inside = np.diagonal(mean, axis1=-2, axis2=-1)
+    return mean - (inside[..., :, None] + inside[..., None, :]) / 2
 
 
 def components(points, count=4):
@@ -70,44 +65,68 @@ def checkpoints(metrics, names, found, labels, steps, count=4):
     return pd.concat(rows, ignore_index=True).assign(**{f"c{i + 1}": v for i, v in enumerate(place.T)}), share
 
 
-def tables(metrics, names, found, labels, steps, unit, swaps=60, draws=500, seed=0):
-    """(distances and extra distances per metric group and pair of kinds, components of all phases, share of variation in each).
-    `swapped`: the extra distance when every task is given the phases of another task of the same model."""
+def selections(keys):
+    """(aggregation, model, task, its settings) of everything the page can show; "" where all are taken."""
+    models, tasks = (list(dict.fromkeys(k[i] for k in keys)) for i in (1, 0))
+    yield from (("none", m, t, [(t, m)]) for t, m in keys)
+    yield from (("sizes", "", t, [k for k in keys if k[0] == t]) for t in tasks)
+    yield from (("tasks", m, "", [k for k in keys if k[1] == m]) for m in models)
+    yield "both", "", "", list(keys)
+
+
+def tables(metrics, names, found, labels, steps, unit, draws=300, seed=0):
+    """(distances and extra distances per selection, metric group and pair of kinds; components of all phases; share of variation in each).
+    In a single setting a kind is compared with itself by its first and second half (nan below 4 checkpoints). `swapped`: the extra
+    distance when every task is given the phases of another task of the same model, averaged over the other tasks.
+    `low`, `high`: 95% interval from drawing whole sizes again, or tasks if there is one size."""
     rng, use = np.random.default_rng(seed), np.isfinite(unit)
     inside = {g: np.array([g == GROUPS[0] or block(n) == g for n, u in zip(names, use) if u]) for g in GROUPS}
-    models = list(dict.fromkeys(m for _, m in metrics))
-    tasks = {m: [t for t, k in metrics if k == m] for m in models}
+    keys = list(metrics)
+    tasks = {m: [t for t, k in keys if k == m] for m in dict.fromkeys(m for _, m in keys)}
 
-    def cut(task, phases_of, model):
-        values, key = metrics[task, model][:, use] / unit[use], (phases_of, model)
-        return [(task, kind, shape(v)[::4], at) for kind, v, at in pooled(values, found[key], labels[key])]
+    def phases(shift):
+        """Every setting cut by the phases of the task `shift` places further on: (setting, kind, shape, halves, where) and distances."""
+        items = []
+        for task, model in keys:
+            given = tasks[model][(tasks[model].index(task) + shift) % len(tasks[model])], model
+            for kind, v, at in pooled(metrics[task, model][:, use] / unit[use], found[given], labels[given]):
+                half = np.abs(shape(v[:len(v) // 2]) - shape(v[len(v) // 2:])).mean(0) if len(v) >= 4 else np.full(v.shape[1], np.nan)
+                items.append(((task, model), KINDS.index(kind), shape(v)[::4], [half[at_].mean() for at_ in inside.values()], at))
+        return items, apart([v[2] for v in items], inside)
 
-    every = {(m, t, u): cut(t, u, m) for m in models for t in tasks[m] for u in tasks[m]}
-    real = {m: [v for t in tasks[m] for v in every[m, t, t]] for m in models}
-    pairs = distances({m: [v[:3] for v in items] for m, items in real.items()}, inside)
-    null = []
-    for _ in range(swaps):
-        given = {}
-        for m in models:
-            order = rng.permutation(len(tasks[m]))
-            while len(order) > 1 and (order == np.arange(len(order))).any():
-                order = rng.permutation(len(tasks[m]))
-            given[m] = [v[:3] for t, i in zip(tasks[m], order) for v in every[m, t, tasks[m][i]]]
-        other = distances(given, inside)
-        null.append([extra(grid(other, g)) for g in GROUPS])
-    by_model, again = {m: d for m, d in pairs.groupby("model")}, []
-    for _ in range(draws):  # whole sizes are drawn again
-        some = pd.concat([by_model[m] for m in rng.choice(list(by_model), len(by_model))])
-        again.append([extra(grid(some, g)) for g in GROUPS])
-    low, high = np.nanquantile(again, [.025, .975], axis=0)
-    swapped, count, rows = np.nanmean(null, axis=0), pairs.groupby(["a", "b"]).size(), []
-    for i, g in enumerate(GROUPS):
-        mean = grid(pairs, g)
-        apart = extra(mean)
-        rows += [dict(group=g, a=KINDS[a], b=KINDS[b], distance=mean[a, b], extra=apart[a, b], low=low[i, a, b], high=high[i, a, b],
-                      swapped=swapped[i, a, b], pairs=int(count.get((min(a, b), max(a, b)), 0))) for a in range(len(KINDS)) for b in range(len(KINDS))]
-    points = [(m, *v) for m in models for v in real[m]]
-    place, share = components(np.array([p[3] for p in points]))
-    where = [", ".join(f"{steps[t, m][a]:,} to {steps[t, m][b]:,}" for a, b in at) for m, t, _, _, at in points]
-    return pd.DataFrame(rows), pd.DataFrame(dict(kind=[p[2] for p in points], task=[p[1] for p in points], model=[p[0] for p in points],
+    def compare(items, distance, chosen, weights=None):
+        """Mean distances of one selection."""
+        at = np.flatnonzero([v[0] in chosen for v in items])
+        kinds, owner = np.array([items[i][1] for i in at]), np.array([chosen.index(items[i][0]) for i in at])
+        d = distance[:, at[:, None], at]
+        if len(chosen) > 1:
+            pairs = (owner[:, None] != owner[None]).astype(float)
+            return grid(d, kinds, pairs) if weights is None else [grid(d, kinds, pairs, w[owner])[0] for w in weights]
+        d[:, np.arange(len(at)), np.arange(len(at))] = np.array([items[i][3] for i in at]).T
+        return grid(d, kinds, np.ones((len(at), len(at))))
+
+    real = phases(0)
+    others = [phases(k) for k in range(1, max(map(len, tasks.values())))]
+    rows = []
+    for how, model, task, chosen in selections(keys):
+        mean, count = compare(*real, chosen)
+        more = extra(mean)
+        swapped = np.array([extra(compare(*o, chosen)[0]) for o in others])
+        have = np.isfinite(swapped).sum(0)
+        swapped = np.divide(np.nansum(swapped, 0), have, out=np.full(mean.shape, np.nan), where=have > 0)
+        low = high = np.full(mean.shape, np.nan)
+        if len(chosen) > 1:
+            unit_of = np.unique([k[0] if how == "tasks" else k[1] for k in chosen], return_inverse=True)[1]
+            size = unit_of.max() + 1
+            again = np.array(compare(*real, chosen, [np.bincount(rng.integers(size, size=size), minlength=size)[unit_of].astype(float) for _ in range(draws)]))
+            again = np.array([extra(a) for a in again])
+            low, high = (np.where(np.isfinite(again).mean(0) > .5, np.nanquantile(np.where(np.isfinite(again).any(0), again, 0), q, axis=0), np.nan) for q in (.025, .975))
+        half = 1 + (np.eye(len(KINDS)) if len(chosen) > 1 else 0)  # pairs of one kind are counted twice
+        rows += [dict(over=how, model=model, task=task, group=g, a=KINDS[a], b=KINDS[b], distance=mean[i, a, b], extra=more[i, a, b], low=low[i, a, b],
+                      high=high[i, a, b], swapped=swapped[i, a, b], pairs=int(count[a, b] / half[a, b] if len(chosen) > 1 else count[a, b]))
+                 for i, g in enumerate(GROUPS) for a in range(len(KINDS)) for b in range(len(KINDS))]
+    items = real[0]
+    place, share = components(np.array([v[2] for v in items]))
+    where = [", ".join(f"{steps[k][a]:,} to {steps[k][b]:,}" for a, b in at) for k, _, _, _, at in items]
+    return pd.DataFrame(rows), pd.DataFrame(dict(kind=[KINDS[v[1]] for v in items], task=[v[0][0] for v in items], model=[v[0][1] for v in items],
                                                  steps=where, **{f"c{i + 1}": v for i, v in enumerate(place.T)})), share

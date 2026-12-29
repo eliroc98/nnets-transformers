@@ -9,6 +9,7 @@ import pandas as pd
 
 from nnets_transformer.analysis.graphs import centralities
 from nnets_transformer.phases.chance import METRICS, allowed, measure
+from nnets_transformer.phases.between_page import majority
 from nnets_transformer.phases.between import checkpoints, tables
 from nnets_transformer.phases import graph_page
 from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, size_free, spread, wasserstein
@@ -111,13 +112,24 @@ class Graph(unittest.TestCase):
             for t in "abc":
                 metrics[t, m] = rng.normal(size=(120, 2)) + 5 * size + np.r_[np.zeros(40), np.full(80, 3)][:, None]
         every = lambda v: {k: v for k in metrics}
-        table, places, _ = tables(metrics, names, every(phases), every(labels), every(np.arange(120)), np.ones(2), swaps=3, draws=20)
-        d = table[table.group == "All metrics"].set_index(["a", "b"])
-        self.assertAlmostEqual(d.extra["Start", "Plateau"], 3 - d.distance["Start", "Start"], delta=.3)
-        self.assertLess(abs(d.extra["Slow rise", "Plateau"]), .08)
-        self.assertAlmostEqual(d.swapped["Start", "Plateau"], d.extra["Start", "Plateau"], delta=.1)
-        self.assertEqual((len(places), d.pairs["Start", "Start"], d.pairs["Start", "Plateau"]), (27, 9, 18))
-        self.assertTrue(np.isnan(d.distance["Fall", "Fall"]))
+        table, places, _ = tables(metrics, names, every(phases), every(labels), every(np.arange(120)), np.ones(2), draws=20)
+        table = table[table.group == "All metrics"].set_index(["over", "model", "task", "a", "b"]).sort_index()
+        self.assertEqual((len(places), len(table)), (27, (9 + 3 + 3 + 1) * 25))
+        for where, near in ((("tasks", "m1", ""), .25), (("none", "m2", "b"), .4)):  # halves of a phase are noisier
+            d = table.loc[where]
+            self.assertAlmostEqual(d.extra["Start", "Plateau"], 3 - d.distance["Start", "Start"], delta=.5)
+            self.assertLess(abs(d.extra["Slow rise", "Plateau"]), near)
+            self.assertAlmostEqual(d.swapped["Start", "Plateau"], d.extra["Start", "Plateau"], delta=.4)
+            self.assertTrue(np.isnan(d.distance["Fall", "Fall"]))
+        self.assertAlmostEqual(table.distance["sizes", "", "a", "Start", "Start"], 20 / 3, delta=.4)  # sizes are 5, 5 and 10 apart
+        self.assertAlmostEqual(table.distance["both", "", "", "Start", "Start"], (27 * 20 / 3 + 9 * .25) / 36, delta=.4)
+        self.assertEqual([table.pairs[w] for w in (("tasks", "m1", "", "Start", "Start"), ("tasks", "m1", "", "Start", "Plateau"), ("both", "", "", "Start", "Start"))], [3, 6, 36])
+
+    def test_path_takes_the_colour_of_the_majority(self):
+        kinds = pd.DataFrame(dict(step=[0, 0, 0, 1, 1, 1, 2, 2, 2], kind=["Start"] * 5 + ["Fast rise"] + ["Fast rise", "Fast rise", "Start"]))
+        self.assertEqual(majority(kinds, [0, 1, 2], False), [("Start", 1), ("Start", 2 / 3), ("Fast rise", 2 / 3)])
+        one = pd.DataFrame(dict(step=range(7), kind=["Start"] * 3 + ["Fast rise"] * 4))
+        self.assertEqual([k for k, _ in majority(one, range(7), True)], ["Start"] * 3 + ["Fast rise"] * 4)
 
     def test_checkpoints_ignore_the_phase(self):
         rng = np.random.default_rng(0)
