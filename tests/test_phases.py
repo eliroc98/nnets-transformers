@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from nnets_transformer.phases.rule import fate, find_bends, phases, refits, stretches, support, transitions, without_dips
+from nnets_transformer.phases.rule import describe, fate, find_bends, phases, refits, stretches, support, transitions, without_dips
 
 STEPS = np.r_[0, 2 ** np.arange(10), np.arange(1, 144) * 1000]
 N = len(STEPS)
@@ -63,8 +63,8 @@ class Phases(unittest.TestCase):
         self.assertTrue(40 <= cuts[1]["first"] < 50 < cuts[1]["end"] <= 59)
         self.assertEqual(stretches(cuts, 120), [(0, 10), (10, cuts[1]["first"]), (cuts[1]["end"], 119)])
 
-    def test_overlapping_zones_become_one(self):
-        again = [[30 + 3 * k, 60] for k in range(8)] + [[30, 45 + 3 * k] for k in range(8)]
+    def test_overlapping_zones_become_one(self):  # one bend per refit, so nothing shows that there are two
+        again = [[30 + 2 * k] for k in range(16)]
         cuts = [c for c in transitions([30, 60], again) if c["kind"] == "zone"]
         self.assertLessEqual(len(cuts), 1)
 
@@ -85,6 +85,30 @@ class LocalNoise(unittest.TestCase):
             noise = np.random.default_rng(seed).normal(size=154) * np.where(x < 12, .0001, .025)
             bends = find_bends(np.interp(x, [0, 11, 15, 33, 153], [.5, .5, .37, .31, .31]) + noise)
             self.assertTrue(any(abs(b - 11) <= 2 for b in bends), bends)
+
+    def test_a_curved_rise_does_not_hide_the_slowdown_after_it(self):
+        x, found = np.arange(154.), []
+        for seed in range(6):
+            y = np.interp(x, [0, 11, 12, 13, 14, 15, 40, 153], [.5, .5, .74, .85, .88, .9, .96, .97])
+            y = y + np.random.default_rng(seed).normal(size=154) * np.where(x < 11, .0004, np.interp(x, [11, 40, 153], [.01, .007, .004]))
+            found.append(any(20 <= b <= 60 for b in find_bends(y)))
+        self.assertGreaterEqual(sum(found), 5)
+
+    def test_the_fit_stays_within_the_observed_scores(self):
+        y = curve([0, 11, 13, N - 1], [0, 0, .49, .49], 1, .003)
+        line = describe(y, [11, 14, 17])[1]
+        self.assertTrue(y.min() - 1e-9 <= line.min() and line.max() <= y.max() + 1e-9)
+
+    def test_small_changes_are_flat(self):
+        y = curve([0, 12, 17, N - 1], [0, 0, .4, .43], 0, .002)
+        self.assertEqual([p["direction"] for p in describe(y, [12, 17])[0]], ["flat", "rising", "flat"])
+        self.assertEqual(describe(y, [12, 17], small=0)[0][-1]["direction"], "rising")
+
+    def test_overlapping_zones_with_two_bends_keep_the_phase_between(self):
+        again = [[10, 30 + 2 * (k % 10), 70 - 2 * (k % 10)] for k in range(40)]
+        cuts = [c for c in transitions([10, 41, 59], again) if c["kind"] == "zone"]
+        self.assertEqual(len(cuts), 2)
+        self.assertGreaterEqual(cuts[1]["first"] - cuts[0]["end"], 5)
 
 
 if __name__ == "__main__":

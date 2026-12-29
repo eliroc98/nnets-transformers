@@ -60,6 +60,10 @@ def build(settings, folder, tasks, position, font):
         series = {k: d.reset_index(drop=True) for k, d in pd.read_parquet(folder / "graph_series.parquet").groupby(["task", "model"])}
         return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_gaps.parquet"), json.loads((folder / "graph_similarity.json").read_text())
 
+    def dips():
+        path = folder / "dips.csv"
+        return {(r.task, r.model): r for r in pd.read_csv(path).itertuples()} if path.exists() else {}
+
     def saved():
         last = folder / "graph_similarity.json"  # written last
         return read(last.stat().st_mtime) if last.exists() else None
@@ -78,7 +82,7 @@ def build(settings, folder, tasks, position, font):
 
     def scores(model):
         series, table, _, _ = saved()
-        figure = columns(200, 28)
+        figure, low = columns(200, 28), dips()
         for c, task in enumerate(order_task, 1):
             d = series[task, model]
             found = parts(table, task, model)
@@ -88,6 +92,10 @@ def build(settings, folder, tasks, position, font):
             # the curve comes first: plotly leaves out rectangles of a panel that is still empty
             figure.add_scatter(x=[position(v) for v in d.step], y=d.score, line=dict(color=INK, width=1.5), customdata=list(zip(d.step, says)),
                                hovertemplate="step %{customdata[0]:,}<br>P(correct) %{y:.3f}<br>%{customdata[1]}<extra></extra>", row=1, col=c)
+            if (task, model) in low:
+                r = low[task, model]
+                figure.add_scatter(x=[position(r.step)], y=[r.score - .05], mode="markers", marker=dict(symbol="triangle-up", size=10, color=INK),
+                                   hovertemplate=f"brief dip at step {r.step:,}<br>P(correct) {r.score:.3f}, {r.start:.3f} before<extra></extra>", row=1, col=c)
             for a, b, fill, strength, name, _ in bands:
                 a, b = position(a), position(b)
                 figure.add_vrect(x0=a, x1=b, fillcolor=fill, opacity=strength, line_width=0, layer="below", row=1, col=c)
@@ -228,7 +236,7 @@ def build(settings, folder, tasks, position, font):
                "phases come from P(correct) alone and are numbered in order. The colour says what the score does in them."),
         html.Div([dcc.Dropdown(order_size, "pythia-1b", id="g-model", clearable=False, style=dict(width=180)),
                   html.Div([key(k) for k in [*KINDS, "Transition"]])], style=line),
-        html.P("Start: the beginning, while the score has hardly changed. Fast rise: more than 3.3% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge. A solid line is a cut that passed the robustness checks, a dashed one did not pass all of them.", style=dict(color=SOFT)),
+        html.P("Start: the beginning, while the score has hardly changed. Fast rise: more than 3.3% of the setting's whole score range per checkpoint. After it: slow rise, plateau or fall. A phase that changes by less than 10% of that range is a plateau. A black triangle marks a brief dip just before the fast rise; it lasts one or two checkpoints, too few for a phase. Transition (?): the pace changes here but the exact step is uncertain, so these checkpoints are in no ridge. A solid line is a cut that passed the robustness checks, a dashed one did not pass all of them.", style=dict(color=SOFT)),
         html.P("The five tasks share one scale per metric, shown under its name; it covers the middle 96% of each phase. Every ridge has the same height. "
                "Left is low, right is high, and a filled dot marks the median. Phases with fewer than 5 checkpoints show one open circle per checkpoint and no ridge. "
                "Arrows on the right: how far the distribution moved from the phase before (Wasserstein distance), up or down; darker is further. 1 is one standard deviation of that metric over all settings and phases. Turnover before step 1,000 is not comparable with later, because those checkpoints are much closer together.",

@@ -107,7 +107,7 @@ def build(settings, cuts):
     first = html.Div([
         html.H1("Which phases does each score curve have?", style=dict(fontSize=32, margin="20px 0 8px")),
         html.P("Each phase is a stretch where P(correct) changes at a steady rate. The curve alone decides how many there are and "
-               "where they are cut. No graph metric is used."),
+               "where they are cut. Flat: no significant change, or less than 10% of the curve's range. No graph metric is used."),
         html.Div([dcc.Dropdown({t: TASKS.get(t, t) for t in tasks}, tasks[0], id="task", clearable=False, style=dict(width=220))],
                  style=dict(display="flex", gap=12, flexWrap="wrap", margin="12px 0")),
         html.Div([key("flat", "rgb({},{},{})".format(*FLAT)), key("rising, slow to fast", ramp(RISING)),

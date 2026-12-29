@@ -11,7 +11,7 @@ Regressions of the score on graph metrics explain almost nothing on held-out che
 ## Fixed choices
 - **Configuration:** `mean/noising/global-valid-position-mean-v1`, threshold 0.9, P(correct); 5 tasks and 10 Pythia sizes. The six degraded 12B checkpoints stay out.
 - **Phases use the score only,** never a graph metric; otherwise metrics would differ between phases by construction.
-- **Phases** (`src/nnets_transformer/phases/rule.py`, version 5). No fixed number, order, direction or names, as the user asked on 29 December 2026:
+- **Phases** (`src/nnets_transformer/phases/rule.py`, now version 7; see its section below). No fixed number, order, direction or names, as the user asked on 29 December 2026:
   - A phase is a stretch where the score changes at a steady rate. Connected straight lines are fitted to the whole curve, over checkpoints; a cut is a bend.
   - Any number of bends up to 12 is tried. Each must improve the fit by 15 (twice the log-likelihood ratio, reduced for similar neighbouring checkpoints).
   - Brief dips are ignored, and a phase lasts at least 3 checkpoints.
@@ -145,6 +145,35 @@ Asked for by the user on 29 December 2026, after the seven-metric result: the da
 - **Are the cuts special for the graph?** Compared with the same windows moved slightly earlier and later: 0.52 for level and overlap (0.5 expected from drift). So no sign that the graph jumps at the cuts, but only 7 cuts, at steps 15,000 to 60,000, have room for this. The early ones, where most changes happen, cannot be checked. A first version with random places was dropped: it favoured early cuts.
 - **Limits:** the phase before the main rise is mostly close to initialization, so its change also contains "trained against untrained". Hub turnover before step 1,000 is not comparable with later, because checkpoints are closer together.
 
+### Rule version 7: changes after inspecting all 50 plots (29 December 2026)
+**These numbers replace the ones above wherever they differ.** Results of version 6 are in `artifacts/phases-first-20261229/rule6/`, the inspected plots in `eyeball/`.
+
+- **Slowdowns after the fast rise were missed.** A steep rise that is not quite straight held most of the error (84% in 12B greater-than) and hid what followed. Now the steep phase stays where the first fit puts it, is judged by its own error, and the rest of the curve is searched again.
+- **The fit stays within the observed scores.** It reached 1.05 in 1.4B gendered pronoun and made a false fall.
+- **Flat** also means a change below 10% of the fitted range. With 0, 5 or 15% the conclusions are the same (`step3/plateau_limit.txt`).
+- **Transition zones** are the shortest stretch with 80% of the refits (before: middle 90%). Two overlapping zones are separated when most refits have a bend for each. A phase has at least 3 checkpoints.
+- **Dips** just before the fast rise are marked, not made phases (`dips.csv`): 12, at step 1,000 or 2,000 in IOI and greater-than; the one in 14M SVA is tiny.
+
+**Phases:** 104 firm cuts, 29 zones, 21 merged; 183 phases, 3 to 5 per setting. 110 of the 133 cuts pass both robustness checks. 92% return under fresh noise.
+
+**Are the cuts good? Held-out error** (`heldout/`): hide blocks of 3 checkpoints, find the cuts on the rest, predict the hidden ones. Mean absolute error over the local noise, capped at 10; 5 folds, 2 repeats.
+
+| Method | Error | Version 7 is better in |
+|---|---|---|
+| Version 7 | 1.35 | |
+| Version 6 | 1.37 | 25 of 50 settings |
+| PELT, a line and a noise level per phase | 1.37 | 33 |
+| PELT, RBF, a line per phase | 1.59 | 38 |
+| PELT, RBF, a level per phase (first dashboard) | 1.71 | 44 |
+| Random cuts, as many as version 7 | 2.91 | 50 |
+| No cuts | 5.95 | 50 |
+
+Difference to version 6: 0.020 (0.006 to 0.037); to PELT with lines: 0.022 (-0.029 to 0.077), so not distinguishable. Interpolating between the shown neighbours, without phases, gives 1.27. Per cut: 130 of the 133 used cuts improve the prediction, 15 of the 21 merged ones do, by much less.
+
+**PELT comparison** (`pelt/`): exact PELT, one free line and one noise level per phase, penalty 25. Close to version 7 in simulations, but on the real curves it often turns the fast rise into a jump, so that phase disappears, and it returns fewer of its cuts in refits (58% against 68%). Kept as a cross-check.
+
+**Graph results:** size matters in every kind of phase. Same task, adjusted for size, timing and checkpoints: start -0.012 (p .001), fast rise -0.041 (.001), slow rise -0.026 (.017), plateau -0.029 (.001), fall -0.022 (.047). The large task effect in the plateau (-0.099) came from few settings and is gone; the fast rise again has the largest. Hub turnover still falls and mean strength rises after the fast rise. No metric follows the learning of its own task over all phases at any threshold (whole set p .25 to .78).
+
 ### Rule version 6: every checkpoint is judged against the noise around it (29 December 2026)
 **These numbers replace the ones above wherever they differ.** Results of version 5 are kept in `artifacts/phases-first-20261229/rule5/`.
 
@@ -214,6 +243,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 
 ## Log
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.
+- **29 December 2026, rule version 7, held-out measure, PELT comparison and full rerun:** logs `logs/phases-feasibility/20261229T152033-370ee85759/` and `logs/phases-graph/20261229T152237-726e260ee5/`.
 - **29 December 2026, Wasserstein distance on both graph pages:** log `logs/phases-graph/20261229T150233-cf14a2263b/`.
 - **29 December 2026, rule version 6 and full rerun:** logs `logs/phases-feasibility/20261229T144933-c0cab1742c/` and `logs/phases-graph/20261229T144954-a4b1f90e15/`.
 - **29 December 2026, all 127 cuts on the graph pages:** log in `logs/phases-graph/`, last run of the day.

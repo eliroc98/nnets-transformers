@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from . import data
-from .rule import describe, stretches
+from .rule import SMALL, describe, stretches
 
 CENTRALITIES = ["betweenness", "closeness_in", "closeness_out", "in_strength", "out_strength", "pagerank"]
 LEFT_OUT = {"density", "admissible_density", "betweenness (median)", "pagerank (mean)"}  # duplicates; never vary
@@ -176,10 +176,10 @@ CHANGE = .25  # a start may change the fitted score by this share of its range; 
 FAST = .033  # share of the fitted score range gained per checkpoint: middle of the widest gap (.019 to .057) between all rising phases
 
 
-def kinds(score, phases, fast=FAST):
+def kinds(score, phases, fast=FAST, small=SMALL):
     """What the score does in each phase. "Start" is the stretch before the fast rise (without one, the first phase) as long
     as the score has hardly changed yet; a first phase that is not has no separable beginning: "Unclear start"."""
-    parts, line = describe(score, sorted({b for _, b in phases[:-1]} | {a for a, _ in phases[1:]}))
+    parts, line = describe(score, sorted({b for _, b in phases[:-1]} | {a for a, _ in phases[1:]}), small=small)
     size, out = max(np.ptp(line), 1e-12), []
     for a, b in phases:
         way = max(parts, key=lambda q: min(q["end"], b) - max(q["first"], a))["direction"]
@@ -189,6 +189,21 @@ def kinds(score, phases, fast=FAST):
     still = [i < before and (i == 0 and k == "Plateau" or np.ptp(line[:b + 1]) <= CHANGE * size) for i, ((_, b), k) in enumerate(zip(phases, out))]
     first = still.index(False) if False in still else len(still)
     return ["Start"] * first + out[first:] if first else [UNCLEAR, *out[1:]]
+
+
+def dip(score, phases, labels, deep=.05):
+    """The checkpoint of a brief drop just before the fast rise, or None: at least `deep` of the score range below the start,
+    and no more than two checkpoints in its lower half. Too short to be a phase, so it is only marked."""
+    if labels[:2] != ["Start", "Fast rise"]:
+        return None
+    score, first = np.asarray(score, float), phases[1][0]
+    usual = float(np.median(score[:max(first - 2, 3)]))
+    near = np.arange(max(first - 3, 1), min(first + 3, len(score)))
+    at = int(near[score[near].argmin()])
+    drop = usual - score[at]
+    if drop < deep * np.ptp(score) or drop < 5 * np.median(np.abs(score[:max(first - 2, 3)] - usual)):
+        return None
+    return at if (score[near] < usual - drop / 2).sum() <= 2 else None
 
 
 def pooled(values, phases, labels):
@@ -283,6 +298,14 @@ def results(settings, artifacts, folder):
         some = np.random.default_rng(0).integers(len(kept), size=(4000, 2))
         similar[g]["any two"] = float(np.mean([(wasserstein(kept[a]["shape"], kept[b]["shape"]) / unit)[inside[g]].mean() for a, b in some if a != b]))
     rows = pd.concat(rows, ignore_index=True)
+    dips = []
+    for s in settings:
+        score, steps = s["frame"].score.to_numpy(), s["frame"].step.to_numpy()
+        phases = found[s["task"], s["model"]][0]
+        at = dip(score, phases, kinds(score, phases))
+        if at is not None:
+            dips.append(dict(task=s["task"], model=s["model"], step=int(steps[at]), score=float(score[at]), start=float(np.median(score[:9]))))
+    pd.DataFrame(dips, columns=["task", "model", "step", "score", "start"]).to_csv(folder / "dips.csv", index=False)
     pd.concat(series).to_parquet(folder / "graph_series.parquet", index=False)
     rows.to_parquet(folder / "graph_phases.parquet", index=False)
     pd.DataFrame(gaps).to_parquet(folder / "graph_gaps.parquet", index=False)

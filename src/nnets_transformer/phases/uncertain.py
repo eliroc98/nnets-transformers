@@ -70,7 +70,7 @@ def content(path, settings, tasks, font):
                "Each panel runs from the previous cut to the next one."),
         html.Div([key("score", INK), key("fit with the cut", WITH), key("fit without it", WITHOUT), key("small marks: where each refit put the cut", WITH)]),
         html.H2(f"The bend is there, but its position moves ({len(moving)})", style=dict(fontSize=22)),
-        html.P("At least 80% of refits put a bend somewhere in this stretch. Kept as a transition zone, from the 5th to the 95th "
-               "percentile of the marks."), graph(moving),
+        html.P("At least 80% of refits put a bend somewhere in this stretch. Kept as a transition zone, the shortest "
+               "stretch that holds 80% of the marks."), graph(moving),
         html.H2(f"The bend may not exist ({len(doubtful)})", style=dict(fontSize=22)),
         html.P("More than 20% of refits need no bend in this stretch. The two phases are merged."), graph(doubtful)])

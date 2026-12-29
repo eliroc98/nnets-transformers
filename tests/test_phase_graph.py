@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from nnets_transformer.phases import graph_page
-from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, distributions, groups, kinds, overlap, shape, spread, wasserstein
+from nnets_transformer.phases.graph import against_nearby, aligned, by_gap, compare, dip, distributions, groups, kinds, overlap, shape, spread, wasserstein
 
 
 class Graph(unittest.TestCase):
@@ -51,6 +51,15 @@ class Graph(unittest.TestCase):
         run = lambda x: against_nearby(x, t * 1000, (30, 60), (60, 149))["level"].mean()
         self.assertLess(abs(run(drift) - .5), .1)
         self.assertGreater(run(drift + 20 * (t >= 60)[:, None]), .9)
+
+    def test_dip(self):
+        score = np.r_[np.full(11, .5), .3, .6, .8, np.full(30, .9)]
+        phases, labels = [(0, 11), (11, 14), (14, 43)], ["Start", "Fast rise", "Plateau"]
+        self.assertEqual(dip(score, phases, labels), 11)
+        score[8:12] = .3
+        self.assertIsNone(dip(score, phases, labels))
+        score[8:12] = .5
+        self.assertIsNone(dip(score, phases, labels))
 
     def test_groups(self):
         rng, tasks, sizes = np.random.default_rng(1), np.repeat(list("abcde"), 6), np.tile(range(6), 5)
