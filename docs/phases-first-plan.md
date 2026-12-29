@@ -1,6 +1,6 @@
 # Phases-first plan
 
-Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: steps 1, 1b and 2 done. Step 3: main test run, no metric passes; description of the phases and dashboard page still to do.** Keep this file updated: tick a step when it is finished and add its result below.
+Branch `phases-first`, from `expand` at `4ca304d`. **Status, 29 December 2026: steps 1, 1b and 2 done. Step 3: main test run with seven metrics and again with all 64 usable dashboard coefficients, no metric passes; description of the phases and dashboard page still to do.** Keep this file updated: tick a step when it is finished and add its result below.
 
 ## Question
 Can the graph topology and hub metrics describe training? A clear "no" is also a finding.
@@ -118,6 +118,21 @@ Rank correlation between the task's own score change and its graph's change, bot
 - **What this does not say:** metrics may still change with training in general; the test removes that on purpose. A weak link (10% of a metric's variance) would be missed in about a quarter of cases before correction and more than half after it. After step 8,000 only strong links could be seen.
 - The follow-up on edges was decided after seeing the result. Files: `artifacts/phases-first-20261229/step3/` in the main checkout.
 
+### Repeated with every dashboard coefficient
+Asked for by the user on 29 December 2026, after the seven-metric result: the dashboard's 68 coefficients without density and admissible density. Two of the 66 never change (median betweenness, mean PageRank), leaving **64: 12 topology, 6 hub turnover, 46 hub composition**. A component type that is never a hub in a setting counts as 0. Criteria fixed before running: corrected p at most 0.05 over all phases, and the same sign with p at most 0.05 at 3 or more of the thresholds 0.7, 0.8, 0.85, 0.95.
+
+| | All phases (160) | Before 8,000 (132) | After 8,000 (28) |
+|---|---|---|---|
+| Metrics with p at most 0.05 (about 3 expected by chance) | 1 | 3 | 8 |
+| Significant after correction | 0 | 0 | 1 |
+| All 64 together, p | 0.25 | 0.22 | 0.05 |
+
+- **No metric passes either criterion.** The largest correlation over all phases is 0.24 in size, the median 0.07.
+- **All 64 together** do not match their own task better than another task's graph, also at 0.7, 0.8, 0.85 and 0.95 (p 0.09 to 0.69).
+- **After step 8,000** there is a hint: 0.05 for the whole set (0.008 with all 127 cuts), and the share of rotary queries among in-strength hubs passes narrowly (0.62, corrected 0.05). The whole set does not reach 0.05 at any other threshold (0.08 to 0.38), and it is 28 phases, so it is not a finding.
+- **Check on 64 made-up metrics** (40 runs): with 5 of them linked at 10%, 25% or 50% of their variance, each is found in 32%, 78% or 99% after correction, and the whole-set test finds the link in 90%, 100% and 100%. With none linked, the whole-set test gave 4 false alarms in 40.
+- So even weak links spread over a few metrics would probably have shown up in the whole-set test. Files: `step3/all_metrics*`.
+
 ## New dashboard
 Written from scratch in `src/nnets_transformer/phases/`; it shares only the read-only `Repository` and its loading helpers with the RQ dashboard. One question per page, one fixed configuration, no menu of methods. `serve` runs in debug mode: it reloads itself and the open page when a file of the package changes, and shows errors in the page. Restart it only when the exports change.
 
@@ -138,6 +153,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
+- **29 December 2026, step 3 repeated** with all dashboard coefficients except the two densities.
 - **29 December 2026, step 3:** main test on the real graphs, with a follow-up on the number of edges.
 - **29 December 2026, step 1b:** robustness of the phases.
 - **29 December 2026, treatment of cuts and step 2 design:** transition zones, merged cuts, control test. Log `logs/phases-feasibility/20261229T120627-5698779ce4/`.
