@@ -241,5 +241,25 @@ class Graph(unittest.TestCase):
         self.assertEqual(sorted((s.x0, s.x1) for s in shapes), [(0, 10000), (10000, 10000), (10000, 15000), (15000, 15000), (15000, 29000)])
 
 
+    def test_network_menu_selects_the_folder(self):
+        from nnets_transformer.phases.networks import Chosen, available
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("zero_0.85", "global-mean_0.85"):
+                (Path(folder) / "configurations" / name).mkdir(parents=True)
+            (Path(folder) / "configurations/zero_0.85/graph_similarity.json").write_text("{}")
+            self.assertEqual(list(available(folder)), ["zero_0.85"])
+            chosen, calls = Chosen(folder), []
+
+            class App:
+                def callback(self, *where):
+                    calls.append(where)
+                    return lambda f: calls.append(f)
+            chosen.follow(App()).callback("out", "in")(lambda value: (value, str(chosen / "f")))
+            self.assertEqual(calls[0][-1].component_id, "network")
+            self.assertEqual(calls[1](3, "zero_0.85"), (3, f"{folder}/configurations/zero_0.85/f"))
+            self.assertEqual(calls[1](3, "../elsewhere"), (3, f"{folder}/f"))
+            self.assertEqual(str(chosen / "f"), f"{folder}/f")
+
+
 if __name__ == "__main__":
     unittest.main()

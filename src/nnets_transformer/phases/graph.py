@@ -18,7 +18,7 @@ CENTRALITIES = ["betweenness", "closeness_in", "closeness_out", "in_strength", "
 LEFT_OUT = {"density", "admissible_density", "betweenness (median)", "pagerank (mean)",  # duplicates; never vary
             "in_strength (mean)", "out_strength (mean)",  # equal to each other, and nearly the edges per node
             *(f"hub comp: {c}/hook_embed" for c in CENTRALITIES)}  # one embedding per model, so its share falls with size
-CHANCE = "phases-first-20261229/graph_chance.parquet"  # written by the chance command
+CHANCE = "graph_chance.parquet"  # written by the chance command
 SHORT_LEVEL, SHORT_SPREAD, SIDE, EVEN = 5, 10, 20, 1000
 
 
@@ -34,15 +34,19 @@ def size_free(x, nodes, chance):
     return x.rename(columns={"active_nodes": "node_fraction", "num_edges": "edges_per_node", **{c: c.replace(" (", " / chance (") for c in chance}})
 
 
-def load(artifacts, settings):
-    """({(task, model): metrics by checkpoint}, metric names), corrected by `size_free`. A component type that is never a hub counts as 0."""
-    raw, chance = {}, pd.read_parquet(f"{artifacts}/{CHANCE}").set_index(["task", "model", "step", "metric"]).chance.unstack()
+def load(artifacts, settings, chance=None, replacement=data.REPLACEMENT, threshold=data.THRESHOLD):
+    """({(task, model): metrics by checkpoint}, metric names), corrected by `size_free`. A component type that is never a hub counts as 0.
+    `settings` must be loaded with the same replacement and threshold; `chance` is the file with their random networks."""
+    raw, chance = {}, pd.read_parquet(chance or f"{artifacts}/phases-first-20261229/{CHANCE}")
+    if "threshold" in chance:
+        chance = chance[np.isclose(chance.threshold, threshold)]
+    chance = chance.set_index(["task", "model", "step", "metric"]).chance.unstack()
     for folder, clean in (("phases-20261228", False), ("pythia-12b-clean-20261229", True)):
         for f in glob.glob(f"{artifacts}/{folder}/inputs/*.pkl"):
             if ("pythia-12b" in Path(f).name) == clean:
                 d = pickle.load(open(f, "rb"))
-                if d["rep"] == data.REPLACEMENT:
-                    raw[d["task"], d["model"].split("/")[-1]] = d["D"][data.THRESHOLD]["X"]
+                if d["rep"] == replacement:
+                    raw[d["task"], d["model"].split("/")[-1]] = next(v for t, v in d["D"].items() if np.isclose(t, threshold))["X"]
     wanted = [n for n in dict.fromkeys(c for x in raw.values() for c in x) if n not in LEFT_OUT]
     out = {}
     for s in settings:
@@ -266,10 +270,11 @@ def by_gap(distance, tasks, millions, draws=500, seed=0):
     return out
 
 
-def results(settings, artifacts, folder):
+def results(settings, artifacts, folder, phases_folder=None, replacement=data.REPLACEMENT, threshold=data.THRESHOLD):
     """Write graph_series, graph_phases, graph_changes, graph_distances, graph_gaps, graph_between, graph_map and graph_checkpoints (parquet) and graph_similarity.json, which the dashboard pages read."""
-    metrics, names = load(artifacts, settings)
-    found, series, rows, kept, folder = all_phases(folder), [], [], [], Path(folder)
+    folder = Path(folder)
+    metrics, names = load(artifacts, settings, folder / CHANCE, replacement, threshold)
+    found, series, rows, kept = all_phases(phases_folder or folder), [], [], []
     for s in settings:
         key = s["task"], s["model"]
         x, steps, (phases, weak) = metrics[key].to_numpy(float), s["frame"].step.to_numpy(), found[key]

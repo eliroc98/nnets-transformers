@@ -1,7 +1,6 @@
 """Pages 3 and 4: the distribution of every graph metric in every phase, and how alike they are between settings."""
 from functools import lru_cache
 import json
-from pathlib import Path
 
 from dash import Input, Output, dcc, html
 import numpy as np
@@ -9,6 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from .networks import place, stamp
 from .changes import FORM, named
 from .graph import GAPS, GROUPS, KINDS, UNCLEAR, block
 
@@ -88,11 +88,11 @@ def density(x, grid):
 
 def build(settings, folder, tasks, position, font):
     """(layout of page 3, layout of page 4, register callbacks)"""
-    folder = Path(folder)
+    folder = place(folder)
     order_task, order_size = (list(dict.fromkeys(s[k] for s in settings)) for k in ("task", "model"))
     title = lambda t: tasks.get(t, t)
 
-    @lru_cache(2)
+    @lru_cache(4)
     def read(changed):
         series = {k: d.reset_index(drop=True) for k, d in pd.read_parquet(folder / "graph_series.parquet").groupby(["task", "model"])}
         return series, pd.read_parquet(folder / "graph_phases.parquet"), pd.read_parquet(folder / "graph_gaps.parquet"), json.loads((folder / "graph_similarity.json").read_text()), pd.read_parquet(folder / "graph_changes.parquet")
@@ -103,7 +103,7 @@ def build(settings, folder, tasks, position, font):
 
     def saved():
         last = folder / "graph_similarity.json"  # written last
-        return read(last.stat().st_mtime) if last.exists() else None
+        return read(stamp(last)) if last.exists() else None
 
     def parts(table, task, model):
         d = table[(table.task == task) & (table.model == model)].drop_duplicates("phase").sort_values("phase")

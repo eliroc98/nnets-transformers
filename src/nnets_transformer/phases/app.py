@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 
 from .rule import describe, phases, refits, stretches, transitions
-from . import between_page, graph_page, splits_page
+from . import between_page, graph_page, networks, splits_page
 from .uncertain import content
 
 FLAT, RISING, FALLING, FASTEST = (185, 188, 200), (217, 72, 15), (29, 43, 216), .15
@@ -115,10 +115,13 @@ def build(settings, cuts):
         html.H2(id="title", style=dict(fontSize=22)), html.Div(id="note"), dcc.Graph(id="curve", config=dict(displayModeBar=False)),
         html.P("Select a bar to see that model. Vertical lines are firm cuts. A transition zone is where the pace clearly changes but the "
                "exact step is uncertain. Cuts that may not exist are left out; see the other tab.", style=dict(color="#5c5f6b"))])
-    third, fourth, register = graph_page.build(settings, Path(cuts).parent, TASKS, position, FONT)
+    chosen, choices = networks.Chosen(Path(cuts).parent), networks.available(Path(cuts).parent)
+    third, fourth, register = graph_page.build(settings, chosen, TASKS, position, FONT)
     fifth, register_splits = splits_page.build(settings, Path(cuts).parent, TASKS, position, AXIS, FONT)
-    sixth, register_between = between_page.build(Path(cuts).parent, TASKS, graph_page.COLORS, FONT, list(dict.fromkeys(s["model"] for s in settings)))
-    app.layout = html.Main([dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
+    sixth, register_between = between_page.build(chosen, TASKS, graph_page.COLORS, FONT, list(dict.fromkeys(s["model"] for s in settings)))
+    menu = html.Label(["Networks (for the three graph tabs; the phases are the same for all)", dcc.Dropdown(choices, next(iter(choices), None), id=networks.MENU, clearable=False, persistence=True,
+                       style=dict(width=380))], style=dict(display="block", marginBottom=14))
+    app.layout = html.Main([menu, dcc.Tabs([dcc.Tab(first, label="Phases", value="phases"),
                                       dcc.Tab(fifth, label="How the splits are found", value="splits"),
                                       dcc.Tab(html.Div(id="uncertain"), label="Uncertain cuts", value="uncertain"),
                                       dcc.Tab(third, label="The graph in each phase", value="graph"),
@@ -147,7 +150,7 @@ def build(settings, cuts):
     @app.callback(Output("uncertain", "children"), Input("tab", "value"))
     def _uncertain(tab):
         return content(cuts, settings, TASKS, FONT) if tab == "uncertain" else None
-    register(app)
+    register(chosen.follow(app))
     register_splits(app)
-    register_between(app)
+    register_between(chosen.follow(app))
     return app

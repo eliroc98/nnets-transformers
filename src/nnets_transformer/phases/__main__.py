@@ -1,6 +1,6 @@
 """python -m nnets_transformer.phases feasibility --exports DIR --output DIR
 python -m nnets_transformer.phases chance --exports DIR --output DIR [--thresholds .9] [--draws 10]
-python -m nnets_transformer.phases graph --exports DIR --output DIR
+python -m nnets_transformer.phases graph --exports DIR --output DIR [--phases DIR] [--replacement mean/noising/...] [--threshold .9]
 python -m nnets_transformer.phases serve --exports DIR [--results DIR] [--port 8060] [--no-debug]
 
 serve reloads itself, and the open page, whenever a file of this package changes."""
@@ -41,7 +41,10 @@ def main(argv=None):
     sub.choices["chance"].add_argument("--draws", type=int, default=10)
     sub.choices["chance"].add_argument("--workers", type=int, default=6)
     sub.choices["chance"].add_argument("--replacement", default=data.REPLACEMENT)
-    sub.choices["graph"].add_argument("--output", required=True, help="results folder of the feasibility command")
+    sub.choices["graph"].add_argument("--output", required=True, help="folder to write; must hold graph_chance.parquet for the same networks")
+    sub.choices["graph"].add_argument("--phases", help="results folder of the feasibility command, if it is not the output")
+    sub.choices["graph"].add_argument("--replacement", default=data.REPLACEMENT)
+    sub.choices["graph"].add_argument("--threshold", type=float, default=data.THRESHOLD)
     sub.choices["serve"].add_argument("--port", type=int, default=8060)
     sub.choices["serve"].add_argument("--debug", action=argparse.BooleanOptionalAction, default=True,
                                       help="reload on code changes and show errors in the page")
@@ -56,7 +59,7 @@ def main(argv=None):
             page(args.exports, cuts).run(host="127.0.0.1", port=args.port, debug=args.debug, extra_files=files if args.debug else None)
             return
         job.stage("load")
-        settings = data.load(args.exports)
+        settings = data.load(args.exports, args.replacement, args.threshold) if args.command == "graph" else data.load(args.exports)
         job.stage(args.command)
         if args.command == "chance":
             from .chance import results
@@ -66,7 +69,7 @@ def main(argv=None):
             return
         if args.command == "graph":
             from .graph import results
-            rows = results(settings, Path(args.exports).parents[1] / "artifacts", args.output)
+            rows = results(settings, Path(args.exports).parents[1] / "artifacts", args.output, args.phases, args.replacement, args.threshold)
             print(f"{len(rows)} distributions written to {args.output}")
             return
         from .feasibility import tables

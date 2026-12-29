@@ -2,7 +2,6 @@
 from functools import lru_cache
 from itertools import combinations
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -10,6 +9,7 @@ import plotly.graph_objects as go
 from dash import Input, Output, dcc, html
 from plotly.subplots import make_subplots
 
+from .networks import place, stamp
 from .between import TRANSITION, principal
 from .changes import FORM, named
 from .graph import GROUPS, KINDS, block
@@ -278,7 +278,7 @@ def strongest(weights, share, names):
 
 
 def build(folder, tasks, colors, font, models=()):
-    folder = Path(folder)
+    folder = place(folder)
     default_model = "pythia-1b" if "pythia-1b" in models else next(iter(models), None)
     chart = lambda f: dcc.Graph(figure=f, config=dict(displayModeBar=False))
     h2 = lambda text: html.H2(text, style=dict(fontSize=22, marginTop=30))
@@ -321,7 +321,7 @@ def build(folder, tasks, colors, font, models=()):
                      f"Common: at least {COMMON:.0%} of the cases of one usual step, and at least 2 cases if there are several settings. Hover to see which tasks and sizes show the change. "
                      "A clear change is large and passes a test corrected for the number of questions asked in its setting; long phases make changes easier to detect, so compare counts within a column rather than across columns. One or two cases can be chance. The counts do not show that the score's phases cause the change: the graph also drifts throughout training.")]
 
-    @lru_cache(1)
+    @lru_cache(4)
     def read(changed):
         points, series = pd.read_parquet(folder / "graph_checkpoints.parquet"), pd.read_parquet(folder / "graph_series.parquet")
         if not (points[["task", "model", "step"]].to_numpy() == series[["task", "model", "step"]].to_numpy()).all():
@@ -331,23 +331,23 @@ def build(folder, tasks, colors, font, models=()):
     def title(over, model, task):
         return f"{'All tasks' if over in ('tasks', 'both') else tasks.get(task, task)}, {'all sizes' if over in ('sizes', 'both') else model}"
 
-    @lru_cache(1)
+    @lru_cache(4)
     def stored(changed):
         return pd.read_parquet(folder / "graph_between.parquet"), {g: v["any two"] for g, v in json.loads((folder / "graph_similarity.json").read_text()).items() if g in GROUPS}
 
     def chosen(over, model, task):
-        table, random = stored((folder / "graph_between.parquet").stat().st_mtime)
+        table, random = stored(stamp(folder / "graph_between.parquet"))
         return table[(table.over == over) & (table.model == ("" if over in ("sizes", "both") else model)) & (table.task == ("" if over in ("tasks", "both") else task))], random
 
     def by_metric(over, model, task, show):
         table, random = chosen(over, model, task)
-        points, values = read((folder / "graph_checkpoints.parquet").stat().st_mtime)
+        points, values = read(stamp(folder / "graph_checkpoints.parquet"))
         at = ((points.model == model) | (over in ("sizes", "both"))) & ((points.task == task) | (over in ("tasks", "both")))
         steps = progression(pd.read_parquet(folder / "graph_phases.parquet", columns=["task", "model", "phase", "kind"]))
         figure = drivers(table, random[GROUPS[0]], show, font, flat(values[at]), steps)
         return [html.P(html.B(title(over, model, task))), chart(figure) if figure else "Every phase but one is too short to compare within itself.", shares(table, steps[1])]
 
-    @lru_cache(1)
+    @lru_cache(4)
     def moved(changed):
         phases = pd.read_parquet(folder / "graph_phases.parquet", columns=["task", "model", "phase", "kind"])
         return transitions(pd.read_parquet(folder / "graph_changes.parquet"), phases), progression(phases)[0]
@@ -355,7 +355,7 @@ def build(folder, tasks, colors, font, models=()):
     def at_each_step(over, model, task, form, rows):
         if not (folder / "graph_changes.parquet").exists():
             return MISSING
-        moves, follows = moved((folder / "graph_changes.parquet").stat().st_mtime)
+        moves, follows = moved(stamp(folder / "graph_changes.parquet"))
         moves = moves[((moves.model == model) | (over in ("sizes", "both"))) & ((moves.task == task) | (over in ("tasks", "both")))]
         figure, left = common(moves, form, rows == "all", follows, tasks, font)
         if figure is None:
@@ -372,7 +372,7 @@ def build(folder, tasks, colors, font, models=()):
 
     def one(over, model, task):
         sizes, every_task = over in ("sizes", "both"), over in ("tasks", "both")
-        points, values = read((folder / "graph_checkpoints.parquet").stat().st_mtime)
+        points, values = read(stamp(folder / "graph_checkpoints.parquet"))
         at = ((points.model == model) | sizes) & ((points.task == task) | every_task)
         place, share, weights = principal(values[at].to_numpy(float))
         shown = points[at].assign(**{f"c{i + 1}": v for i, v in enumerate(place.T)})
@@ -387,12 +387,13 @@ def build(folder, tasks, colors, font, models=()):
         return [dict(display="none") if over in (which, "both") else {} for which in ("sizes", "tasks")]
 
     def register(app):
-        app.callback(Output("b-content", "children"), Input("tab", "value"))(content)
+        fixed = getattr(app, "app", app)  # another network must not reset the choices on the page
+        fixed.callback(Output("b-content", "children"), Input("tab", "value"))(content)
         app.callback(Output("b-single", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(one)
         app.callback(Output("b-grid", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"))(pairs)
         app.callback(Output("b-drivers", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"), Input("b-show", "value"))(by_metric)
         app.callback(Output("b-common", "children"), Input("b-over", "value"), Input("b-model", "value"), Input("b-task", "value"), Input("b-form", "value"), Input("b-rows", "value"))(at_each_step)
-        app.callback(Output("b-model-box", "style"), Output("b-task-box", "style"), Input("b-over", "value"))(menus)
+        fixed.callback(Output("b-model-box", "style"), Output("b-task-box", "style"), Input("b-over", "value"))(menus)
 
     layout = html.Div([html.H1("How similar are graphs within a phase, and across phases?", style=dict(fontSize=32, margin="20px 0 8px")), html.Div(id="b-content")])
     return layout, register
