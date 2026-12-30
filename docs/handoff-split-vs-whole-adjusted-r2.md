@@ -1,7 +1,12 @@
 # Handoff: does splitting into phases improve adjusted R²?
 
 **Author:** session 2026-12-29.
-**Status:** open. A rough comparison exists; the fair one described below has not been run. Self-contained for a fresh session.
+**Status:** done, 29 December 2026. Results and method: `artifacts/split-vs-whole-20261229/README.md`.
+
+## Result
+Splitting raises in-sample adjusted R² (median 0.00 to 0.36 at thresholds 0.7 and 0.9), more than random cuts do. It does not improve held-out prediction (mean change −0.060, 95% interval −0.117 to −0.005), and the graph metrics gain about as much with random cuts. By the decision rule below: splitting improves the in-sample fit, but does not reveal a graph effect.
+
+Two changes from the plan: phases down to 5 checkpoints are fitted (user request), and the headline charges effective degrees of freedom, because nonzero coefficients can outnumber the checkpoints of a short phase. Pythia-12B was rerun without its six degraded checkpoints. The rest of this document is the original plan.
 
 ## Question
 For each setting (task, model, replacement, threshold) and score, compare:
@@ -13,7 +18,7 @@ Does the split fit have a higher adjusted R², and if so, is that because graph 
 
 The user wants this answered before any work on lagged effects.
 
-## Answer so far: probably not, but not settled
+## First rough answer (superseded by the result above)
 Rough comparison of the saved elastic nets (all 21 thresholds, three scores, in-sample). It covers the 2,803 of 7,049 multi-phase settings in which every phase could be fitted.
 
 | Median per setting | Standard | Split |
