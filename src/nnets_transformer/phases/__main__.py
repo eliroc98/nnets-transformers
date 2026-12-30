@@ -1,6 +1,6 @@
 """python -m nnets_transformer.phases feasibility --exports DIR --output DIR
-python -m nnets_transformer.phases chance --exports DIR --output DIR [--thresholds .9] [--draws 10]
-python -m nnets_transformer.phases graph --exports DIR --output DIR [--phases DIR] [--replacement mean/noising/...] [--threshold .9]
+python -m nnets_transformer.phases chance --exports DIR --output DIR [--thresholds .9] [--draws 10] [--vertices active]
+python -m nnets_transformer.phases graph --exports DIR --output DIR [--phases DIR] [--replacement mean/noising/...] [--threshold .9] [--vertices active --inputs DIR]
 python -m nnets_transformer.phases window --exports DIR --output DIR [--phases DIR] [--windows 40 80]
 python -m nnets_transformer.phases serve --exports DIR [--results DIR] [--port 8060] [--no-debug]
 
@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import traceback
 
+from nnets_transformer.analysis.vertices import VERTICES
 from nnets_transformer.observability import Job
 
 from . import data
@@ -46,6 +47,9 @@ def main(argv=None):
     sub.choices["graph"].add_argument("--phases", help="results folder of the feasibility command, if it is not the output")
     sub.choices["graph"].add_argument("--replacement", default=data.REPLACEMENT)
     sub.choices["graph"].add_argument("--threshold", type=float, default=data.THRESHOLD)
+    for name in ("chance", "graph"):
+        sub.choices[name].add_argument("--vertices", choices=VERTICES, default="all", help="measure over all components, or only over those with an edge")
+    sub.choices["graph"].add_argument("--inputs", help="folder with the metrics by checkpoint over the same vertices")
     sub.choices["window"].add_argument("--output", required=True, help="folder to write")
     sub.choices["window"].add_argument("--phases", help="results folder of the feasibility command, if it is not the output")
     sub.choices["window"].add_argument("--windows", type=int, nargs="+", default=[40, 80], help="numbers of last checkpoints")
@@ -68,13 +72,13 @@ def main(argv=None):
         job.stage(args.command)
         if args.command == "chance":
             from .chance import results
-            rows = results(args.exports, settings, args.thresholds, args.draws, args.workers, replacement=args.replacement)
+            rows = results(args.exports, settings, args.thresholds, args.draws, args.workers, replacement=args.replacement, vertices=args.vertices)
             rows.to_parquet(args.output, index=False)
             print(f"{len(rows)} rows written to {args.output}")
             return
         if args.command == "graph":
             from .graph import results
-            rows = results(settings, Path(args.exports).parents[1] / "artifacts", args.output, args.phases, args.replacement, args.threshold)
+            rows = results(settings, Path(args.exports).parents[1] / "artifacts", args.output, args.phases, args.replacement, args.threshold, args.vertices, args.inputs)
             print(f"{len(rows)} distributions written to {args.output}")
             return
         if args.command == "window":

@@ -9,6 +9,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
 from nnets_transformer.analysis.graphs import Component, admissible
+from nnets_transformer.analysis.vertices import check, compact
 from nnets_transformer.dashboard import rq
 from nnets_transformer.dashboard.repository import Repository
 
@@ -27,8 +28,11 @@ def closeness(distance):
     return np.divide(count * count, total * (len(distance) - 1), out=np.zeros(len(distance)), where=total > 0)
 
 
-def measure(source, target, strength, n, damping=.85):
-    """METRICS of one graph whose nodes are numbered in order of computation (every edge goes to a higher number)."""
+def measure(source, target, strength, n, damping=.85, vertices="all"):
+    """METRICS of one graph whose nodes are numbered in order of computation (every edge goes to a higher number).
+    `vertices`: over all n nodes, or only over the "active" ones, which have an edge."""
+    if check(vertices):
+        source, target, n = compact(source, target)
     distance, before = dijkstra(csr_matrix((1 / (strength + 1e-8), (source, target)), (n, n)), return_predecessors=True)
     passing, rows = np.zeros((n, n)), np.arange(n)
     for v in range(n - 1, 0, -1):  # shortest paths of every source, from the last node back
@@ -41,7 +45,7 @@ def measure(source, target, strength, n, damping=.85):
     move[:, out == 0] = 1 / n
     rank = np.linalg.solve(np.eye(n) - damping * move, np.full(n, (1 - damping) / n))
     near, far = closeness(distance), closeness(distance.T)
-    return np.array([passing.sum(0).mean() / ((n - 1) * (n - 2)), near.mean(), far.mean(), np.median(near), np.median(far), np.median(into), np.median(out), np.median(rank)])
+    return np.array([passing.sum(0).mean() / max((n - 1) * (n - 2), 1), near.mean(), far.mean(), np.median(near), np.median(far), np.median(into), np.median(out), np.median(rank)])
 
 
 def allowed(names):
@@ -54,8 +58,9 @@ def allowed(names):
     return [c.id for c in parts], pairs[:, 0], pairs[:, 1]
 
 
-def setting(job, exports, thresholds, draws, every=1):
-    """Chance and own value of every metric at every checkpoint of one setting."""
+def setting(job, exports, thresholds, draws, every=1, vertices="all"):
+    """Chance and own value of every metric at every checkpoint of one setting. The random graphs are the same for both choices of
+    `vertices`; each is then measured over its own nodes."""
     export, trajectory, task, model, steps, nodes = job
     repository = Repository([exports])
     edges = repository.select(export, "edges", trajectory, columns=["step", "source", "target", "strength"], threshold=max(thresholds))
@@ -68,17 +73,17 @@ def setting(job, exports, thresholds, draws, every=1):
             on = 1 - w < h
             if not on.any():
                 continue
-            own, k = measure(a[on], b[on], w[on], n), on.sum()
+            own, k = measure(a[on], b[on], w[on], n, vertices=vertices), on.sum()
             random = []
             for _ in range(draws):
                 at = rng.choice(len(source), k, replace=False)
-                random.append(measure(source[at], target[at], rng.permutation(w[on]), n))
+                random.append(measure(source[at], target[at], rng.permutation(w[on]), n, vertices=vertices))
             rows += [dict(task=task, model=model, threshold=h, step=int(step), edges=int(k), metric=m, own=o, chance=c, spread=s)
                      for m, o, c, s in zip(METRICS, own, np.mean(random, 0), np.std(random, 0))]
     return pd.DataFrame(rows)
 
 
-def results(exports, settings, thresholds=THRESHOLDS, draws=10, workers=6, every=1, replacement=data.REPLACEMENT):
+def results(exports, settings, thresholds=THRESHOLDS, draws=10, workers=6, every=1, replacement=data.REPLACEMENT, vertices="all"):
     repository = Repository([str(exports)])
     steps = {(s["task"], s["model"]): s["frame"].step.tolist() for s in settings}
     read = lambda export, trajectory: sorted(repository.select(export, "components", trajectory, threshold=.9, metric="pagerank", step=0).component.unique())
@@ -86,4 +91,4 @@ def results(exports, settings, thresholds=THRESHOLDS, draws=10, workers=6, every
             for row, trajectory, names in rq._each_setting(repository, replacement, read) if (row.task, row.model.split("/")[-1]) in steps]
     jobs.sort(key=lambda j: -len(j[-1]))  # the largest models first
     with ProcessPoolExecutor(workers) as pool:
-        return pd.concat(pool.map(partial(setting, exports=str(exports), thresholds=thresholds, draws=draws, every=every), jobs), ignore_index=True)
+        return pd.concat(pool.map(partial(setting, exports=str(exports), thresholds=thresholds, draws=draws, every=every, vertices=vertices), jobs), ignore_index=True)

@@ -6,6 +6,7 @@ import pandas as pd
 
 # Sentinel "quantile" marking the parameter-free elbow top-k hub definition in the feature tables.
 ELBOW_QUANTILE = -1.0
+ZERO = 1e-15  # centralities up to this are rounding errors of 0
 
 
 def upper_tail(values, quantile=.95):
@@ -18,7 +19,7 @@ def upper_tail(values, quantile=.95):
     return set(series.index[series > series.quantile(quantile, interpolation="linear")])
 
 
-def hub_set(values, quantile=.95):
+def hub_set(values, quantile=.95, positive=False):
     """Upper-tail hub set under either definition.
 
     A real quantile in [0,1] selects the components strictly above that linear quantile; the
@@ -28,7 +29,10 @@ def hub_set(values, quantile=.95):
     betweenness is 0 for all components under mean-pos ablation — the elbow is undefined, and the
     scree curve's farthest-from-chord point degenerates to index 0, which would otherwise report the
     first-sorting component (usually hook_embed) as a spurious hub. We return an empty set there, as
-    the quantile cut already does for ties, so no node is invented from a tie."""
+    the quantile cut already does for ties, so no node is invented from a tie.
+
+    With `positive`, a component whose centrality is 0 is never a hub: the elbow is found as usual and hubs of value 0 are then
+    dropped. When few components have a positive value the elbow falls on the first 0, which only the order of the rows selects."""
     series = pd.Series(values, dtype=float).dropna()
     if series.empty:
         return set()
@@ -39,8 +43,10 @@ def hub_set(values, quantile=.95):
         if spread <= 1e-12 * (abs(float(arr[0])) + 1.0):  # no variation -> no hub tail
             return set()
         knee = elbow_index(arr)
-        return set(order.index[:max(1, (knee + 1) if knee is not None else 1)])
-    return upper_tail(series, quantile)
+        chosen = set(order.index[:max(1, (knee + 1) if knee is not None else 1)])
+    else:
+        chosen = upper_tail(series, quantile)
+    return chosen & set(series.index[series > ZERO]) if positive else chosen
 
 
 def jaccard(first, second):
