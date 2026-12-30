@@ -18,7 +18,7 @@ def page(exports, cuts):
     """The dashboard, or a page with the error, so that a mistake in an edited file does not stop the server."""
     try:
         from .app import build
-        return build(data.load(exports), cuts)
+        return build(data.load(exports), cuts, exports)
     except Exception:
         from dash import Dash, html
         message = traceback.format_exc()
