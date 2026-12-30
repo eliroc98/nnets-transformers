@@ -194,7 +194,7 @@ def build(settings, results, tasks, position, axis, font):
             if tab != "splits":
                 raise PreventUpdate
             if not saved():
-                return "Some results are missing: run splits/evaluate.py and robustness/check.py first."
+                return "Some results are missing: run splits/evaluate.py in the results folder and scripts/phase_robustness/check.py first."
             return cuts_table(saved(), task, model) if (task, model) in frames else "This setting has no score."
 
         @app.callback(Output("s-all", "children"), Input("tab", "value"))

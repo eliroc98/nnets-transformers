@@ -91,7 +91,7 @@ One worked example in a figure with three numbered rows, instead of pseudocode, 
 `paper/figures/method_selection.py` writes `paper/images/method-selection.tex`: a simulated trajectory of 80 checkpoints with its 40 refits, from the actual procedure (r from the last 25 checkpoints). It replaced `images/method-phases.tex`, which `main.tex` no longer uses.
 
 ### Simulations with varying residual variance
-Results ("What a boundary captures") now report them. Rates: `choose_fit/simulated.csv`, noise "as in real curves". Whether the cuts follow the variance: `robustness/varying_variance.py` and `.txt` (both in the artifacts folder).
+Appendix A.1 ("Cuts under a changing residual variance") reports them. Rates: `choose_fit/simulated.csv` in the artifacts folder, noise "as in real curves". Whether the cuts follow the variance: `scripts/phase_robustness/varying_variance.py`.
 
 ### Check of the 60 late checkpoints used for the autocorrelation r
 The numbers for 40 and 80 checkpoints in Results ("Robustness") come from `python -m nnets_transformer.phases window`, on branch `expand` (`src/nnets_transformer/phases/window.py`). Results and the exact command: `code/nnets-transformers/artifacts/phases-first-20261229/robustness/tail_check/README.md`.
@@ -126,7 +126,7 @@ The following entries preserve the development of the analyses, including discar
 - [x] Method: definition of a phase, score of a split, search, certainty of each cut, labels, how fits are assessed.
 - [x] Results: one example (IOI 1B), choice of the fit, phases in all 50 settings, order of phases, robustness, shared timing.
 - [x] Figures `phases_example.pdf`, `phases_all.pdf`; tables of fits and of robustness.
-- [x] Choose the fit again with a cleaner experiment (user, 29 December): methods differ in one thing at a time, no obligation to keep the current one. `choose_fit/choose.py` in the artifacts folder.
+- [x] Choose the fit again with a cleaner experiment (user, 29 December): methods differ in one thing at a time, no obligation to keep the current one. `scripts/phase_robustness/choose.py`.
   - What a phase is (level, free line, connected line) x noise (one for the curve, own per phase), plus RBF PELT; the current method and the first dashboard's PELT also exactly as they are; random cuts and one line as references.
   - Price of a cut: 5% of simulated curves with no change get a cut, with noise like that of real curves from half of the sizes; judged on the other half, then swapped.
   - Rule, fixed before the results: lowest mean surprise on hidden checkpoints (blocks of 3 and 12); within one standard error, the most stable cuts win.
@@ -221,3 +221,4 @@ The following entries preserve the development of the analyses, including discar
 - `main.tex`, after the bibliography as in the JAIR template: A.1 compares models of a phase, A.2 tests the recovery of the boundaries. Each check is followed by its result, and Tables `tab:phase-models`, `tab:phase-fit` and `tab:phase-robustness` are there.
 - The main text keeps a short description in Methods ("Robustness checks") and a summary in Results ("Robustness of the phases"). If a number changes, update both the appendix and the summary.
 - Methods 3.1 has one subsubsection per step instead of "Estimating and labelling phases".
+- The scripts behind the appendix are tracked on `expand` in `scripts/phase_robustness/`; its README lists the command for each check. Their results stay in the artifacts folder.
