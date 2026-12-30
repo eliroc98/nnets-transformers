@@ -265,7 +265,7 @@ The user's definition: a good phase has **one steepness (with its direction) and
 - Version 8 is not better on plain held-out error: it spends cuts on changes of noise, which that error ignores. The simulated curves have straight phases, as the method assumes.
 - **Phases:** 119 firm cuts, 45 zones, 9 dropped; 214 phases, 3 to 6 per setting; 46 settings learned, as before.
 - **Robustness:** 140 of 164 cuts pass both checks: 89 of 91 firm cuts up to step 8,000, 24 of 28 later firm cuts, 27 of 45 zones. Late cuts depend on the density of checkpoints: with every other checkpoint 40% return. Margin finds 88% of all cuts, accuracy 67% (4 tasks; 31% of the later ones).
-- **Checkpoints that measure the similarity of neighbours** (`TAIL`, 60): the number was never compared with others before. With the last 40 / 80, all 92 cuts up to step 8,000 and all 119 firm cuts are found, and 61 / 69 of the 72 later cuts; the same 46 settings have a fast rise. Command `window`; results in `robustness/tail_check/` (30 December 2026).
+- **Checkpoints that measure the similarity of neighbours** (`TAIL`, 60): the number was never compared with others before. With the last 40 / 80, all 92 cuts up to step 8,000 and all 119 firm cuts are found, and 67 / 70 of the 72 later cuts (within 3 checkpoints of the cut or of its zone, as in the other checks); the same 46 settings have a fast rise. Command `window`; results in `robustness/tail_check/` (30 December 2026).
 - **Decided by the user:** phases that differ only in noise stay separate.
 - **Two phases of the same kind in a row** (19 cases, 14 of them plateaus) differ mostly in noise: in 13 of the 14 plateau pairs the second is steadier.
 - **Direction:** 3 of 104 long phases still contain a turn that a separate test finds, all in induction plateaus (410M, and both of 2.8B); too weak to pay for a cut.
@@ -377,7 +377,7 @@ $MAIN/.venv-dashboard/bin/python -m unittest tests.test_phases tests.test_phase_
 ```
 
 ## Log
-- **30 December 2026, number of last checkpoints for the similarity of neighbours:** log `logs/phases-window/20261230T172501-efb10740eb/`.
+- **30 December 2026, number of last checkpoints for the similarity of neighbours:** log `logs/phases-window/20261230T182316-ec5a2294df/` (a first run, `20261230T172501-efb10740eb`, measured zones from the cut instead of the zone).
 - **29 December 2026, metrics compared with random graphs, graph results rerun.** Logs `logs/phases-chance/20261229T175914-4b8fb2b93b/`, `logs/phases-chance/20261229T180110-1d360aca0f/`, `logs/phases-graph/20261229T180110-997ad88a1b/`.
 - **29 December 2026, metrics per node (replaced) and graph results rerun.** Log `logs/phases-graph/20261229T174546-5e70f80f0c/`.
 - **29 December 2026, size gap figure instead of heatmaps:** log `logs/phases-graph/20261229T150751-bd665ca4b4/`.

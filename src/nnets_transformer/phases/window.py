@@ -1,7 +1,8 @@
 """Do the phases depend on how many of the last checkpoints measure the similarity of neighbouring checkpoints (rule.TAIL)?
 
 The whole procedure (cuts, refits on random subsets, treatment of every cut, kinds of phase) is repeated with other numbers of
-checkpoints and compared with the saved phases. A retained boundary is recovered when the new fit has a cut within NEAR checkpoints."""
+checkpoints and compared with the saved phases. A retained boundary is recovered when the new fit has a cut within NEAR checkpoints
+of it or of its transition zone, as in the other robustness checks."""
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 
@@ -30,8 +31,8 @@ def retained(transitions):
     return [c for c in transitions if c["kind"] != "merged"]
 
 
-def near(at, places):
-    return any(abs(at - k) <= NEAR for k in places)
+def near(cut, places):
+    return any(cut["first"] - NEAR <= k <= cut["end"] + NEAR for k in places)
 
 
 def fit(job):
@@ -55,9 +56,9 @@ def compare(setting, saved, window, new):
     row = dict(name, r=new["r"], cuts=" ".join(str(steps[b]) for b in new["cuts"]), retained=" ".join(str(steps[b]) for b in kept),
                same_cuts=new["cuts"] == [c["at"] for c in saved["cuts"]], same_kinds=new["kinds"] == before,
                fast_rise="Fast rise" in new["kinds"], fast_rise_before="Fast rise" in before,
-               new_boundaries=sum(not near(b, [c["at"] for c in old]) for b in kept))
+               new_boundaries=sum(not any(near(c, [b]) for c in old) for b in kept))
     return row, [dict(name, step=int(steps[c["at"]]), kind=c["kind"], early=bool(steps[c["at"]] <= EARLY),
-                      recovered=near(c["at"], new["cuts"]), recovered_and_retained=near(c["at"], kept)) for c in old]
+                      recovered=near(c, new["cuts"]), recovered_and_retained=near(c, kept)) for c in old]
 
 
 def results(settings, cuts, windows=WINDOWS, workers=6):

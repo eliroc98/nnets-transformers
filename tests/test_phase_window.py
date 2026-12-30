@@ -47,8 +47,11 @@ class Window(unittest.TestCase):
             window.results([setting(score)], [other], [rule.TAIL], workers=1)
 
     def test_recovery_is_within_three_checkpoints(self):
-        self.assertTrue(window.near(10, [13]))
-        self.assertFalse(window.near(10, [14]))
+        firm, zone = dict(at=10, first=10, end=10), dict(at=10, first=8, end=15)
+        self.assertTrue(window.near(firm, [13]))
+        self.assertFalse(window.near(firm, [14]))
+        self.assertTrue(window.near(zone, [18]) and window.near(zone, [5]))
+        self.assertFalse(window.near(zone, [19]) or window.near(zone, [4]))
 
 
 if __name__ == "__main__":
